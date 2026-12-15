@@ -63,15 +63,55 @@ DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # origin in a test run, so both servers get one answer shape from one endpoint.
 DNS_LOOKUP_FAILED = "DNS lookup failed"
 DNSSEC_BOGUS = "DNSSEC validation failed"
+
+# Bounds every `CNDT_*_TIMEOUT_MS` setting must fall inside; server/index.js holds the same.
+TIMEOUT_MIN_MS = 100
+TIMEOUT_MAX_MS = 120000
+
+
+def timeout_setting(name, fallback, env=None):
+    """A timeout read from `name` in whole milliseconds, or `fallback` when unset or blank.
+
+    Only ASCII digits inside the bounds are accepted, and only spaces and tabs are trimmed,
+    so both runtimes read the same string the same way (`str.isdigit` would also accept
+    `²`). Anything else is reported once on stderr, in the same words server/index.js
+    uses, and the default is kept: a typo in a client config must not stop the server
+    starting, nor silently mean "no timeout".
+    """
+    raw = (os.environ if env is None else env).get(name, "").strip(" \t")
+    if not raw:
+        return fallback
+    if raw.isascii() and raw.isdigit() and TIMEOUT_MIN_MS <= int(raw) <= TIMEOUT_MAX_MS:
+        return int(raw)
+    sys.stderr.write(
+        f"{name} ignored: expected whole milliseconds from {TIMEOUT_MIN_MS} to "
+        f"{TIMEOUT_MAX_MS}; using {fallback}\n"
+    )
+    sys.stderr.flush()
+    return fallback
+
+
+def ms_to_seconds(ms):
+    """Seconds as the number Node's `ms / 1000` prints: `5` for 5000, `2.5` for 2500."""
+    return ms // 1000 if ms % 1000 == 0 else ms / 1000
+
+
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
-DOH_TIMEOUT_SECONDS = 5
+DOH_TIMEOUT_SECONDS = ms_to_seconds(timeout_setting("CNDT_DOH_TIMEOUT_MS", 5000))
+TRACE_TIMEOUT_SECONDS = ms_to_seconds(timeout_setting("CNDT_TRACE_TIMEOUT_MS", 20000))
+# health_score runs three checks at once. A passing check adds its weight to the score.
+# The TCP connect, the DoH check and the shared deadline all use this, so
+# CNDT_HEALTH_TIMEOUT_MS tunes them.
+HEALTH_CHECK_SECONDS = ms_to_seconds(timeout_setting("CNDT_HEALTH_TIMEOUT_MS", 3000))
+
 # A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
 # `http.client` error quotes) stays one short line.
 MAX_DEBUG_CHARS = 1024
 # How long a diagnostic that `select` cannot check may delay a reply before it is left
 # to the daemon thread that is writing it.
 DEBUG_LOG_JOIN_SECONDS = 0.05
+
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 # "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
 # in server/index.js, so both servers refuse exactly the same targets (CWE-918).
@@ -333,7 +373,7 @@ def trace_candidates():
     """Commands to try, in order, as (executable, fixed arguments) pairs."""
     if sys.platform.startswith("win"):
         # Windows ships tracert rather than traceroute. -d skips reverse DNS and
-        # -h/-w bound a full run well inside the 20 second timeout.
+        # -h/-w bound a full run (at most about 14 seconds) inside the default timeout.
         return [("tracert", ["-d", "-h", "15", "-w", "300"])]
     # `--` ends option parsing, so the destination can never be read as a flag even if the
     # leading-dash check above it is ever relaxed.
@@ -639,7 +679,7 @@ def resolve_doh_host(host, port):
     lookup cannot reach a private target.
 
     `getaddrinfo` has no timeout of its own, so this lookup is bounded by the system
-    resolver, the way `dns_check` is. The request's five seconds start after it, so a
+    resolver, the way `dns_check` is. The request's deadline starts after it, so a
     resolver that never answers can hold the call for the resolver's own timeout — the one
     trade the peer check makes for dropping the resolver thread (docs/Modules.md).
     """
@@ -1122,7 +1162,7 @@ class DiagnosticServer:
                 # judged by the connection; see CheckedHTTPConnection and docs/Modules.md.
                 raise ValueError(DOH_BLOCKED_MESSAGE)
         # The deadline starts after the lookup: resolution is the system resolver's to
-        # bound, and the timeout covers the connect, the status line, the headers and the
+        # bound, and the deadline covers the connect, the status line, the headers and the
         # body (docs/Modules.md).
         deadline = time.monotonic() + (DOH_TIMEOUT_SECONDS if timeout is None else timeout)
         guard = DeadlineGuard(deadline)

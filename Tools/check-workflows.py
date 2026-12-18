@@ -1592,9 +1592,22 @@ NEWEST_RUN_PINS = (
 )
 
 
+def has_pinned_line(script, form):
+    """True when `form` fills a shell line that is not a comment."""
+    return any(
+        line.strip() == form
+        for line in script.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
-    lines = [line.strip() for line in script.splitlines()]
+    lines = [
+        line.strip()
+        for line in script.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
     function = []
     after_definition = []
     if "read_runs() {" in lines:
@@ -3011,13 +3024,13 @@ def verify_report_filing_body_problem(context):
             "so it cannot say where the digest diverged and the reader has to open the "
             "run log"
         )
-    if ISSUE_LOOKUP not in script:
+    if not has_pinned_line(script, ISSUE_LOOKUP):
         return (
             f"{label}: the step that files the issue does not read the issue through the "
             f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
             "hides the report and a second issue is filed"
         )
-    if not all(line in script for line in ISSUE_CAP_LINES):
+    if not all(has_pinned_line(script, line) for line in ISSUE_CAP_LINES):
         return (
             f"{label}: the step that files the issue quotes its body without capping it "
             f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
@@ -3075,7 +3088,7 @@ def verify_report_closer_step_problem(context):
             "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
             "open while the step exits 0"
         )
-    if ISSUE_LOOKUP not in closed:
+    if not has_pinned_line(closed, ISSUE_LOOKUP):
         return (
             f"{label}: the step that closes the issue does not read the issue through the "
             "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "

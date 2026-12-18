@@ -2043,6 +2043,17 @@ class VerifyReportRule(unittest.TestCase):
             "compares the newest report with no id of its own",
         )
 
+    def test_a_closer_with_a_commented_out_lookup_fails(self):
+        script = self.closing().replace(
+            check_workflows.ISSUE_LOOKUP,
+            "# " + check_workflows.ISSUE_LOOKUP,
+            1,
+        )
+        self.assert_fails(
+            self.workflow(closing=script),
+            "does not read the issue through the one lookup pinned as `ISSUE_LOOKUP`",
+        )
+
     def test_a_closer_that_reads_comments_without_paging_fails(self):
         # `gh issue view --json comments` answers with the first hundred, so a report past
         # that page is missed and the close takes a newer report away. The paged read is

@@ -24,6 +24,9 @@ never exercised until that job starts. This test forces the branch and puts a fa
   rather than a trace or an error. Windows' `CreateProcess` searches the working
   directory and its own `System32`, which is how the Python server traced where the Node
   server reported `unavailable`.
+- a utility that exists but cannot start must return the shared `Request failed` message
+  on both servers. Without `CNDT_DEBUG`, stderr stays empty; with it, the detailed error
+  is written to stderr instead of caller output.
 
 What it does not prove, and the Windows job still has to: a real `tracert` on a real
 Windows host, Windows PowerShell 5.1 parsing the installers, and the runner's own
@@ -234,6 +237,80 @@ def path_resolution_checks():
             os.chdir(original_cwd)
 
 
+def spawn_failure_checks():
+    """A utility that cannot start returns the shared message, and logs only for CNDT_DEBUG."""
+    if os.name == "nt":
+        return
+    server = load_module("windows_trace_failure_server", SERVER_PY)
+    original_path = os.environ["PATH"]
+    saved_debug = os.environ.pop("CNDT_DEBUG", None)
+
+    def python_trace(bindir):
+        os.environ["PATH"] = f"{bindir}{os.pathsep}{original_path}"
+        try:
+            return trace_with_python_captured()
+        finally:
+            os.environ["PATH"] = original_path
+
+    def node_trace(directory, bindir):
+        os.environ["PATH"] = f"{bindir}{os.pathsep}{original_path}"
+        try:
+            return trace_with_node(directory, with_stderr=True)
+        finally:
+            os.environ["PATH"] = original_path
+
+    def expect_shared(result, label):
+        expect(
+            result.get("status") == "error" and result.get("error") == server.REQUEST_FAILED_MESSAGE,
+            label,
+            json.dumps(result),
+        )
+
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            bindir = directory / "bin"
+            bindir.mkdir()
+            tracert = bindir / "tracert"
+
+            # Python: an executable file in an invalid format makes spawn raise.
+            tracert.write_bytes(b"\x7fELFnotreally")
+            tracert.chmod(0o755)
+            python_failed, python_stderr = python_trace(bindir)
+            expect_shared(python_failed, "python trace failure returns the shared message")
+            expect(python_stderr == "", "python trace failure is quiet without CNDT_DEBUG", repr(python_stderr[:300]))
+            os.environ["CNDT_DEBUG"] = "1"
+            python_failed, python_stderr = python_trace(bindir)
+            os.environ.pop("CNDT_DEBUG", None)
+            expect_shared(python_failed, "python trace failure returns the shared message with CNDT_DEBUG")
+            expect(
+                "trace_route failed:" in python_stderr and "Exec format error" in python_stderr,
+                "python trace failure logs the detailed error with CNDT_DEBUG",
+                repr(python_stderr[:300]),
+            )
+
+            # Node: a non-executable tracert on PATH makes spawnSync report EACCES.
+            tracert.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tracert.chmod(0o644)
+            node_failed, node_stderr = node_trace(directory, bindir)
+            expect_shared(node_failed, "node trace failure returns the shared message")
+            expect(node_stderr == "", "node trace failure is quiet without CNDT_DEBUG", repr(node_stderr[:300]))
+            os.environ["CNDT_DEBUG"] = "1"
+            node_failed, node_stderr = node_trace(directory, bindir)
+            os.environ.pop("CNDT_DEBUG", None)
+            expect_shared(node_failed, "node trace failure returns the shared message with CNDT_DEBUG")
+            expect(
+                "trace_route failed:" in node_stderr and "EACCES" in node_stderr,
+                "node trace failure logs the detailed error with CNDT_DEBUG",
+                repr(node_stderr[:300]),
+            )
+    finally:
+        os.environ["PATH"] = original_path
+        if saved_debug is None:
+            os.environ.pop("CNDT_DEBUG", None)
+        else:
+            os.environ["CNDT_DEBUG"] = saved_debug
+
 def main():
     if shutil.which("node") is None:
         print("FAIL: node is not on PATH; Validate sets it up", file=sys.stderr)
@@ -329,6 +406,7 @@ def main():
             f"{json.dumps(python_missing)} / {json.dumps(node_missing)}",
         )
 
+    spawn_failure_checks()
     node_options_checks()
     path_resolution_checks()
 

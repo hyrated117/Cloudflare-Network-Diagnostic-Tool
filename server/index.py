@@ -63,6 +63,10 @@ DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # origin in a test run, so both servers get one answer shape from one endpoint.
 DNS_LOOKUP_FAILED = "DNS lookup failed"
 DNSSEC_BOGUS = "DNSSEC validation failed"
+# A trace that failed for a reason the caller cannot act on: the detail is logged to
+# stderr when CNDT_DEBUG is set and the result carries this fixed message. Mirrored in
+# server/index.js.
+REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -1235,12 +1239,10 @@ class DiagnosticServer:
                     completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
             except FileNotFoundError:
                 continue
-            except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
-                # A binary that exists but cannot run (wrong format, permissions) is a
-                # failed trace, not a reason to lose the rest of the session.
+            except subprocess.TimeoutExpired as exc:
+                # A trace that times out keeps the hops printed before it (stdout, else
+                # stderr); they arrive as bytes.
                 result = {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
-                # A timeout keeps the hops printed before it (stdout, else stderr); they
-                # arrive as bytes.
                 partial = getattr(exc, "stdout", None)
                 if isinstance(partial, bytes):
                     partial = partial.decode("utf-8", errors="replace")
@@ -1251,6 +1253,14 @@ class DiagnosticServer:
                 if isinstance(partial, str) and partial.strip():
                     result["output"] = partial.strip()
                 return result
+            except (OSError, ValueError) as exc:
+                # A binary that exists but cannot run (wrong format, permissions) is a
+                # failed trace, not a reason to lose the rest of the session. The detail
+                # stays out of the caller's answer; CNDT_DEBUG puts it on stderr.
+                if os.environ.get("CNDT_DEBUG", "").strip():
+                    with contextlib.suppress(Exception):
+                        write_debug(f"trace_route failed: {exc}")
+                return {"tool": "trace_route", "destination": destination, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}
         return {"tool": "trace_route", "destination": destination, "status": "unavailable", "message": "No traceroute, tracepath or tracert utility available on this system.", "timestamp": now()}

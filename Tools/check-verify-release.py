@@ -493,9 +493,11 @@ def dispatch_hint(tag):
 def report(repo, verdicts, problems):
     """Print every verdict and the summary; return the exit status.
 
-    A `FAIL: ` line goes to stderr for each unverified release, which is what the
-    workflow's issue carries; the passes and the summary go to stdout, so a green run
-    still names the releases it judged rather than only saying nothing failed.
+    A `FAIL: release ` line goes to stderr for each unverified release, which is what
+    the workflow's issue counts; an API read problem goes to stderr as `ERROR: ` instead,
+    so a failed read cannot look like an unverified release. The passes and the summary
+    go to stdout, so a green run still names the releases it judged rather than only
+    saying nothing failed.
     """
     verified = 0
     unverified = []
@@ -530,7 +532,7 @@ def report(repo, verdicts, problems):
                 file=sys.stderr,
             )
     for problem in problems:
-        print(f"FAIL: {problem}", file=sys.stderr)
+        print(f"ERROR: {problem}", file=sys.stderr)
     if unverified:
         print(
             f"{len(unverified)} of {len(verdicts)} published release(s) in {repo} have no "
@@ -567,7 +569,7 @@ def main(argv=None):
 
     if not args.repo:
         print(
-            "FAIL: no repository: pass --repo owner/name, or set $GITHUB_REPOSITORY, "
+            "ERROR: no repository: pass --repo owner/name, or set $GITHUB_REPOSITORY, "
             "which a workflow already sets",
             file=sys.stderr,
         )

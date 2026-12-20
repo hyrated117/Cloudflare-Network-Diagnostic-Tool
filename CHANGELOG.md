@@ -504,6 +504,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- `Tools/check-verify-release.py` now prints API read problems as `ERROR: ` lines instead
+  of `FAIL: `, and `verify-release-audit.yml` counts only `FAIL: release ` lines as
+  unverified releases. A refused or unreadable API response lands in the read-failure
+  branch rather than filing an issue that names it as an unverified release, and an API
+  problem beside a real failure is listed with it.
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending
   before it takes the first match. `gh issue list` returns newest first, so a newer
   duplicate took updates meant for the older issue: #483 was updated while #454 stayed

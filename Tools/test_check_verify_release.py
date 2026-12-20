@@ -27,6 +27,8 @@ passing — without a `Validate` run saying so:
   run list are not judged and not silently skipped;
 - a refusal fails the audit with the reason instead of a traceback, a rate-limited 403 is
   not reported as a missing permission, and a spent quota is named as one;
+- an API read problem prints an `ERROR: ` line, not a `FAIL: release ` line, so it cannot
+  read as an unverified release;
 - an invocation with no repository fails instead of judging nothing, and a negative
   `--max-releases` fails instead of judging everything.
 
@@ -466,7 +468,9 @@ class Accepted(Audit, unittest.TestCase):
 
         self.assertEqual(1, status)
         self.assertIn("ok release v1.0.1", out)
+        self.assertIn("ERROR: ", err)
         self.assertIn("no jobs list", err)
+        self.assertNotIn("FAIL:", err)
 
     def test_a_successful_workflow_run_costs_no_jobs_read(self):
         status, out, err, server = self.report(
@@ -759,6 +763,17 @@ class Unreadable(Audit, unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("no workflow_runs list", err)
 
+    def test_a_read_problem_does_not_look_like_an_unverified_release(self):
+        status, out, err, _server = self.report(
+            [("/releases", releases(release())), ("/runs", {"message": "nope"})]
+        )
+
+        self.assertEqual(1, status)
+        self.assertEqual("", out)
+        self.assertIn("ERROR: ", err)
+        self.assertIn("no workflow_runs list", err)
+        self.assertNotIn("FAIL:", err)
+
     def test_an_answer_with_no_jobs_list_is_not_judged(self):
         status, out, err, _server = self.report(
             [
@@ -820,7 +835,8 @@ class Invocation(Audit, unittest.TestCase):
         status, out, err, server = self.report([], argv=())
 
         self.assertEqual(1, status)
-        self.assertIn("no repository", err)
+        self.assertIn("ERROR: no repository", err)
+        self.assertNotIn("FAIL:", err)
         self.assertEqual("", out)
         self.assertEqual([], server.asked)
 

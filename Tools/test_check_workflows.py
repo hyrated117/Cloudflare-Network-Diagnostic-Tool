@@ -2957,6 +2957,11 @@ class VerifyReportRule(unittest.TestCase):
                 '(.user.login == "github-actions[bot]")',
             ),
         )
+        self.assertNotEqual(closing, self.closing())
+        self.assert_fails(
+            self.workflow(closing=closing),
+            "does not also record the resolution on a closed tag issue",
+        )
 
     def test_a_reconcile_step_without_the_author_on_either_lookup_fails(self):
         for constant in (

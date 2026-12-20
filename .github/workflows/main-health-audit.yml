@@ -368,7 +368,19 @@ jobs:
           # Shared marker ordering, reads and reconciliation live in Tools/issue-reconcile.sh.
           if [ -f Tools/issue-reconcile.sh ]; then
             . Tools/issue-reconcile.sh
-          else reconcile_issue() { :; }; read_runs() { return 1; }; read_after_close() { return 1; }; is_newer() { return 1; }; fi
+          else
+            reconcile_issue() {
+              state=$(gh issue view "$1" --json state --jq '.state') || exit 1
+              if [ "$state" = "CLOSED" ]; then gh issue reopen "$1"; fi
+            }
+            audit_issue_lookup() {
+              gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
+            }
+            read_runs() { return 1; }
+            read_after_close() { return 1; }
+            is_newer() { return 1; }
+            issue_newest_marker() { :; }
+          fi
           # The issue names the trigger this run actually had, so a merge and a hand dispatch
           # are not reported as a scheduled failure: the three triggers are read from
           # `github.event_name`, and any other event says its own name rather than borrowing
@@ -423,10 +435,10 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ] || [ "${{ inputs.simulate_drift }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           # Search closed issues too: the next failure reopens the issue a pass closed.
           if [ -z "$number" ]; then
-            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup closed "$AUDIT_ISSUE")
           fi
           if [ -n "$number" ]; then
             # The body is the report, so it is replaced rather than appended to: every merge
@@ -490,7 +502,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           # A passing run is not necessarily a run that judged every check: the grace window
           # lets one exit 0 with a required context still queued or not reported at all, so
           # a comment claiming every required check passed would describe a judgment that
@@ -526,7 +538,7 @@ jobs:
           # again. The same lookup by the drill title, which is this step's second.
           if [ -z "$drilled" ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup open "$AUDIT_ISSUE")
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
@@ -604,7 +616,7 @@ jobs:
             echo "::notice::the main health audit was drilled with simulate_partial: no escalation and no walk were read, so this step files and closes nothing"
             exit 0
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$DEADLINE_ISSUE")
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           observed_at=${OBSERVED_AT:-$(date +%s)}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
@@ -664,7 +676,7 @@ jobs:
           # by the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             DEADLINE_ISSUE="$DEADLINE_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup open "$DEADLINE_ISSUE")
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
@@ -757,7 +769,7 @@ jobs:
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
             drilled='true'
           fi
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$PR_RUNS_ISSUE")
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           observed_at=${OBSERVED_AT:-$(date +%s)}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
@@ -835,7 +847,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ -z "$drilled" ]; then
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup open "$PR_RUNS_ISSUE")
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
@@ -942,7 +954,7 @@ jobs:
           # The listing answers with the 30 newest issues unless it is told otherwise, so
           # an issue open since the first failure would fall off that page and read as
           # missing: the limit is far past any list this repository is likely to hold.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$DISPATCH_ISSUE")
           case $action in
             file)
               if [ -n "$number" ]; then
@@ -983,7 +995,7 @@ jobs:
           # the drill title, and this is the step's second use of it.
           if [ "$cleanup" = 'yes' ]; then
             DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
-            number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup open "$DISPATCH_ISSUE")
             if [ -n "$number" ]; then
               read_runs "$number"
               if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then

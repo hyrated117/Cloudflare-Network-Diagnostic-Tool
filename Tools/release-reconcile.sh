@@ -5,6 +5,8 @@
 # this file and calls `reconcile_release_issues`. Marker parsing, report extraction and
 # the close/reopen policy live here so the initial scan and the pre-close reread cannot
 # drift, and so the ordering rules have one tested implementation.
+# The workflow sets `run_id`; shellcheck cannot see across `source`.
+# shellcheck disable=SC2154
 
 release_report_read() {
     awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }'

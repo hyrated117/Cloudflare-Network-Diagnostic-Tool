@@ -44,6 +44,7 @@
 
 set -u
 
+# shellcheck source=Tools/issue-argument.sh
 . "$(dirname "$0")/issue-argument.sh"
 
 log=''

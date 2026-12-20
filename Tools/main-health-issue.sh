@@ -34,6 +34,7 @@ set -u
 # a cap another lost. A checkout that fails leaves neither file, which the workflow covers
 # with a body of its own.
 body_dir=$(dirname "$0")
+# shellcheck source=Tools/issue-argument.sh
 . "$body_dir/issue-argument.sh"
 
 log=''

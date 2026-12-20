@@ -7,6 +7,9 @@
 # `GITHUB_REPOSITORY` for the step. Keeping one copy means marker ordering and post-close
 # recovery cannot drift between reports and between workflows.
 
+# Callers read the variables this file sets; shellcheck cannot see across `source`.
+# shellcheck disable=SC2034
+
 GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}
 run_url=${run_url:-}
 run_id=${run_id:-}
@@ -25,11 +28,45 @@ is_newer() {
     fi
 }
 
+# The number of the issue with this title and author in the given state. Keeping the
+# limit, author filter and sort in one place stops the audit steps from drifting into a
+# short page or another account's issue.
+audit_issue_lookup() {
+    gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
+}
+
+# The newest marker tuple on stdin as `at run attempt`, chosen with is_newer so a marker
+# without a time is still ordered by run id against a timed one.
+marker_key() {
+    local best_at=0 best_run='' best_attempt=1 at run attempt
+    while read -r at run attempt; do
+        [ -n "$run" ] || continue
+        if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then
+            best_at=$at
+            best_run=$run
+            best_attempt=${attempt:-1}
+        fi
+    done <<< "$(awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}')"
+    [ -n "$best_run" ] && printf '%s %s %s\n' "$best_at" "$best_run" "$best_attempt"
+    return 0
+}
+
 # The marker tuple of the newest failure report in the body and app comments.
 issue_newest_marker() {
-    awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' \
-        | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' \
-        | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true
+    awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | marker_key
+}
+
+# Whether the newest failure report is newer than this pass and newer than the resolution
+# recorded on the issue. Shared by the reporter and the closer so the reopen rule cannot
+# drift between callers.
+report_is_newer() {
+    [ -n "${reported:-}" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${resolved:-}" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }
+}
+
+# Whether the newest resolution on the issue is newer than this pass and not older than
+# the newest failure report, so a closed issue stays closed.
+resolved_is_newer() {
+    [ -n "${resolved:-}" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${reported:-}" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }
 }
 
 # Read the newest failure and resolution markers from the issue body and app comments.
@@ -38,7 +75,7 @@ read_runs() {
     comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || return 1
     issue_body=$body
     issue_comments=$comments
-    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | marker_key || true); resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | marker_key || true); reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
 }
 
 # Retry the read after a close, and reopen the issue with a recovery comment when the read
@@ -66,13 +103,13 @@ reconcile_issue() {
     state=$(gh issue view "$1" --json state --jq '.state') || exit 1
     if [ "$state" = "CLOSED" ]; then
         read_runs "$1" || exit 1
-        if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+        if resolved_is_newer; then
             printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
         else
             gh issue reopen "$1"
             # A pass can record its resolution between the read above and this reopen.
             read_runs "$1" || exit 1
-            if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+            if resolved_is_newer; then
                 gh issue close "$1"
                 # A failure can be reported between the read above and this close, so read
                 # again after closing and reopen the issue when a newer failure is there.
@@ -84,7 +121,7 @@ reconcile_issue() {
                     gh issue reopen "$1" || return 1
                     gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1
                     return 1
-                elif [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                elif report_is_newer; then
                     gh issue reopen "$1" || return 1
                     gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1
                 else

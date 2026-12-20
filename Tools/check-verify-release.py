@@ -191,7 +191,9 @@ def stamp(text):
 # reaches a log or a public issue. GitHub error bodies are short JSON messages, but an
 # upstream proxy or an echoed request can carry a token, so only the redacted text stays.
 SECRET_IN_DETAIL = re.compile(
-    r"(?i)(?:\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
+    r"(?i)(?:\"?(?:access_token|token|api_key|secret|password)\"?\s*[:=]\s*\"?[^\"'&\s,}]+\"?"
+    r"|\bAuthorization\s*:\s*(?:token|Bearer)\s+[^\s\"']+"
+    r"|\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
     r"|\bBearer\s+[A-Za-z0-9._~+/=-]+"
     r"|\b(?:access_token|token|api_key|secret|password)=[^&\s]+)"
 )

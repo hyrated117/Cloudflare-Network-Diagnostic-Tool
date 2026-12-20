@@ -805,10 +805,16 @@ class Unreadable(Audit, unittest.TestCase):
         self.assertEqual("", out)
 
     def test_a_refusal_redacts_credentials_before_truncating(self):
-        body = (
+        # The last credential starts before the 200-character cut and ends after it: a
+        # truncate-then-redact order would leave its prefix in the message.
+        head = (
             '{"message": "ghp_ABCDEF1234567890 Bearer abc.def '
-            'token=secret123 ' + 'x' * 250 + '"}'
+            'Authorization: token legacy123 '
+            '"password": "json456" '
         )
+        body = head + "x" * (185 - len(head)) + " token=boundarysecret789 " + "y" * 60 + '"}'
+        self.assertLess(body.index("boundarysecret789"), 200)
+        self.assertGreater(body.index("boundarysecret789") + 16, 200)
         refused = urllib.error.HTTPError(
             "https://api.github.com/x",
             403,
@@ -823,7 +829,10 @@ class Unreadable(Audit, unittest.TestCase):
         self.assertIn("[redacted]", err)
         self.assertNotIn("ghp_ABCDEF1234567890", err)
         self.assertNotIn("abc.def", err)
-        self.assertNotIn("secret123", err)
+        self.assertNotIn("legacy123", err)
+        self.assertNotIn("json456", err)
+        self.assertNotIn("boundarysecret789", err)
+        self.assertNotIn("token=boundar", err)
 
     def test_a_rate_limited_403_is_not_read_as_a_missing_permission(self):
         limited = urllib.error.HTTPError(

@@ -147,6 +147,8 @@ def read_runs_helper():
     return (
         "\n".join(check_workflows.ISSUE_NEWER_FUNCTION)
         + "\n"
+        + "\n".join(check_workflows.ISSUE_MARKER_KEY_FUNCTION)
+        + "\n"
         + check_workflows.ISSUE_RUN_ATTEMPT
         + "\n"
         + "read_runs() {\n"
@@ -4526,7 +4528,9 @@ class ScheduledAuditRule:
         # list` answers with the 30 newest issues unless told otherwise, and the audit issue
         # — open from the first failure — is the first to fall off that page: the step would
         # read it as "no issue open" and file a second one.
-        run = self.reporter()["run"].replace(" --limit 1000", "", 1)
+        run = self.reporter()["run"].replace(
+            LOOKUP, LOOKUP.replace(" open ", " "), 1
+        )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
@@ -4534,7 +4538,9 @@ class ScheduledAuditRule:
 
     def test_a_closer_without_an_issue_limit_fails(self):
         # The same truncation leaves the closer green over an issue it never closed.
-        run = self.closer()["run"].replace(" --limit 1000", "", 1)
+        run = self.closer()["run"].replace(
+            LOOKUP, LOOKUP.replace(" open ", " "), 1
+        )
         self.assert_fails(
             self.workflow(env=self.token(), closer=self.closer(run=run)),
             "the step that closes the issue on a pass must find the issue through",
@@ -4543,7 +4549,9 @@ class ScheduledAuditRule:
     def test_a_lookup_at_ghs_default_limit_fails(self):
         # A limit at the default reads the same page, so the audit issue is still the first
         # to drop; the pinned line carries 1000.
-        run = self.reporter()["run"].replace("--limit 1000", "--limit 30", 1)
+        run = self.reporter()["run"].replace(
+            LOOKUP, check_workflows.ISSUE_CLOSED_LOOKUP, 1
+        )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
@@ -4561,18 +4569,19 @@ class ScheduledAuditRule:
         )
 
     def test_a_lookup_split_over_two_lines_fails(self):
-        # The pin is one line, so a command wrapped over two is a different line even when it
-        # means the same thing: the step has to carry the form that was judged.
+        # The pinned call is one line, so a command wrapped over two is a different line
+        # even when it means the same thing: the step has to carry the form judged.
         run = self.reporter()["run"].replace(
-            "gh issue list --state open --limit 1000",
-            "gh issue list --state open \\\n  --limit 1000",
+            LOOKUP,
+            LOOKUP.replace(
+                "audit_issue_lookup open", "audit_issue_lookup \\\n  open", 1
+            ),
             1,
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
-
     def test_a_comment_naming_the_lookup_fails(self):
         # Nothing but the pinned line may name the command: a comment that names it was read
         # as code by the old rule, and one kept here would hide a second lookup from anyone
@@ -5008,26 +5017,23 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         )
 
     def test_a_lookup_that_trusts_the_title_alone_fails(self):
-        # The pinned lookup takes the author as well as the title, so an issue a participant
-        # filed under the audit's own title is neither commented on nor closed as the
-        # audit's. A step that reads the title alone does not carry the line the rule judged.
+        # The pinned helper takes the author as well as the title, so an issue a
+        # participant filed under the audit's title is neither commented on nor closed
+        # as the audit's. The call must be the pinned one.
+        self.assertIn(check_workflows.ISSUE_AUTHOR, check_workflows.AUDIT_ISSUE_LOOKUP_BODY)
         run = self.reporter()["run"].replace(
-            " and " + check_workflows.ISSUE_AUTHOR, "", 1
+            LOOKUP, 'number=$(audit_issue_lookup open "$AUDIT_ISSUE" --title-only)', 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
-
     def test_a_lookup_that_accepts_any_login_holding_the_name_fails(self):
         # `test("github-actions")` accepts `example-github-actions`, a login a participant
-        # can register. An issue under the audit's title filed by that account would take
-        # the report, and a pass would close it as the audit's. The pinned line names the
-        # two app logins, and nothing else.
+        # can register. The pinned helper names the two app logins, and nothing else.
+        self.assertIn(check_workflows.ISSUE_AUTHOR, check_workflows.AUDIT_ISSUE_LOOKUP_BODY)
         run = self.reporter()["run"].replace(
-            check_workflows.ISSUE_AUTHOR,
-            '(.author.login // \\"\\" | test(\\"github-actions\\"))',
-            1,
+            LOOKUP, 'number=$(audit_issue_lookup open "$AUDIT_ISSUE" --any-login)', 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
@@ -5373,9 +5379,10 @@ class IssueLookupBotAuthorTest(unittest.TestCase):
     """
 
     def test_the_lookup_accepts_both_actions_bot_logins(self):
-        self.assertIn("github-actions[bot]", check_workflows.ISSUE_LOOKUP)
-        self.assertIn("app/github-actions", check_workflows.ISSUE_LOOKUP)
-        self.assertIn(" or ", check_workflows.ISSUE_LOOKUP)
+        body = check_workflows.AUDIT_ISSUE_LOOKUP_BODY
+        self.assertIn("github-actions[bot]", body)
+        self.assertIn("app/github-actions", body)
+        self.assertIn(" or ", body)
 
 
 class IssueLookupOldestTest(unittest.TestCase):
@@ -5387,8 +5394,8 @@ class IssueLookupOldestTest(unittest.TestCase):
     """
 
     def test_the_lookup_sorts_matching_numbers_before_taking_the_first(self):
-        lookup = check_workflows.ISSUE_LOOKUP
-        self.assertIn('.number" | sort -n | head -1)', lookup)
+        lookup = check_workflows.AUDIT_ISSUE_LOOKUP_BODY
+        self.assertIn('.number" | sort -n | head -1', lookup)
         self.assertLess(lookup.index("sort -n"), lookup.index("head -1"))
 
 
@@ -5625,7 +5632,11 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             )
 
         script = (
-            f"body='{marked(body)}'\ncomments='{marked(comments)}'\n"
+            "\n".join(check_workflows.ISSUE_NEWER_FUNCTION)
+            + "\n"
+            + "\n".join(check_workflows.ISSUE_MARKER_KEY_FUNCTION)
+            + "\n"
+            + f"body='{marked(body)}'\ncomments='{marked(comments)}'\n"
             + check_workflows.ISSUE_LAST_RUN
             + '\nprintf "%s" "$reported"\n'
         )
@@ -5659,6 +5670,31 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             self.newest_from("", "actions/runs/" + "9" * 18),
             "9" * 18,
         )
+
+    def test_a_timed_marker_does_not_beat_a_newer_untimed_marker(self):
+        # is_newer falls back to run id when either side has no time; the extraction must
+        # use that same rule instead of sorting a timed marker above an untimed one.
+        helper = (
+            pathlib.Path(__file__).resolve().parent / "issue-reconcile.sh"
+        ).read_text(encoding="utf-8")
+        script = (
+            helper
+            + "\n"
+            + "body='The key audit failed on run https://github.com/example/repo/actions/runs/900'\n"
+            + "comments='<!-- failure-report: https://github.com/example/repo/actions/runs/100 attempt=1 at=500 -->'\n"
+            + check_workflows.ISSUE_LAST_RUN
+            + '\nprintf "%s" "$reported"\n'
+        )
+        bash = shutil.which("bash") or "bash"
+        # qlty-ignore(bandit:B603): fixed argv; script is a pinned read and test ids.
+        run = subprocess.run(
+            [bash, "-c", script],
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            check=True,
+        )
+        self.assertEqual(run.stdout, "900")
 
     def test_every_audit_declares_the_newest_report(self):
         # The rule judges only an audit whose entry declares `newest`, so an audit added
@@ -7156,7 +7192,9 @@ class MainHealthMissLineRule(unittest.TestCase):
         data = self.shipped()
         step = self.step(data, name)
         lookup = check_workflows.issue_lookup(title)
-        malformed = lookup.replace("--state open", "--state=open")
+        malformed = lookup.replace(
+            "audit_issue_lookup open", "audit_issue_lookup --state open", 1
+        )
         self.assertNotEqual(lookup, malformed)
         step["run"] = step["run"].replace(lookup, malformed)
         self.assertIn(
@@ -8445,7 +8483,7 @@ class DeadlineEscalationRule(unittest.TestCase):
         # whose lookup fell back to the 30-newest page files a second issue whether or not
         # the line printed after it says 1000.
         step["run"] = step["run"].replace(
-            "number=$(gh issue list --state open --limit 1000",
+            "number=$(audit_issue_lookup open",
             "number=$(gh issue list --state open --limit 30",
         )
         problems = self.failures(data)
@@ -8463,6 +8501,7 @@ class DeadlineEscalationRule(unittest.TestCase):
             line
             for line in step["run"].splitlines()
             if not line.lstrip().startswith("number=$(gh issue list")
+            and not line.lstrip().startswith("number=$(audit_issue_lookup")
         )
         problems = self.failures(data)
         self.assertTrue(
@@ -9266,8 +9305,8 @@ class DeadlineDrillRule(unittest.TestCase):
         step = self.escalator(data)
         step["run"] = step["run"].replace(self.CHOICE + "\n", "", 1)
         step["run"] = step["run"].replace(
-            "          number=$(gh issue list",
-            "          " + self.CHOICE + "\n          number=$(gh issue list",
+            "          number=$(audit_issue_lookup",
+            "          " + self.CHOICE + "\n          number=$(audit_issue_lookup",
             1,
         )
         problems = self.failures(data)
@@ -9614,7 +9653,9 @@ class DrillIssueRule(unittest.TestCase):
             "  drilled='true'\n"
             "fi\n"
         )
-        lookup = next(line for line in run.splitlines() if "gh issue list" in line)
+        lookup = next(
+            line for line in run.splitlines() if "audit_issue_lookup open" in line
+        )
         self.assertIn(block, run)
         # Moved below the lookup: the title would be chosen after the issue it names was
         # already found, so a staged pass would still close the real one.
@@ -9648,7 +9689,7 @@ class DrillIssueRule(unittest.TestCase):
         step = self.closer(data)
         pinned = check_workflows.ISSUE_LOOKUP
         step["run"] = step["run"].replace(
-            pinned, pinned.replace("--limit 1000", "--limit 30"), 1
+            pinned, check_workflows.ISSUE_CLOSED_LOOKUP, 1
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)

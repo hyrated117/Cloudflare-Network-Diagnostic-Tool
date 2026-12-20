@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 33 checks are about failures GitHub reports as nothing at all.
+All 34 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -1657,32 +1657,33 @@ ISSUE_AUTHOR = (
     '(.author.login == \\"github-actions[bot]\\" '
     'or .author.login == \\"app/github-actions\\")'
 )
-ISSUE_LOOKUP_ASSIGN = "number=$(gh issue list"
-ISSUE_LIST_ARGS = "--state open --limit 1000 --json number,title,author"
+# The audit issue lookup lives in Tools/issue-reconcile.sh so each step calls one helper
+# instead of repeating the query. The helper body is pinned whole here: --limit 1000 keeps
+# the audit issue on the page, the author filter keeps another account's issue out, and
+# sort -n before head -1 picks the oldest duplicate.
+ISSUE_LOOKUP_ASSIGN = "number=$(audit_issue_lookup"
+AUDIT_ISSUE_LOOKUP_BODY = (
+    'gh issue list --state "$1" --limit 1000 --json number,title,author '
+    '--jq ".[] | select(.title == \\"$2\\" and (.author.login == \\"github-actions[bot]\\" '
+    'or .author.login == \\"app/github-actions\\")) | .number" | sort -n | head -1'
+)
+AUDIT_ISSUE_LOOKUP_LINES = (
+    "audit_issue_lookup() {",
+    AUDIT_ISSUE_LOOKUP_BODY,
+    "}",
+)
 
 
-def issue_title_literal(title, json_title):
-    """Shell expansion for the title in a jq expression."""
-    return "$" + json_title if json_title else '\\"$' + title + '\\"'
-
-
-def issue_lookup(title, *, json_title=None):
-    """The pinned lookup for a step whose search reads the `title` variable."""
-
-    literal = issue_title_literal(title, json_title)
-    return (
-        f"{ISSUE_LOOKUP_ASSIGN} {ISSUE_LIST_ARGS} "
-        '--jq ".[] | select(.title == ' + literal + ' and ' + ISSUE_AUTHOR
-        + ') | .number" | sort -n | head -1)'
-    )
+def issue_lookup(title, *, json_title=None, state="open"):
+    """The pinned lookup call for a step whose search reads the `title` variable."""
+    ref = '"$' + json_title + '"' if json_title else '"$' + title + '"'
+    return f"number=$(audit_issue_lookup {state} {ref})"
 
 
 ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE)
 # Key-drift's passing closure records its resolution on the matching closed issue when the
 # open lookup finds none, so a delayed failure cannot reopen using an older resolution.
-ISSUE_CLOSED_LOOKUP = issue_lookup(AUDIT_TITLE).replace(
-    "--state open", "--state closed", 1
-)
+ISSUE_CLOSED_LOOKUP = issue_lookup(AUDIT_TITLE, state="closed")
 # The release verifier's title includes input from the dispatch or release event.
 RELEASE_TITLE_JSON = """title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
 # The release issue steps enumerate every issue in each state through the REST API with
@@ -2035,17 +2036,14 @@ def issue_report_key(body, comments):
         f"awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || /{ISSUE_REPORT_MARKER}/ || "
         f"/{ISSUE_LEGACY_REPORT}/'"
     )
-    return (
-        f"reported_key=$({source} | {selection} | {ISSUE_TUPLE_AWK} | "
-        "sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)"
-    )
+    return f"reported_key=$({source} | {selection} | marker_key || true)"
 
 
 def issue_resolution_key(body, comments):
     source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
     return (
         f"resolved_key=$({source} | awk '/{ISSUE_RESOLUTION_MARKER}/' | "
-        f"{ISSUE_TUPLE_AWK} | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)"
+        "marker_key || true)"
     )
 
 
@@ -2122,6 +2120,35 @@ ISSUE_NEWER_FUNCTION = (
     "fi",
     "}",
 )
+# The newest marker tuple is chosen by is_newer, not by a plain numeric sort: when a timed
+# marker and a legacy untimed marker share an issue, a timed run 100 must not beat an
+# untimed run 900. One parser feeds the body check, the failure read and the resolution
+# read so validation and ordering cannot drift.
+ISSUE_MARKER_KEY_FUNCTION = (
+    "marker_key() {",
+    "local best_at=0 best_run='' best_attempt=1 at run attempt",
+    "while read -r at run attempt; do",
+    '[ -n "$run" ] || continue',
+    'if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then',
+    "best_at=$at",
+    "best_run=$run",
+    "best_attempt=${attempt:-1}",
+    "fi",
+    "done <<< \"$(awk '{if (match($0, /actions\\/runs\\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == \"0\" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}')\"",
+    "[ -n \"$best_run\" ] && printf '%s %s %s\\n' \"$best_at\" \"$best_run\" \"$best_attempt\"",
+    "return 0",
+    "}",
+)
+ISSUE_NEWER_REPORT_PREDICATE = (
+    "report_is_newer() {",
+    '[ -n "${reported:-}" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${resolved:-}" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }',
+    "}",
+)
+ISSUE_RESOLVED_PREDICATE = (
+    "resolved_is_newer() {",
+    '[ -n "${resolved:-}" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${reported:-}" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }',
+    "}",
+)
 ISSUE_NEWER_REPORT_TEST = (
     'is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
     '"${observed_at:-0}" "$run_id" "${run_attempt:-1}" && '
@@ -2156,7 +2183,7 @@ ISSUE_CLOSE_HELPER_LINES = (
     'gh issue comment "$number" --body "$1"',
     'gh issue close "$number"',
     'read_after_close "$number" || close_failed=1',
-    'if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then',
+    'if report_is_newer; then',
     'gh issue reopen "$number"',
     'gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."',
     "fi",
@@ -2209,13 +2236,13 @@ ISSUE_RECONCILE_LINES = (
     'state=$(gh issue view "$1" --json state --jq \'.state\') || exit 1',
     'if [ "$state" = "CLOSED" ]; then',
     'read_runs "$1" || exit 1',
-    ISSUE_RESOLVED_NEWER,
+    'if resolved_is_newer; then',
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
     "else",
     'gh issue reopen "$1"',
     "# A pass can record its resolution between the read above and this reopen.",
     'read_runs "$1" || exit 1',
-    ISSUE_RESOLVED_NEWER,
+    'if resolved_is_newer; then',
     'gh issue close "$1"',
     "# A failure can be reported between the read above and this close, so read",
     "# again after closing and reopen the issue when a newer failure is there.",
@@ -2227,7 +2254,7 @@ ISSUE_RECONCILE_LINES = (
     'gh issue reopen "$1" || return 1',
     'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1',
     "return 1",
-    'elif [ -n "$reported" ] && ' + ISSUE_NEWER_REPORT_TEST + '; then',
+    'elif report_is_newer; then',
     'gh issue reopen "$1" || return 1',
     'gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1',
     "else",
@@ -2522,12 +2549,8 @@ ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
 
 def newest_run_problems(script, messages):
     """Yield missing freshness checks in diagnostic order."""
-    for line in script.splitlines():
-        if ISSUE_LAST_RUN_READ in line and ISSUE_REPORTED_RANGE not in line.split(
-            ISSUE_LAST_RUN_SPLIT, 1
-        )[0]:
-            yield messages["unbounded"]
-            break
+    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
+        yield messages["unbounded"]
     if ISSUE_LAST_RUN_READ in script and ISSUE_REPORT_MARKER not in script:
         yield messages["unmarked"]
     if ISSUE_LAST_RUN_READ in script and ISSUE_LAST_RESOLUTION_READ not in script:
@@ -5088,13 +5111,20 @@ def check_verify_report(label, data):
             f"{label}: reconcile job '{reconcile_name}' does not carry the tag from both "
             "`github.event.release.tag_name` and `inputs.tag` in `RELEASE_TAG`"
         )
-    if not any(
+    reconcile_steps = [
+        step for step in reconcile_job.get("steps") or [] if isinstance(step, dict)
+    ]
+    reconcile_at = next(
+        (i for i, step in enumerate(reconcile_steps) if step is reconcile_step), None
+    )
+    checkout_before = reconcile_at is not None and any(
         str(step.get("uses") or "").startswith("actions/checkout@")
-        for step in reconcile_job.get("steps") or []
-        if isinstance(step, dict)
-    ):
+        for step in reconcile_steps[:reconcile_at]
+    )
+    if not checkout_before:
         return fail(
-            f"{label}: reconcile job '{reconcile_name}' has no checkout step, so "
+            f"{label}: reconcile job '{reconcile_name}' has no checkout step before "
+            f"'{reconcile_step.get('name') or 'the reconcile step'}', so "
             "`Tools/release-reconcile.sh` is not in the tree when the reconcile step "
             "sources it"
         )
@@ -7674,10 +7704,12 @@ past 65,536 characters is refused with a 422 that files nothing.
                 # leaves `$number` empty on every run, and the branch below then files a
                 # new issue each time, which is the fault the limit check names by another
                 # route.
+                expected = issue_lookup(title)
                 lookups = [
-                    line
+                    line.strip()
                     for line in escalating.splitlines()
                     if line.lstrip().startswith(ISSUE_LOOKUP_ASSIGN)
+                    or line.lstrip().startswith("number=$(gh issue list")
                 ]
                 if not lookups:
                     fail(
@@ -7686,11 +7718,11 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "the branch that files adds a new issue each time — the "
                         "repetition the deadline exists to end"
                     )
-                elif any("--limit 1000" not in line for line in lookups):
+                elif any(line != expected for line in lookups):
                     fail(
-                        f"{label}: the escalation lookup does not pass `--limit 1000`, so "
-                        "a full issue list reads as \"no issue open\" and the escalation "
-                        "is filed again on every run"
+                        f"{label}: the escalation lookup does not pass `--limit 1000` "
+                        "through the pinned audit lookup, so a full issue list reads as "
+                        "\"no issue open\" and the escalation is filed again on every run"
                     )
             # The test and the line after it: a branch that only checks and prints would
             # still match a bare substring, so the check must guard the call that files.
@@ -7819,7 +7851,9 @@ past 65,536 characters is refused with a 422 that files nothing.
             if drill_title:
                 chosen = f'{title}="${drill_title}"'
                 inputs_now = escalation.get("drill_inputs") or ()
-                lookup_at = escalating.find("gh issue list")
+                lookup_at = escalating.find("number=$(audit_issue_lookup")
+                if lookup_at < 0:
+                    lookup_at = escalating.find("number=$(gh issue list")
                 before = escalating[:lookup_at] if lookup_at >= 0 else escalating
                 if not str(escalating_env.get(drill_title, "")).strip():
                     fail(
@@ -8017,7 +8051,12 @@ past 65,536 characters is refused with a 422 that files nothing.
         lookups = [
             line.strip()
             for line in entry["script"].splitlines()
-            if "gh issue list" in line
+            if line.strip().startswith(ISSUE_LOOKUP_ASSIGN)
+            or line.strip().startswith("number=$(gh issue list")
+            or (
+                "gh issue list" in line
+                and line.strip() != AUDIT_ISSUE_LOOKUP_BODY
+            )
         ]
         allowed = [ISSUE_LOOKUP]
         if when == "reports a failure":
@@ -9491,6 +9530,27 @@ def check_text_encoding(root=None):
         print(f"ok {checked} text-mode call(s) in Tools/: each names its encoding")
 
 
+def check_issue_helper():
+    """Pin the shared audit helpers that every issue step sources."""
+    path = ROOT / "Tools" / "issue-reconcile.sh"
+    if not path.is_file():
+        fail("Tools/issue-reconcile.sh is missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    for name, lines in (
+        ("is_newer", ISSUE_NEWER_FUNCTION),
+        ("marker_key", ISSUE_MARKER_KEY_FUNCTION),
+        ("report_is_newer", ISSUE_NEWER_REPORT_PREDICATE),
+        ("resolved_is_newer", ISSUE_RESOLVED_PREDICATE),
+        ("audit_issue_lookup", AUDIT_ISSUE_LOOKUP_LINES),
+    ):
+        if not has_lines(text, lines):
+            fail(
+                f"Tools/issue-reconcile.sh no longer defines the pinned {name} helper, "
+                "so marker ordering or issue lookup can drift between workflow steps"
+            )
+
+
 def main():
     try:
         import yaml
@@ -9604,6 +9664,7 @@ def main():
         )
 
     check_newest_declarations()
+    check_issue_helper()
     for audit in SCHEDULED_AUDITS:
         label = f".github/workflows/{audit['workflow']}"
         if audit["workflow"] not in present:

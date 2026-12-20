@@ -213,10 +213,17 @@ jobs:
             # shellcheck source=Tools/issue-reconcile.sh
             . Tools/issue-reconcile.sh
           else
-            reconcile_issue() { :; }
+            reconcile_issue() {
+              state=$(gh issue view "$1" --json state --jq '.state') || exit 1
+              if [ "$state" = "CLOSED" ]; then gh issue reopen "$1"; fi
+            }
+            audit_issue_lookup() {
+              gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
+            }
             read_runs() { return 1; }
             read_after_close() { return 1; }
             is_newer() { return 1; }
+            issue_newest_marker() { :; }
           fi
           # The issue names the trigger this run actually had, so a merge and a hand dispatch
           # are not reported as a scheduled failure: the three triggers are read from
@@ -276,11 +283,11 @@ jobs:
           # left alone when they do not — one issue that names the current set, and no
           # comment per run.
           findings=$(sed -n 's/^    //p' ruleset-audit-issue.md)
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           # A passing run closes the matching issue and leaves it closed; search closed
           # issues too so the next failure reopens that issue instead of filing a duplicate.
           if [ -z "$number" ]; then
-            number=$(gh issue list --state closed --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+            number=$(audit_issue_lookup closed "$AUDIT_ISSUE")
           fi
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file ruleset-audit-issue.md
@@ -323,7 +330,7 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # every body and comment this workflow writes names the run that wrote it, and a
@@ -343,10 +350,17 @@ jobs:
             # shellcheck source=Tools/issue-reconcile.sh
             . Tools/issue-reconcile.sh
           else
-            reconcile_issue() { :; }
+            reconcile_issue() {
+              state=$(gh issue view "$1" --json state --jq '.state') || exit 1
+              if [ "$state" = "CLOSED" ]; then gh issue reopen "$1"; fi
+            }
+            audit_issue_lookup() {
+              gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
+            }
             read_runs() { return 1; }
             read_after_close() { return 1; }
             is_newer() { return 1; }
+            issue_newest_marker() { :; }
           fi
           # Resolution close and post-close reopen recovery live in Tools/issue-close.sh.
           if [ -f Tools/issue-close.sh ]; then
@@ -371,7 +385,7 @@ jobs:
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then

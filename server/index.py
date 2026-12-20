@@ -103,10 +103,16 @@ def write_debug_line(descriptor, data):
 
     On POSIX the write is made non-blocking for this line: `select` can report a pipe
     writable when a write would still block (macOS does at `PIPE_BUF`), so a line that
-    cannot go at once is dropped and a partial write is left as written. `O_NONBLOCK`
-    belongs to the open file description, so the previous flags are restored at once.
-    Windows has no `fcntl`; there the daemon thread that calls this is the writer.
+    cannot go at once is dropped. Each write is capped at `select.PIPE_BUF` bytes,
+    including its newline, so a write of a longer line is truncated to end in one; a
+    partial write can then not leave a newline-less fragment for the next diagnostic to
+    join. `O_NONBLOCK` belongs to the open file description, so the previous flags are
+    restored at once. Windows has no `fcntl`; there the daemon thread that calls this is
+    the writer.
     """
+    limit = getattr(select, "PIPE_BUF", None)
+    if limit is not None and len(data) > limit:
+        data = data[: limit - 1] + b"\n"
     if fcntl is None:
         with contextlib.suppress(OSError):
             os.write(descriptor, data)
@@ -132,7 +138,8 @@ def write_debug(message):
     second record or reach the terminal raw. Writing it must not change the reply
     either: a closed pipe raises, and a pipe whose reader stopped fills and would
     block. Where `select` can check the descriptor (POSIX), the line is written only
-    if it can go at once, with `O_NONBLOCK` set for that one write; elsewhere a daemon
+    if it can go at once, with `O_NONBLOCK` set for that one write, and is capped at
+    `select.PIPE_BUF` bytes so the write stays one whole record; elsewhere a daemon
     thread writes the raw descriptor and is joined briefly.
     """
     line = message.encode("unicode_escape").decode("ascii")[:MAX_DEBUG_CHARS] + "\n"

@@ -434,8 +434,9 @@ def debug_stderr(env):
     through three paths: the line is one escaped ASCII record, a closed stderr pipe
     cannot turn the tool result into -32602, and a full stderr pipe nobody drains cannot
     hold the reply or the exit; Node's detached helper must not hold shutdown when its
-    write is blocked. A fifth, Python-only probe makes `select` report a full pipe
-    writable, as macOS can, and requires the immediate write to return.
+    write is blocked, and each of two failed requests with a healthy stderr gets a
+    line. A fifth, Python-only probe makes `select` report a full pipe writable, as
+    macOS can, and requires the immediate write to return.
     """
     def doh(message_id, origin):
         message = {
@@ -524,6 +525,29 @@ def debug_stderr(env):
         code = process.wait(timeout=20)
         shared_reply(stdout, f"{label} with a closed stderr pipe")
         expect(code == 0, f"{label} exits cleanly with a closed stderr pipe", str(code))
+
+    # 2b. Two failed requests in one session with a healthy stderr both get a debug
+    # line: a line arriving while Node's first helper is still starting is held for the
+    # next helper, not dropped.
+    for label, command in servers:
+        stdout, stderr = stdin_session(command, closed_env, [doh(1, closed) + doh(3, closed)])
+        messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        results = [
+            ((message.get("result") or {}).get("structuredContent") or {})
+            for message in messages
+        ]
+        expect(
+            len(results) == 2
+            and all(result.get("status") == "error" and result.get("error") == "Request failed" for result in results),
+            f"{label} answers two failed requests in one session",
+            stdout[:300],
+        )
+        lines = stderr.splitlines()
+        expect(
+            len(lines) == 2 and all(line.startswith("doh_test: ") for line in lines),
+            f"{label} writes a debug line for each failed request",
+            repr(stderr[:300]),
+        )
 
     # 3. A filled stderr pipe nobody reads must not block the reply or the session.
     if not hasattr(os, "set_blocking"):

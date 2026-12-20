@@ -267,9 +267,11 @@ const log = (...args) => console.error(...args);
 // `CNDT_DEBUG` lines are written by a short detached helper process: `console.error`
 // writes a pipe synchronously on Windows and a terminal synchronously on POSIX, and a
 // worker thread is joined when the process exits, so a stalled stderr reader could hold
-// the reply or the exit. Only one line is in flight; a line arriving while the previous
-// write is pending is dropped, as Python's `write_debug()` does. The helper is detached
-// and not referenced, so a blocked write cannot keep this process alive at EOF.
+// the reply or the exit. One helper runs at a time; a line that arrives while the
+// current helper is still running (for example while it starts) is held and handed to
+// the next helper, so only a write that stays blocked loses later lines, as Python's
+// `write_debug()` drops them when the pipe is full. The helper is detached and not
+// referenced, so a blocked write cannot keep this process alive at EOF.
 const DEBUG_LOG_WAIT_MS = 500;
 const DEBUG_HELPER_SOURCE = `
 const fs = require('node:fs');
@@ -277,40 +279,65 @@ const data = fs.readFileSync(0);
 try { fs.writeSync(2, data); } catch {}
 `;
 let debugFailed = false;
-let debugPending = false;
+let debugChild = null;
+let debugQueued = null;
 let debugWaiters = [];
 
-const writeDebug = (line) => {
-  if (debugPending || debugFailed) return;
-  debugPending = true;
+const settleDebug = () => {
+  for (const resolve of debugWaiters.splice(0)) resolve();
+};
+
+const startDebugHelper = (line) => {
+  debugQueued = null;
+  let child;
   try {
-    const child = spawn(process.execPath, ['-e', DEBUG_HELPER_SOURCE], {
+    child = spawn(process.execPath, ['-e', DEBUG_HELPER_SOURCE], {
       stdio: ['pipe', 'ignore', 'inherit'],
       detached: true,
       windowsHide: true,
     });
-    const finish = () => {
-      debugPending = false;
-      for (const resolve of debugWaiters.splice(0)) resolve();
-    };
-    child.once('error', () => {
-      debugFailed = true;
-      finish();
-    });
-    child.once('exit', finish);
-    child.unref();
-    child.stdin.once('error', () => {});
-    child.stdin.end(`${line}\n`);
   } catch {
     debugFailed = true;
-    debugPending = false;
+    settleDebug();
+    return;
   }
+  debugChild = child;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (debugChild === child) debugChild = null;
+    if (!debugFailed && debugQueued !== null) startDebugHelper(debugQueued);
+    else {
+      debugQueued = null;
+      settleDebug();
+    }
+  };
+  child.once('error', () => {
+    debugFailed = true;
+    finish();
+  });
+  child.once('exit', finish);
+  child.unref();
+  child.stdin.once('error', () => {});
+  child.stdin.end(`${line}\n`);
+};
+
+const writeDebug = (line) => {
+  if (debugFailed) return;
+  if (debugChild) {
+    // Hold one line until the active helper exits; a later line replaces it, so a
+    // stalled write drops lines instead of letting them pile up.
+    debugQueued = line;
+    return;
+  }
+  startDebugHelper(line);
 };
 
 // At EOF a pending line gets a short time to land on a normal stderr; after that the
 // detached helper cannot hold the process open.
 const waitForDebug = () => {
-  if (!debugPending) return Promise.resolve();
+  if (debugChild === null && debugQueued === null) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, DEBUG_LOG_WAIT_MS);
     debugWaiters.push(() => {

@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Shared shell helpers for the audit issue steps and `verify-release-audit.yml`.
+#
+# Every scheduled audit and the release audit used to carry its own copy of the marker
+# comparator, the issue read, and the close/reopen reconciliation. A step sources this file
+# after setting `run_url`, `run_id`, `run_attempt` and `observed_at`; GitHub Actions sets
+# `GITHUB_REPOSITORY` for the step. Keeping one copy means marker ordering and post-close
+# recovery cannot drift between reports and between workflows.
+
+GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}
+run_url=${run_url:-}
+run_id=${run_id:-}
+run_attempt=${run_attempt:-1}
+observed_at=${observed_at:-0}
+
+# Compare two markers by observation time when both carry one, and by run id and attempt
+# otherwise. Older markers without a time or attempt stay ordered by run id and count as
+# attempt 1.
+is_newer() {
+    local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"
+    if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then
+        [ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }
+    else
+        [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }
+    fi
+}
+
+# The marker tuple of the newest failure report in the body and app comments.
+issue_newest_marker() {
+    awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' \
+        | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' \
+        | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true
+}
+
+# Read the newest failure and resolution markers from the issue body and app comments.
+read_runs() {
+    body=$(gh issue view "$1" --json body --jq '.body') || return 1
+    comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || return 1
+    issue_body=$body
+    issue_comments=$comments
+    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+}
+
+# Retry the read after a close, and reopen the issue with a recovery comment when the read
+# still fails, so a newer report cannot stay on a closed issue.
+read_after_close() {
+    for _ in 1 2 3; do
+        if read_runs "$1"; then return 0; fi
+    done
+    if ! gh issue reopen "$1"; then
+        printf 'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\n' "$run_url" "$1"
+        return 1
+    fi
+    if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then
+        printf 'run %s reopened issue #%s after closing it, but could not post the recovery comment\n' "$run_url" "$1"
+        return 1
+    fi
+    return 1
+}
+
+# Reconcile an issue a failure report wrote to. A closed issue stays closed when a newer
+# pass already resolved it; otherwise it is reopened, or closed again if a newer pass
+# resolved it between the read and the reopen. A failure reported during the close reopens
+# the issue.
+reconcile_issue() {
+    state=$(gh issue view "$1" --json state --jq '.state') || exit 1
+    if [ "$state" = "CLOSED" ]; then
+        read_runs "$1" || exit 1
+        if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+            printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+        else
+            gh issue reopen "$1"
+            # A pass can record its resolution between the read above and this reopen.
+            read_runs "$1" || exit 1
+            if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                gh issue close "$1"
+                # A failure can be reported between the read above and this close, so read
+                # again after closing and reopen the issue when a newer failure is there.
+                read_after_close_ok=''
+                for _ in 1 2 3; do
+                    if read_runs "$1"; then read_after_close_ok='true'; break; fi
+                done
+                if [ -z "$read_after_close_ok" ]; then
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1
+                    return 1
+                elif [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
+                    gh issue reopen "$1" || return 1
+                    gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1
+                else
+                    printf 'run %s already resolved issue #%s after this failure started, so it stays closed\n' "$resolved" "$1"
+                fi
+            else
+                printf 'run %s reported on issue #%s as a pass closed it, so it is open again\n' "$run_id" "$1"
+            fi
+        fi
+    fi
+}

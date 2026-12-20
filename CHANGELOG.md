@@ -146,7 +146,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   output still carries the finish time when the missing asset was seen rather than when
   the report job later runs. Failure and resolution markers carry the run attempt and the
   download interval: a failure uses the earliest start and latest finish among the failed
-  jobs and falls back to the report time when no failed job recorded a timestamp, even if
+  jobs and falls back to the report time when any failed job recorded no finish, even if
   the other job did; a pass uses the earliest start and latest finish among both jobs and
   falls back only when neither job recorded one. Reconciliation picks the failure with the
   latest finish and the pass with the latest earliest start, then run id and attempt, and

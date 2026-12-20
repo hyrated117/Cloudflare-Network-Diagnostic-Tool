@@ -44,6 +44,8 @@
 
 set -u
 
+. "$(dirname "$0")/issue-argument.sh"
+
 log=''
 run_url=''
 drill=''
@@ -115,18 +117,8 @@ case $drill in
         exit 2
         ;;
 esac
-case $attempt in
-    '' | *[!0-9]*)
-        printf '%s: --attempt takes digits, not %s\n' "${0##*/}" "$attempt" >&2
-        exit 2
-        ;;
-esac
-case $observed_at in
-    '' | *[!0-9]*)
-        printf '%s: --observed-at takes digits, not %s\n' "${0##*/}" "$observed_at" >&2
-        exit 2
-        ;;
-esac
+require_digits --attempt "$attempt"
+require_digits --observed-at "$observed_at"
 
 # Each of the three files is emptied first, so a file left by an earlier step in the same
 # job cannot be filed or commented by a branch that writes none of it.

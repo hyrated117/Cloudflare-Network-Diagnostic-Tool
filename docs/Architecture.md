@@ -241,12 +241,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   Comment reads page through every comment and keep only `github-actions[bot]`'s
   comments, so a participant comment changes nothing and a report past the first hundred
   comments is still read.
-  The reporter replaces the body only when its findings differ, because a comment per run
-  would bury the set a reader comes for. A matching finding records its run as a one-line
-  failure marker comment instead, so an older run cannot replace newer findings while
-  refreshing its marker. `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry and fails the other one. An entry that sets `body_compare` reads
-  the quoted lines and the open body's newest failure marker. It records its observation
+  A reporter whose `SCHEDULED_AUDITS` entry sets `body_compare` replaces the body only when
+  its findings differ, because a comment per run would bury the set a reader comes for. A
+  matching finding records its run as a one-line failure marker comment instead, so an older
+  run cannot replace newer findings while refreshing its marker. The main-health failure
+  reporter is the exception: every merge runs it, and it edits the issue body on every
+  failing run, while its deadline, pull-request and dispatcher steps use the body-compare
+  rules. `Tools/check-workflows.py` names each audit's form in its `SCHEDULED_AUDITS` entry
+  and fails the other one. An entry that sets `body_compare` reads the quoted lines and the
+  open body's newest failure marker. It records its observation
   time as `observed_at` and carries it, with `run_attempt`, in `run_marker`; it sets
   `run_id`, `observed_at` and `run_marker` before the freshness guard, compares the open
   body's newest `at=` (falling back to run ids for untimed legacy bodies), rewrites the body

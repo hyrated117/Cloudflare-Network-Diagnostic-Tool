@@ -79,6 +79,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -186,12 +187,23 @@ def stamp(text):
         return None
 
 
+# Anything that looks like a credential in an API error body is removed before the line
+# reaches a log or a public issue. GitHub error bodies are short JSON messages, but an
+# upstream proxy or an echoed request can carry a token, so only the redacted text stays.
+SECRET_IN_DETAIL = re.compile(
+    r"(?i)(?:\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]+"
+    r"|\b(?:access_token|token|api_key|secret|password)=[^&\s]+)"
+)
+
+
 def detail_of(error):
-    """The body GitHub sent with a refusal, flattened to one short line."""
+    """The body GitHub sent with a refusal, redacted and flattened to one short line."""
     try:
-        return " ".join(error.read().decode("utf-8", "replace").split())[:200]
+        text = " ".join(error.read().decode("utf-8", "replace").split())
     except (OSError, UnicodeDecodeError):
         return ""
+    return SECRET_IN_DETAIL.sub("[redacted]", text)[:200]
 
 
 def refused(url, error, support_module):

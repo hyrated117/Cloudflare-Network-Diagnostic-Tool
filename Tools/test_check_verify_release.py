@@ -804,6 +804,27 @@ class Unreadable(Audit, unittest.TestCase):
         self.assertIn("Resource not accessible", err)
         self.assertEqual("", out)
 
+    def test_a_refusal_redacts_credentials_before_truncating(self):
+        body = (
+            '{"message": "ghp_ABCDEF1234567890 Bearer abc.def '
+            'token=secret123 ' + 'x' * 250 + '"}'
+        )
+        refused = urllib.error.HTTPError(
+            "https://api.github.com/x",
+            403,
+            "Forbidden",
+            {"x-ratelimit-remaining": "42"},
+            io.BytesIO(body.encode("utf-8")),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=[refused]):
+            status, _out, err = self._invoke(["--repo", "o/r"])
+
+        self.assertEqual(1, status)
+        self.assertIn("[redacted]", err)
+        self.assertNotIn("ghp_ABCDEF1234567890", err)
+        self.assertNotIn("abc.def", err)
+        self.assertNotIn("secret123", err)
+
     def test_a_rate_limited_403_is_not_read_as_a_missing_permission(self):
         limited = urllib.error.HTTPError(
             "https://api.github.com/x",

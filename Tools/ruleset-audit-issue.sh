@@ -42,6 +42,7 @@ set -u
 # keep a cap another lost. A checkout that fails leaves neither file, which the workflow
 # covers with a body of its own.
 body_dir=$(dirname "$0")
+. "$body_dir/issue-argument.sh"
 
 log=''
 run_url=''
@@ -103,18 +104,8 @@ done
 # Without it every branch would have to choose a trigger, and the one it used to choose was
 # "scheduled": a workflow that stopped passing it would file a false one rather than fail.
 [ -n "$trigger" ] || usage
-case $attempt in
-    '' | *[!0-9]*)
-        printf '%s: --attempt takes digits, not %s\n' "${0##*/}" "$attempt" >&2
-        exit 2
-        ;;
-esac
-case $observed_at in
-    '' | *[!0-9]*)
-        printf '%s: --observed-at takes digits, not %s\n' "${0##*/}" "$observed_at" >&2
-        exit 2
-        ;;
-esac
+require_digits --attempt "$attempt"
+require_digits --observed-at "$observed_at"
 
 # A drill's value is the input a dispatch renders, so anything else is a mistake in the
 # workflow rather than a false: reading `trueish` as off would file a drilled run's issue as

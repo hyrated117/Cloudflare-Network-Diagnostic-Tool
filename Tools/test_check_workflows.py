@@ -151,7 +151,7 @@ def read_runs_helper():
         + "\n"
         + "read_runs() {\n"
         '  body=$(gh issue view "$1" --json body --jq \'.body\') || return 1\n'
-        '  comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" '
+        '  comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$1/comments" '
         "--jq '.[] | " + check_workflows.ISSUE_APP_COMMENT_FILTER + "') || return 1\n"
         "  " + check_workflows.ISSUE_LAST_RUN + "\n"
         "}\n"
@@ -161,8 +161,11 @@ def read_runs_helper():
 
 
 def reporter_reconcile():
-    """The reporter's post-write reconciliation helper."""
-    return "\n".join(check_workflows.ISSUE_RECONCILE_LINES) + "\n"
+    """The reporter's post-write reconciliation helper, as the source line expands."""
+    helper = (
+        pathlib.Path(__file__).resolve().parent / "issue-reconcile.sh"
+    ).read_text(encoding="utf-8")
+    return helper if helper.endswith("\n") else helper + "\n"
 
 
 def body_refresh(path):
@@ -178,6 +181,8 @@ def body_refresh(path):
         + "\n"
         + "\n"
         f"findings=$(sed -n 's/^    //p' {path})\n"
+        + check_workflows.ISSUE_CLOSED_LOOKUP.rstrip()
+        + "\n"
         "run_id=${{ github.run_id }}\n"
         "  " + check_workflows.ISSUE_RUN_ATTEMPT + "\n"
         "  " + check_workflows.ISSUE_OBSERVED_AT + "\n"
@@ -1937,6 +1942,12 @@ class VerifyReportRule(unittest.TestCase):
                 "set -o errexit",
                 "set -o pipefail",
                 check_workflows.ISSUE_RUN_ID,
+                *check_workflows.RELEASE_REPORT_FILTER_LINES,
+                *check_workflows.RELEASE_MARKER_KEY_LINES,
+                *check_workflows.RELEASE_KEY_LINES,
+                *check_workflows.RELEASE_RESOLUTION_KEY_LINES,
+                *check_workflows.RELEASE_IS_NEWER_LINES,
+                *check_workflows.RELEASE_RESOLVES_LATER_LINES,
                 check_workflows.RELEASE_TITLE_JSON,
                 check_workflows.RELEASE_OPEN_NUMBERS,
                 check_workflows.RELEASE_CLOSED_NUMBERS,
@@ -1951,17 +1962,13 @@ class VerifyReportRule(unittest.TestCase):
                 '  number=$(printf \'%s\\n\' $closed_numbers | head -1)',
                 "fi",
                 "primary=$number",
-                *check_workflows.RELEASE_KEY_LINES,
-                *check_workflows.RELEASE_RESOLUTION_KEY_LINES,
-                *check_workflows.RELEASE_IS_NEWER_LINES,
-                *check_workflows.RELEASE_RESOLVES_LATER_LINES,
                 *check_workflows.RELEASE_BEST_LINES,
                 "reported_issue=''",
                 "reported_state=OPEN",
                 "for number in $numbers; do",
                 '  body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1',
                 '  state=$(gh issue view "$number" --json state --jq \'.state\') || exit 1',
-                '  comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$number/comments" '
+                '  comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/comments" '
                 '--jq \'.[] | select(.user.login == "github-actions[bot]") | .body\') || exit 1',
                 "  " + check_workflows.RELEASE_REPORT_READ,
                 "  " + check_workflows.RELEASE_RESOLUTION_READ,
@@ -2070,6 +2077,11 @@ class VerifyReportRule(unittest.TestCase):
             },
             "steps": [
                 {
+                    "name": "Check out the shared reconciliation helper",
+                    "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                    "with": {"persist-credentials": False},
+                },
+                {
                     "name": "Reconcile the issue state with the recorded runs",
                     "env": {
                         "GH_TOKEN": check_workflows.AUDIT_TOKEN,
@@ -2094,7 +2106,11 @@ class VerifyReportRule(unittest.TestCase):
         }
         reconcile_job = self.reconcile_job()
         if reconcile is not None:
-            reconcile_job["steps"][0]["run"] = reconcile
+            next(
+                step
+                for step in reconcile_job["steps"]
+                if step.get("name") == "Reconcile the issue state with the recorded runs"
+            )["run"] = reconcile
         return {
             "run-name": check_workflows.VERIFY_RELEASE_RUN_NAME,
             "on": {"workflow_dispatch": {"inputs": inputs}},
@@ -4541,7 +4557,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "has 2 line(s) naming it",
+            "has 3 line(s) naming it",
         )
 
     def test_a_lookup_split_over_two_lines_fails(self):
@@ -4566,7 +4582,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "has 2 line(s) naming it",
+            "has 3 line(s) naming it",
         )
 
     def newest(self, close):
@@ -5035,6 +5051,7 @@ class ReporterReconcileRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def reporter(self, data):
@@ -5111,6 +5128,7 @@ class ReporterReconcileBehavior(unittest.TestCase):
 
         path = TOOL.parent.parent / ".github/workflows/key-drift-audit.yml"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        check_workflows.expand_data_sources(data)
         script = next(
             step["run"]
             for job in data["jobs"].values()
@@ -5123,9 +5141,7 @@ class ReporterReconcileBehavior(unittest.TestCase):
         )
         if span is None:
             raise AssertionError("shipped reporter has no pinned reconcile helper")
-        cls.helper = script[span[0] : span[1]].replace(
-            "${{ github.repository }}", "example/repo"
-        )
+        cls.helper = (TOOL.parent / "issue-reconcile.sh").read_text(encoding="utf-8")
 
     @staticmethod
     def report(run_id):
@@ -5238,6 +5254,7 @@ gh() {
                 "FAIL_AFTER_CLOSE": "" if fail_after_close is None else str(fail_after_close),
                 "FAIL_AT": "" if fail_at is None else str(fail_at),
                 "FAIL_COMMENT": "1" if fail_comment else "",
+                "GITHUB_REPOSITORY": "example/repo",
             }
             bash = shutil.which("bash")
             if bash is None:
@@ -5411,6 +5428,7 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             "fi\n"
             + LOOKUP
             + "\n"
+                + check_workflows.ISSUE_CLOSED_LOOKUP
                 + '\nif [ -n "$number" ]; then\n'
             '  gh issue comment "$number" --body-file key-audit-issue.md\n'
             "else\n"
@@ -5533,7 +5551,7 @@ class KeyAuditNewestReportRule(unittest.TestCase):
     def unfiltered_comments(self, name="comments"):
         return (
             f"{name}=$(gh api --paginate "
-            '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+            '"repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq \'.[].body\')'
         )
 
     def test_a_closer_that_reads_every_authors_comments_fails(self):
@@ -5765,6 +5783,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data):
@@ -5921,14 +5940,14 @@ class MainHealthNewestReportRule(unittest.TestCase):
         # The three steps that compose a body of their own keep the comments in
         # `issue_comments`. Replacing its filtered call with the unfiltered one lets a
         # participant's comment steer the close, and the rule must name each step.
-        for name in self.STEPS[1:]:
+        for name in self.STEPS:
             with self.subTest(step=name):
                 data = self.shipped()
                 step = self.step(data, name)
                 before = step["run"]
                 step["run"] = before.replace(
-                    check_workflows.ISSUE_COMMENTS_KEPT,
-                    check_workflows.ISSUE_COMMENTS_UNFILTERED_KEPT,
+                    check_workflows.ISSUE_COMMENTS,
+                    check_workflows.ISSUE_COMMENTS_UNFILTERED,
                 )
                 self.assertNotEqual(step["run"], before)
                 self.assertIn(
@@ -6112,7 +6131,9 @@ gh() {
         import yaml
 
         path = TOOL.parent.parent / ".github/workflows/verify-release.yml"
-        jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        check_workflows.expand_data_sources(data)
+        jobs = data["jobs"]
         report = jobs["report"]
         cls.title = report["env"]["AUDIT_ISSUE"].replace(
             "${{ github.event.release.tag_name || inputs.tag }}", cls.TAG
@@ -7109,6 +7130,7 @@ class MainHealthMissLineRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data):
@@ -7899,6 +7921,7 @@ class MainHealthAuditRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def test_every_watched_audit_is_held_to_the_push_trigger(self):
@@ -8151,6 +8174,7 @@ class AuditTriggerRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, index, data, sources=None):
@@ -8281,6 +8305,7 @@ class DeadlineEscalationRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def steps(self, data):
@@ -8475,6 +8500,7 @@ class PullRequestBodyRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def filer(self, data):
@@ -8557,6 +8583,7 @@ class MainHealthStagingRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data):
@@ -8857,6 +8884,7 @@ class CloserClaimRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data):
@@ -8868,8 +8896,8 @@ class CloserClaimRule(unittest.TestCase):
             step
             for job in data["jobs"].values()
             for step in job.get("steps") or []
-            if "issue close" in str(step.get("run") or "")
-            and "success" in str(step.get("if") or "")
+            if "Close the audit issue" in str(step.get("name") or "")
+            and "issue close" in str(step.get("run") or "")
         )
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
@@ -8937,6 +8965,7 @@ class PartialCloserRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def steps(self, data):
@@ -8953,8 +8982,8 @@ class PartialCloserRule(unittest.TestCase):
         return next(
             step
             for step in self.steps(data)
-            if "issue close" in str(step.get("run") or "")
-            and "success" in str(step.get("if") or "")
+            if "Close the audit issue" in str(step.get("name") or "")
+            and "issue close" in str(step.get("run") or "")
         )
 
     def audit_failures(self, data):
@@ -9105,6 +9134,7 @@ class DeadlineDrillRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def steps(self, data):
@@ -9279,7 +9309,9 @@ class DeadlineDrillRule(unittest.TestCase):
             and "A drill's issue is closed by the next successful run" in line
         )
         close_at = next(
-            i for i in range(at + 1, len(lines)) if lines[i].strip() == check_workflows.ISSUE_CLOSE
+            i
+            for i in range(at + 1, len(lines))
+            if lines[i].strip() == 'close_resolved_issue "$close_comment"'
         )
         del lines[close_at]
         step["run"] = "\n".join(lines)
@@ -9325,6 +9357,7 @@ class DrillIssueRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data, sources=None):
@@ -9365,8 +9398,8 @@ class DrillIssueRule(unittest.TestCase):
         return next(
             step
             for step in self.steps(data)
-            if "issue close" in str(step.get("run") or "")
-            and "success" in str(step.get("if") or "")
+            if "Close the audit issue" in str(step.get("name") or "")
+            and "issue close" in str(step.get("run") or "")
         )
 
     def job_env(self, data):
@@ -9683,6 +9716,7 @@ class CommentAuditDrillIssueRule:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def failures(self, data):
@@ -9704,8 +9738,8 @@ class CommentAuditDrillIssueRule:
         return next(
             step
             for step in self.steps(data)
-            if "issue close" in str(step.get("run") or "")
-            and "success" in str(step.get("if") or "")
+            if "Close the audit issue" in str(step.get("name") or "")
+            and "issue close" in str(step.get("run") or "")
         )
 
     def job_env(self, data):
@@ -11904,6 +11938,7 @@ class DispatcherIssueRule(unittest.TestCase):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if True in data:  # PyYAML resolves the bare key `on` as the boolean True.
             data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
         return data
 
     def step(self, data):

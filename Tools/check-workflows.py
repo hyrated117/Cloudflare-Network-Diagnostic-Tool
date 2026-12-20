@@ -439,6 +439,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
+# The shared shell helpers a workflow source line pulls in. The checker expands each source
+# line with the helper's text before it judges a step, so the wording, marker parsing and
+# close/reopen order stay checked in the workflow rules while living in one file.
+ISSUE_HELPER_SOURCE = ". Tools/issue-reconcile.sh"
+ISSUE_CLOSE_HELPER_SOURCE = ". Tools/issue-close.sh"
+RELEASE_HELPER_SOURCE = ". Tools/release-reconcile.sh"
+HELPER_FILES = {
+    ISSUE_HELPER_SOURCE: ROOT / "Tools" / "issue-reconcile.sh",
+    ISSUE_CLOSE_HELPER_SOURCE: ROOT / "Tools" / "issue-close.sh",
+    RELEASE_HELPER_SOURCE: ROOT / "Tools" / "release-reconcile.sh",
+}
+_HELPER_TEXT = {}
+
+
+def helper_text(source):
+    """The helper file's text, read once and cached."""
+    if source not in _HELPER_TEXT:
+        path = HELPER_FILES[source]
+        _HELPER_TEXT[source] = path.read_text(encoding="utf-8") if path.is_file() else ""
+    return _HELPER_TEXT[source]
+
+
+def expand_helper_sources(script):
+    """Replace each helper source line with the helper file's text."""
+    if not isinstance(script, str) or ". Tools/" not in script:
+        return script
+    lines = []
+    for line in script.splitlines(keepends=True):
+        source = line.strip()
+        if source in HELPER_FILES:
+            text = helper_text(source)
+            lines.append(text if text.endswith("\n") else text + "\n")
+        else:
+            lines.append(line)
+    return "".join(lines)
+
+
+def expand_data_sources(data):
+    """Expand helper sources in every step of a loaded workflow mapping."""
+    if not isinstance(data, dict):
+        return
+    for job in (data.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("run"), str):
+                step["run"] = expand_helper_sources(step["run"])
 PR_WORKFLOWS = (
     "ci.yml",
     "codeql.yml",
@@ -1777,9 +1824,15 @@ RELEASE_RESOLUTION_MARKER_LINE = (
     + RELEASE_RESOLUTION_MARKER_ARGS
     + ')"'
 )
-RELEASE_KEY_LINES = (
-    "release_key() {",
-    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
+RELEASE_REPORT_FILTER_LINES = (
+    "release_report_read() {",
+    "awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }'",
+    "}",
+)
+RELEASE_MARKER_KEY_LINES = (
+    "release_marker_key() {",
+    "local sort_field=$1",
+    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk -v sort_field=\"$sort_field\" '{",
     'run=$1; sub("actions/runs/", "", run)',
     "att=1; frm=0; at=0",
     "for (i = 2; i <= NF; i++) {",
@@ -1791,28 +1844,16 @@ RELEASE_KEY_LINES = (
     'if (at == "") at=0',
     'if (frm == "" || frm == "0") { if (at != "0") frm=at }',
     'if (frm == "") frm=0',
-    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\\n", at, run, att, frm, run, att, frm, at',
+    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) {',
+    'key = (sort_field == "from") ? frm : at',
+    'other = (sort_field == "from") ? at : frm',
+    'printf "%018s %018s %09s %018s %s %s %s %s\\n", key, run, att, other, run, att, frm, at',
+    "}",
     "}' | sort | tail -1 || true",
     "}",
 )
-RELEASE_RESOLUTION_KEY_LINES = (
-    "resolution_key() {",
-    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk '{",
-    'run=$1; sub("actions/runs/", "", run)',
-    "att=1; frm=0; at=0",
-    "for (i = 2; i <= NF; i++) {",
-    'if ($i ~ /^attempt=/) { att=substr($i, 9) }',
-    'else if ($i ~ /^from=/) { frm=substr($i, 6) }',
-    'else if ($i ~ /^at=/) { at=substr($i, 4) }',
-    "}",
-    'if (att == "") att=1',
-    'if (at == "") at=0',
-    'if (frm == "" || frm == "0") { if (at != "0") frm=at }',
-    'if (frm == "") frm=0',
-    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) printf "%018s %018s %09s %018s %s %s %s %s\\n", frm, run, att, at, run, att, frm, at',
-    "}' | sort | tail -1 || true",
-    "}",
-)
+RELEASE_KEY_LINES = ("release_key() { release_marker_key at; }",)
+RELEASE_RESOLUTION_KEY_LINES = ("resolution_key() { release_marker_key from; }",)
 RELEASE_IS_NEWER_LINES = (
     "is_newer() {",
     '[ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }',
@@ -1863,11 +1904,7 @@ RELEASE_RESOLUTION_FIELDS_LINES = (
     'if [ -z "$resolved" ]; then resolved_attempt=1; resolved_from=0; resolved_at=0; fi',
 )
 RELEASE_REPORT_READ = (
-    "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | awk "
-    "'(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || "
-    "/^<!-- failure-report: [^>]*-->$/ || "
-    "/^(Verifying .* failed on run|The key audit failed on run|"
-    "The .* key audit failed on run)/ { print }')"
+    "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | release_report_read)"
 )
 RELEASE_RESOLUTION_READ = (
     "resolutions=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
@@ -1949,7 +1986,7 @@ RELEASE_CLOSE_RECHECK_LINES = (
     "blocked=''",
     "while IFS= read -r open_number; do",
     'body=$(gh issue view "$open_number" --json body --jq \'.body\') || exit 1',
-    'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$open_number/comments" '
+    'comments=$(gh api --paginate "repos/$GH_REPO/issues/$open_number/comments" '
     "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || exit 1",
     RELEASE_REPORT_READ,
     'late_key=$(printf \'%s\\n\' "$reports" | release_key)',
@@ -2028,7 +2065,7 @@ def issue_comments(name):
     """The pinned paged comment read, selecting only the exact app login."""
     return (
         f"{name}=$(gh api --paginate "
-        '"repos/${{ github.repository }}/issues/$1/comments" '
+        '"repos/$GITHUB_REPOSITORY/issues/$1/comments" '
         "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || return 1"
     )
 
@@ -2039,11 +2076,11 @@ ISSUE_COMMENTS_KEPT = issue_comments("issue_comments")
 # account steer the close fails the author rule rather than the paging one.
 ISSUE_COMMENTS_UNFILTERED = (
     "comments=$(gh api --paginate "
-    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+    '"repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq \'.[].body\')'
 )
 ISSUE_COMMENTS_UNFILTERED_KEPT = (
     "issue_comments=$(gh api --paginate "
-    '"repos/${{ github.repository }}/issues/$1/comments" --jq \'.[].body\')'
+    '"repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq \'.[].body\')'
 )
 ISSUE_BODY_READ = 'body=$(gh issue view "$1" --json body --jq \'.body\')'
 ISSUE_READ_RUNS = 'read_runs "$number"'
@@ -2110,6 +2147,46 @@ ISSUE_READ_AFTER_CLOSE = 'read_after_close "$number"'
 ISSUE_CLOSE_FAILED_INIT = "close_failed=''"
 ISSUE_READ_AFTER_CLOSE_CALL = ISSUE_READ_AFTER_CLOSE + " || close_failed=1"
 ISSUE_CLOSE_FAILED_TEST = 'if [ -n "$close_failed" ]; then'
+# Calls to the shared close helper, and the helper's own pinned body. The helper closes
+# `$number`, reads the newest run after the close, and reopens on a newer report; the rule
+# reads its body like any inline close so the order cannot drift in the shared file.
+ISSUE_CLOSE_ACTION = re.compile(r'^[ \t]*close_resolved_issue\s+"', re.M)
+ISSUE_CLOSE_HELPER_LINES = (
+    "close_resolved_issue() {",
+    'gh issue comment "$number" --body "$1"',
+    'gh issue close "$number"',
+    'read_after_close "$number" || close_failed=1',
+    'if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then',
+    'gh issue reopen "$number"',
+    'gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."',
+    "fi",
+    "}",
+)
+
+
+def helper_definition_spans(script):
+    """The expanded helper function spans, whose bodies are not active commands."""
+    spans = []
+    for lines in (ISSUE_RECONCILE_LINES, ISSUE_CLOSE_HELPER_LINES):
+        span = lines_span(script, lines)
+        if span is not None:
+            spans.append(span)
+    return spans
+
+
+def inside_span(position, spans):
+    return any(start <= position < end for start, end in spans)
+
+
+def close_action_positions(script):
+    """Positions of active closes, inline or through the shared close helper."""
+    spans = helper_definition_spans(script)
+    positions = [match.start() for match in ISSUE_CLOSE_ACTION.finditer(script)]
+    for match in re.finditer(r"^[ \t]*gh issue close\b", script, re.M):
+        if inside_span(match.start(), spans):
+            continue
+        positions.append(match.start())
+    return sorted(positions)
 ISSUE_READ_AFTER_CLOSE_LINES = (
     "read_after_close() {",
     "for _ in 1 2 3; do",
@@ -2129,30 +2206,22 @@ ISSUE_READ_AFTER_CLOSE_LINES = (
 ISSUE_RECONCILE_CALL = 'reconcile_issue "$number"'
 ISSUE_RECONCILE_LINES = (
     "reconcile_issue() {",
-    *ISSUE_NEWER_FUNCTION,
-    "read_reconcile_runs() {",
-    'body=$(gh issue view "$1" --json body --jq \'.body\') || return 1',
-    'comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq \'.[] | select(.user.login == "github-actions[bot]") | .body\') || return 1',
-    issue_report_key("body", "comments"),
-    issue_resolution_key("body", "comments"),
-    ISSUE_KEY_PARSE,
-    "}",
     'state=$(gh issue view "$1" --json state --jq \'.state\') || exit 1',
     'if [ "$state" = "CLOSED" ]; then',
-    'read_reconcile_runs "$1" || exit 1',
+    'read_runs "$1" || exit 1',
     ISSUE_RESOLVED_NEWER,
     'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
     "else",
     'gh issue reopen "$1"',
     "# A pass can record its resolution between the read above and this reopen.",
-    'read_reconcile_runs "$1" || exit 1',
+    'read_runs "$1" || exit 1',
     ISSUE_RESOLVED_NEWER,
     'gh issue close "$1"',
     "# A failure can be reported between the read above and this close, so read",
     "# again after closing and reopen the issue when a newer failure is there.",
     "read_after_close_ok=''",
     "for _ in 1 2 3; do",
-    'if read_reconcile_runs "$1"; then read_after_close_ok=\'true\'; break; fi',
+    'if read_runs "$1"; then read_after_close_ok=\'true\'; break; fi',
     "done",
     'if [ -z "$read_after_close_ok" ]; then',
     'gh issue reopen "$1" || return 1',
@@ -2187,7 +2256,7 @@ ISSUE_REPORTED_STATE = 'state=$(gh issue view "$number" --json state --jq \'.sta
 ISSUE_REPORTED_CLOSED = 'if [ "$state" = "CLOSED" ]; then'
 ISSUE_REPORTER_COMMENTS = (
     "resolution_comments=$(gh api --paginate "
-    "\"repos/${{ github.repository }}/issues/$number/comments\" --jq "
+    "\"repos/$GITHUB_REPOSITORY/issues/$number/comments\" --jq "
     "'.[] | select(.user.login == \"github-actions[bot]\") | .body')"
 )
 ISSUE_REPORTER_RESOLVED = (
@@ -2283,8 +2352,11 @@ def close_reopen_problems(script):
     recorded and left to fail the step only after every independent cleanup has run.
     """
 
-    calls = list(re.finditer(re.escape(ISSUE_READ_AFTER_CLOSE_CALL), script))
+    calls = close_action_positions(script)
+    spans = helper_definition_spans(script)
     for match in re.finditer(re.escape(ISSUE_CLOSE), script):
+        if inside_span(match.start(), spans):
+            continue
         after = script[script.find("\n", match.end()) :].splitlines()
         if [line.strip() for line in after[1:4]] != [
             ISSUE_READ_AFTER_CLOSE_CALL,
@@ -2292,6 +2364,10 @@ def close_reopen_problems(script):
             ISSUE_REOPEN,
         ]:
             yield NEWEST_RUN["unreopened"]
+    if ISSUE_CLOSE_ACTION.search(script) and not has_lines(
+        script, ISSUE_CLOSE_HELPER_LINES
+    ):
+        yield NEWEST_RUN["unreopened"]
     if not has_lines(script, ISSUE_READ_AFTER_CLOSE_LINES):
         yield NEWEST_RUN["unretried"]
     if calls:
@@ -2303,7 +2379,7 @@ def close_reopen_problems(script):
             if line == ISSUE_CLOSE_FAILED_TEST
         ]
         final_block = [ISSUE_CLOSE_FAILED_TEST, "exit 1", "fi"]
-        if init_at < 0 or init_at > calls[0].start():
+        if init_at < 0 or init_at > calls[0]:
             yield NEWEST_RUN["unreported"]
         elif tests != [len(lines) - len(final_block)] or lines[-3:] != final_block:
             yield NEWEST_RUN["unreported"]
@@ -2506,6 +2582,11 @@ def newest_run_problems(script, messages):
     reconcile_span = lines_span(script, ISSUE_RECONCILE_LINES)
     if reconcile_span is not None:
         scan_script = script[: reconcile_span[0]] + script[reconcile_span[1] :]
+    close_span = lines_span(scan_script, ISSUE_CLOSE_HELPER_LINES)
+    if close_span is not None:
+        scan_script = (
+            scan_script[: close_span[0]] + scan_script[close_span[1] :]
+        )
     commands = "\n".join(
         line for line in scan_script.splitlines() if not line.lstrip().startswith("#")
     )
@@ -2548,13 +2629,7 @@ ISSUE_OPEN_BODY = (
     "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
 )
 ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }'"
-ISSUE_BODY_KEY = (
-    'body_key=$(printf \'%s\\n\' "$issue_body" | '
-    + ISSUE_BODY_SELECTOR
-    + ' | '
-    + ISSUE_TUPLE_AWK
-    + ' | sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true)'
-)
+ISSUE_BODY_KEY = 'body_key=$(printf \'%s\\n\' "$issue_body" | issue_newest_marker)'
 ISSUE_BODY_RUN = "body_run=${body_key#* }; body_run=${body_run% *}"
 ISSUE_BODY_AT = "body_at=${body_key%% *}"
 ISSUE_BODY_ATTEMPT = "body_attempt=${body_key##* }"
@@ -4289,6 +4364,7 @@ def check_verify_report(label, data):
     never asks the input — or asks it after the wording it prints for a real failure —
     files a drilled run as a failed verification, a false accusation where people read it.
     """
+    expand_data_sources(data)
     if not isinstance(data, dict):
         return fail(f"{label} is missing")
     jobs = data.get("jobs")
@@ -5012,6 +5088,16 @@ def check_verify_report(label, data):
             f"{label}: reconcile job '{reconcile_name}' does not carry the tag from both "
             "`github.event.release.tag_name` and `inputs.tag` in `RELEASE_TAG`"
         )
+    if not any(
+        str(step.get("uses") or "").startswith("actions/checkout@")
+        for step in reconcile_job.get("steps") or []
+        if isinstance(step, dict)
+    ):
+        return fail(
+            f"{label}: reconcile job '{reconcile_name}' has no checkout step, so "
+            "`Tools/release-reconcile.sh` is not in the tree when the reconcile step "
+            "sources it"
+        )
     reconcile_script = reconcile_step["run"]
     if (reconcile_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
@@ -5059,7 +5145,9 @@ def check_verify_report(label, data):
             "or a participant comment can look like history and close or reopen on a guess"
         )
     if (
-        not has_lines(reconcile_script, RELEASE_KEY_LINES)
+        not has_lines(reconcile_script, RELEASE_REPORT_FILTER_LINES)
+        or not has_lines(reconcile_script, RELEASE_MARKER_KEY_LINES)
+        or not has_lines(reconcile_script, RELEASE_KEY_LINES)
         or not has_lines(reconcile_script, RELEASE_RESOLUTION_KEY_LINES)
         or not has_lines(reconcile_script, RELEASE_IS_NEWER_LINES)
         or not has_lines(reconcile_script, RELEASE_RESOLVES_LATER_LINES)
@@ -6248,6 +6336,7 @@ past 65,536 characters is refused with a 422 that files nothing.
     branch keeps every word it prints while the write it depends on moves to another
     name, or to a line under the post.
     """
+    expand_data_sources(data)
     if data is None:
         return fail(f"{label} is missing; {audit['missing']}")
 
@@ -6455,7 +6544,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                 audit.get("body_compare")
                 and line.strip() == ISSUE_BODY_MARKER_COMMENT
             )
-            and not line.strip().startswith('gh issue comment "$1" ')
+            and 'gh issue comment "$1"' not in line
         ]
     elif f"issue {other}" in scan_script:
         stray = [other]
@@ -7440,12 +7529,19 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "drill's issue, so a failure drill's issue stays open after the "
                         "fault it staged is gone"
                     )
-                elif closer_script.rindex(chosen) < closer_script.find("gh issue close"):
+                elif close_action_positions(closer_script) and (
+                    closer_script.rindex(chosen)
+                    < min(close_action_positions(closer_script))
+                ):
                     fail(
                         f"{label}: the closer chooses {name} before the first close, so a "
                         "passing run would close the drill's issue instead of the real one"
                     )
-                elif closer_script.rindex("gh issue close") < closer_script.rindex(chosen):
+                elif (
+                    not close_action_positions(closer_script)
+                    or max(close_action_positions(closer_script))
+                    < closer_script.rindex(chosen)
+                ):
                     fail(
                         f"{label}: the closer chooses {name} without closing it, so a "
                         "failure drill's issue stays open after the fault it staged is gone"
@@ -7515,7 +7611,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             step
             for step in steps_now
             if "issue create" in str(step.get("run") or "")
-            and ISSUE_CLOSE in str(step.get("run") or "")
+            and close_action_positions(str(step.get("run") or ""))
             and escalation["log"] in str(step.get("run") or "")
         ]
         if not escalators:
@@ -7749,7 +7845,9 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{drill_title} once, so a deadline drill's issue is left open "
                         "after the drill that filed it"
                     )
-                elif escalating.rindex(chosen) > escalating.rindex("gh issue close"):
+                elif not close_action_positions(escalating) or (
+                    escalating.rindex(chosen) > max(close_action_positions(escalating))
+                ):
                     fail(
                         f"{label}: the step that files the escalation chooses "
                         f"{drill_title} last without closing it, so a drill's deadline "
@@ -7853,10 +7951,14 @@ past 65,536 characters is refused with a 422 that files nothing.
                 drill_branch = branch_body(
                     pr_run, 'elif [ "$drilled" = \'true\' ]; then'
                 )
+                drill_closes = (
+                    close_action_positions(drill_branch) if drill_branch else []
+                )
                 if (
                     drill_branch is None
                     or drill_branch.find(ISSUE_READ_RUNS) < 0
-                    or drill_branch.find(ISSUE_READ_RUNS) > drill_branch.find(ISSUE_CLOSE)
+                    or not drill_closes
+                    or drill_branch.find(ISSUE_READ_RUNS) > min(drill_closes)
                     or drill_branch.find(ISSUE_NEWER_REPORT) < 0
                 ):
                     fail(
@@ -7918,6 +8020,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             if "gh issue list" in line
         ]
         allowed = [ISSUE_LOOKUP]
+        if when == "reports a failure":
+            # The reporter searches open issues, then matching closed issues so a later
+            # failure reopens the issue a pass closed instead of filing a duplicate.
+            allowed = [ISSUE_LOOKUP, ISSUE_CLOSED_LOOKUP]
         if (
             audit.get("drill_issue")
             and when == "closes the issue on a pass"
@@ -8099,6 +8205,7 @@ def check_audit_wording(label, data, audit, sources=None):
     in every branch the drill input selects: one dropped from the comment would pass on the
     strength of the notice above it.
     """
+    expand_data_sources(data)
     drill = audit.get("drill") or {}
     claim = drill.get("claim")
     if not isinstance(data, dict) or not claim:

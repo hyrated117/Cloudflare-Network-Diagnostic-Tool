@@ -104,9 +104,11 @@ class IssueBodyRule(unittest.TestCase):
         self.assertEqual(run.stderr, "")
         self.assertTrue(run.stdout.endswith("\n"))
         # Only text inside this marker counts as a failure report for the closer, so a
-        # passing run's close comment cannot keep or reopen the issue.
-        self.assertIn(
-            f"<!-- failure-report: {URL} attempt=1 at=1700000000 -->", run.stdout
+        # passing run's close comment cannot keep or reopen the issue. The marker must be
+        # the whole final line, not text embedded in quoted audit output.
+        self.assertEqual(
+            run.stdout.splitlines()[-1],
+            f"<!-- failure-report: {URL} attempt=1 at=1700000000 -->",
         )
         # A drilled body opens with two: the sentence saying the failure was asked for, and
         # the branch's own wording under it.

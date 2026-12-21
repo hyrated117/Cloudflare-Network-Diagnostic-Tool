@@ -15,6 +15,11 @@ const PROTOCOL_VERSION = '2024-11-05';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
+// health_score runs three checks at once. A passing check adds its weight to the score.
+const HEALTH_CHECK_MS = 3000;
+const HEALTH_DNS_NAME = 'cloudflare.com';
+const HEALTH_DOH_URL = 'https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A';
+const HEALTH_WEIGHTS = { tcp: 40, dns: 30, doh: 30 };
 const MAX_RAW_CHARS = 4096;
 // A `CNDT_DEBUG` line is escaped and capped, so remote text stays one short ASCII line;
 // the same bound as server/index.py.
@@ -79,6 +84,14 @@ const BLOCKED_DOH_RANGES = [
   ['64:ff9b:1::', 48, 'ipv6'],
   ['fc00::', 7, 'ipv6'],
   ['fe80::', 10, 'ipv6'],
+  ['192.0.0.0', 24, 'ipv4'],
+  ['198.18.0.0', 15, 'ipv4'],
+  ['224.0.0.0', 4, 'ipv4'],
+  ['240.0.0.0', 4, 'ipv4'],
+  ['::', 96, 'ipv6'],
+  ['2002::', 16, 'ipv6'],
+  ['fec0::', 10, 'ipv6'],
+  ['ff00::', 8, 'ipv6'],
 ];
 // One list per family: `BlockList` matches an IPv6 subnet against an IPv4 `check(…,
 // 'ipv4')`, so the IPv4-mapped range (`::ffff:0:0/96`) in a shared list refused every
@@ -243,7 +256,7 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
   request.on('socket', (socket) => {
     socket.once('connect', () => {
       const peer = socketPeer(socket);
-      if (!fixture && peer && isBlockedDohAddress(peer)) {
+      if (!fixture && (!peer || isBlockedDohAddress(peer))) {
         // Refuse the address that answered, before Node flushes the request to it.
         socket.destroy();
         reject(new BlockedDoHTarget(DOH_BLOCKED_MESSAGE));
@@ -363,7 +376,7 @@ const canonicalAddress = (address) => {
 // bound a full run well inside the timeout.
 const traceCandidates = (platform = process.platform) => (platform === 'win32'
   ? [['tracert', ['-d', '-h', '15', '-w', '300']]]
-  : [['traceroute', ['--']], ['tracepath', ['--']]]);
+  : [['traceroute', ['-n', '-m', '15', '-w', '1', '-q', '1', '--']], ['tracepath', ['-n', '-m', '15', '--']]]);
 
 const isDirectExecution = () => {
   const argv1 = process.argv[1];
@@ -396,7 +409,7 @@ class DiagnosticServer {
         run: (args) => this.traceRoute(args.destination),
       },
       health_score: {
-        description: 'Check TCP connectivity to Cloudflare DNS and return a basic health result.',
+        description: 'Run TCP, DNS and DNS-over-HTTPS checks against Cloudflare and return a weighted health score with per-check results.',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         run: () => this.healthScore(),
       },
@@ -446,7 +459,7 @@ class DiagnosticServer {
     return { tool: 'dns_check', domain: host, status: addresses.length ? 'ok' : 'error', addresses, ...(addresses.length ? {} : { error: DNS_NO_ANSWER }), timestamp: timestamp() };
   }
 
-  async dohTest(input) {
+  async dohTest(input, timeoutMs = DOH_TIMEOUT_MS) {
     // A raw control character or a backslash is refused before parsing. `new URL` drops
     // tab and newline, percent-encodes the rest, and treats a backslash as a path
     // separator, so `http://127.0.0.1\\x` became a loopback URL here while Python's
@@ -490,7 +503,7 @@ class DiagnosticServer {
     // bound, and this covers the connect, the status line, the headers and the body. A 3xx
     // is returned as the result instead of being followed, so an allowed endpoint cannot
     // redirect the server at a private target; Python does the same.
-    const signal = AbortSignal.timeout(DOH_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(timeoutMs);
     let response;
     try {
       response = await requestDoh(url, fixture, signal);
@@ -556,7 +569,9 @@ class DiagnosticServer {
       if (child.error) {
         if (child.error.code === 'ENOENT') continue;
         // The utility exists but could not run (timeout, permissions): no exit code.
-        return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, timestamp: timestamp() };
+        // A timeout keeps the hops printed before it.
+        const partial = (child.stdout || '').trim();
+        return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, ...(partial ? { output: partial } : {}), timestamp: timestamp() };
       }
       const output = (child.stdout || '').trim() || (child.stderr || '').trim() || 'No output captured';
       return { tool: 'trace_route', destination: target, status: child.status === 0 ? 'ok' : 'error', returnCode: child.status, output, timestamp: timestamp() };
@@ -565,13 +580,30 @@ class DiagnosticServer {
   }
 
   async healthScore() {
-    const reachable = await new Promise((resolve) => {
-      const socket = net.createConnection({ host: '1.1.1.1', port: 443, timeout: 3000 });
-      socket.once('connect', () => { socket.destroy(); resolve(true); });
-      socket.once('timeout', () => { socket.destroy(); resolve(false); });
-      socket.once('error', () => resolve(false));
-    });
-    return { tool: 'health_score', score: reachable ? 95 : 64, status: reachable ? 'healthy' : 'degraded', reachable, timestamp: timestamp() };
+    const probes = [
+      ['tcp', () => new Promise((resolve) => {
+        const socket = net.createConnection({ host: '1.1.1.1', port: 443, timeout: HEALTH_CHECK_MS });
+        socket.once('connect', () => { socket.destroy(); resolve(true); });
+        socket.once('timeout', () => { socket.destroy(); resolve(false); });
+        socket.once('error', () => resolve(false));
+      })],
+      ['dns', async () => (await dns.promises.lookup(HEALTH_DNS_NAME, { all: true, verbatim: true })).length > 0],
+      ['doh', async () => (await this.dohTest(HEALTH_DOH_URL, HEALTH_CHECK_MS)).status === 'ok'],
+    ];
+    const checks = await Promise.all(probes.map(async ([name, probe]) => {
+      const started = Date.now();
+      let timer;
+      // A check still running at the deadline has failed.
+      const ok = await Promise.race([
+        Promise.resolve().then(probe).then(Boolean, () => false),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), HEALTH_CHECK_MS); }),
+      ]);
+      clearTimeout(timer);
+      return { name, ok, latencyMs: ok ? Date.now() - started : null };
+    }));
+    const score = checks.reduce((total, check) => total + (check.ok ? HEALTH_WEIGHTS[check.name] : 0), 0);
+    const status = score === 100 ? 'healthy' : score === 0 ? 'down' : 'degraded';
+    return { tool: 'health_score', score, status, reachable: checks[0].ok, checks, timestamp: timestamp() };
   }
 
   async exportResults(format = 'json', results = {}) {

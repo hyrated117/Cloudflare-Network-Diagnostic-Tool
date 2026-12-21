@@ -106,10 +106,15 @@ A tool that completes but fails returns a normal result with
 
 ### health_score
 
-- `degraded` with `reachable: false` means the TCP connect to `1.1.1.1:443` failed
-  (blocked by firewall, offline, or 1.1.1.1 unreachable from that network).
-- The score is a fixed pair (95 / 64); it is not a measurement of latency or
-  quality, and it does not include DNS, DoH or trace results.
+- Read `checks` first: it says which of `tcp`, `dns` and `doh` failed, and a failed check
+  has `ok: false` and `latencyMs: null`.
+- `tcp` failing means the connect to `1.1.1.1:443` failed (blocked by a firewall, offline,
+  or 1.1.1.1 unreachable from that network). `dns` failing means the system resolver
+  could not resolve `cloudflare.com`. `doh` failing means the request to
+  `cloudflare-dns.com` did not return a 2xx, often because a proxy or firewall blocks it.
+- The score is the sum of fixed weights (40, 30, 30) for the checks that passed. Latency
+  is reported but does not change it, and trace results are not included.
+- A check that takes longer than 3 seconds counts as failed.
 
 ### export_results
 

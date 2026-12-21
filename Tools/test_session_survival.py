@@ -392,7 +392,7 @@ def input_decoding(env):
 
 
 def trace_tool_runs(env):
-    """`trace_route` runs the tool it finds, with `--` before the destination.
+    """`trace_route` runs the tool it finds, with its fixed flags and `--`.
 
     The conformance runs empty PATH so both servers answer `unavailable`, which leaves the
     branch that runs a tool to the macOS job alone. A script that echoes its argv stands
@@ -406,9 +406,9 @@ def trace_tool_runs(env):
     # PATH holds only the scratch directory, so the script sticks to shell builtins.
     script = '#!/bin/sh\nprintf "%s argv:" "${0##*/}"\nfor a in "$@"; do printf " [%s]" "$a"; done\nprintf "\\n"\nexit '
     cases = (
-        ("traceroute", {"traceroute": 0}, {"status": "ok", "returnCode": 0, "output": "traceroute argv: [--] [example.com]"}),
-        ("a failing traceroute", {"traceroute": 3}, {"status": "error", "returnCode": 3, "output": "traceroute argv: [--] [example.com]"}),
-        ("tracepath when traceroute is absent", {"tracepath": 0}, {"status": "ok", "returnCode": 0, "output": "tracepath argv: [--] [example.com]"}),
+        ("traceroute", {"traceroute": 0}, {"status": "ok", "returnCode": 0, "output": "traceroute argv: [-n] [-m] [15] [-w] [1] [-q] [1] [--] [example.com]"}),
+        ("a failing traceroute", {"traceroute": 3}, {"status": "error", "returnCode": 3, "output": "traceroute argv: [-n] [-m] [15] [-w] [1] [-q] [1] [--] [example.com]"}),
+        ("tracepath when traceroute is absent", {"tracepath": 0}, {"status": "ok", "returnCode": 0, "output": "tracepath argv: [-n] [-m] [15] [--] [example.com]"}),
     )
     for description, tools, expected in cases:
         with tempfile.TemporaryDirectory() as scratch:
@@ -423,7 +423,7 @@ def trace_tool_runs(env):
                 except (IndexError, KeyError, ValueError):
                     result = {"unparsed": stdout[:200]}
                 got = {key: result.get(key) for key in expected}
-                expect(got == expected, f"{label} runs {description} as `-- <destination>`", json.dumps(result)[:300])
+                expect(got == expected, f"{label} runs {description} with the fixed flags and `-- <destination>`", json.dumps(result)[:300])
 
 
 def debug_stderr(env):

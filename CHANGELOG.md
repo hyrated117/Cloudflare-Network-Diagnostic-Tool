@@ -48,6 +48,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
   the token until this change. This takes the workflow-check count from 30 to 32.
+- `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
+  site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
@@ -187,6 +189,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   that account fails instead of writing to another one. The README's fallback steps drop
   the paragraph that said the file sets no `account_id` and told a reader to compare
   `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
+- `health_score` now runs TCP, DNS and DNS-over-HTTPS checks and returns a `checks` list
+  with each result and its latency. `score` is the weighted sum of the checks that passed
+  (so 100 when healthy, not 95), and a new `down` status means every check failed. The
+  call now also makes lookups of `cloudflare.com` and `cloudflare-dns.com` and one
+  request to `cloudflare-dns.com`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -364,6 +371,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   download and verify another repository's release. Both jobs carry the guard.
 - `.github/workflows/copilot-setup-steps.yml` installs PyYAML from the committed wheels
   with `--no-index`, as `ci.yml` does, instead of fetching the pin from an index.
+- `trace_route` bounds its probes on Linux and macOS, and keeps partial output when it
+  times out.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on

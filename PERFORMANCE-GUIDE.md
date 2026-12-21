@@ -33,7 +33,7 @@ Every network or process operation is bounded:
 | `dns_check` | system resolver | resolver defaults — no explicit timeout |
 | `doh_test` | HTTP(S) request | 5 s |
 | `trace_route` | `traceroute` / `tracepath` (`tracert` on Windows) | 20 s |
-| `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s each |
 | `export_results` | in-process formatting | none — see payload sizes |
 
 The 5 s and 20 s bounds are enforced in both implementations; check the tool

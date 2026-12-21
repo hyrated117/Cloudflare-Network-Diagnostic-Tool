@@ -209,9 +209,11 @@ jobs:
           observed_at=${OBSERVED_AT:-$(date +%s)}
           run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
           # Shared marker ordering, reads and reconciliation live in Tools/issue-reconcile.sh.
+          helper_ready=''
           if [ -f Tools/issue-reconcile.sh ]; then
             # shellcheck source=Tools/issue-reconcile.sh
             . Tools/issue-reconcile.sh
+            helper_ready='true'
           else
             reconcile_issue() {
               state=$(gh issue view "$1" --json state --jq '.state') || exit 1
@@ -302,8 +304,17 @@ jobs:
               printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
             else
               if [ "$open" != "$findings" ]; then
-                gh issue edit "$number" --body-file ruleset-audit-issue.md
-                reconcile_issue "$number"
+                if [ -z "$helper_ready" ]; then
+                  # The checkout failed, so marker order cannot be checked: keep the
+                  # existing body and only record this run's marker.
+                  if ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
+                    gh issue comment "$number" --body "$run_marker"
+                    reconcile_issue "$number"
+                  fi
+                else
+                  gh issue edit "$number" --body-file ruleset-audit-issue.md
+                  reconcile_issue "$number"
+                fi
               elif ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
                 # Record a repeated finding as a marker comment, not a body rewrite: an
                 # older run must not replace newer findings while refreshing its marker.
@@ -327,10 +338,6 @@ jobs:
           # the step would exit 0, and the issue would stay open over a fault already
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
-          # The lookup reads the same page: without a limit of its own, `gh` answers with
-          # the 30 newest issues, the audit issue falls off that page, and this step closes
-          # nothing while staying green.
-          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           # A pass proves only its own checkout. An older run on `main` can finish after a
           # newer one has reported a failure, and closing here would take that report away:
           # every body and comment this workflow writes names the run that wrote it, and a
@@ -369,6 +376,10 @@ jobs:
           fi
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           close_failed=''
+          # The lookup reads the same page: without a limit of its own, `gh` answers with
+          # the 30 newest issues, the audit issue falls off that page, and this step closes
+          # nothing while staying green.
+          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
           if [ -n "$number" ]; then
             read_runs "$number"
             if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then

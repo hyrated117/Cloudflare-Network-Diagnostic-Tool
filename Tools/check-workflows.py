@@ -450,6 +450,18 @@ HELPER_FILES = {
     ISSUE_CLOSE_HELPER_SOURCE: ROOT / "Tools" / "issue-close.sh",
     RELEASE_HELPER_SOURCE: ROOT / "Tools" / "release-reconcile.sh",
 }
+HELPER_CALLS = {
+    "audit_issue_lookup": ISSUE_HELPER_SOURCE,
+    "is_newer": ISSUE_HELPER_SOURCE,
+    "marker_key": ISSUE_HELPER_SOURCE,
+    "issue_newest_marker": ISSUE_HELPER_SOURCE,
+    "report_is_newer": ISSUE_HELPER_SOURCE,
+    "resolved_is_newer": ISSUE_HELPER_SOURCE,
+    "read_runs": ISSUE_HELPER_SOURCE,
+    "read_after_close": ISSUE_HELPER_SOURCE,
+    "reconcile_issue": ISSUE_HELPER_SOURCE,
+    "close_resolved_issue": ISSUE_CLOSE_HELPER_SOURCE,
+}
 _HELPER_TEXT = {}
 
 
@@ -474,6 +486,48 @@ def expand_helper_sources(script):
         else:
             lines.append(line)
     return "".join(lines)
+
+
+def helper_order_problems(script):
+    """Yield shared helpers called before their definition or source line.
+
+    Every GitHub Actions `run` block is a separate shell, and the helper definitions are
+    only in scope once the block has sourced them (or defined them inline). A lookup that
+    runs before its helper exists exits with `command not found`, leaving the issue open.
+    """
+    sources = {source for source in HELPER_CALLS.values() if source in script}
+    if not sources:
+        return
+    lines = script.splitlines()
+    for name, source in HELPER_CALLS.items():
+        if source not in sources:
+            continue
+        definition = re.compile(r"^\s*" + re.escape(name) + r"\(\)\s*\{")
+        positions = [
+            i for i, line in enumerate(lines) if definition.match(line)
+        ]
+        positions.extend(i for i, line in enumerate(lines) if line.strip() == source)
+        if not positions:
+            continue
+        first_def = min(positions)
+        call = re.compile(
+            r"(?<![A-Za-z0-9_-])" + re.escape(name) + r"(?![A-Za-z0-9_-])"
+        )
+        first_call = None
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if definition.match(line):
+                continue
+            if call.search(line):
+                first_call = i
+                break
+        if first_call is not None and first_call < first_def:
+            yield (
+                f"calls {name} before defining or sourcing it; each GitHub Actions "
+                "`run` block has its own shell, so the command is not found"
+            )
 
 
 def expand_data_sources(data):
@@ -2549,7 +2603,10 @@ ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
 
 def newest_run_problems(script, messages):
     """Yield missing freshness checks in diagnostic order."""
-    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORTED_RANGE not in script:
+    read_form = next(
+        (form for form in ISSUE_LAST_RUN_FORMS if form in script), None
+    )
+    if ISSUE_LAST_RUN_READ in script and read_form is None:
         yield messages["unbounded"]
     if ISSUE_LAST_RUN_READ in script and ISSUE_REPORT_MARKER not in script:
         yield messages["unmarked"]
@@ -2566,9 +2623,6 @@ def newest_run_problems(script, messages):
         for line in script.splitlines()
     ):
         yield messages["unpaged"]
-    read_form = next(
-        (form for form in ISSUE_LAST_RUN_FORMS if form in script), None
-    )
     if read_form is None:
         yield messages["unread"]
     else:
@@ -6366,11 +6420,23 @@ past 65,536 characters is refused with a 422 that files nothing.
     branch keeps every word it prints while the write it depends on moves to another
     name, or to a line under the post.
     """
-    expand_data_sources(data)
     if data is None:
         return fail(f"{label} is missing; {audit['missing']}")
 
     before = len(problems)
+    # A helper call must come after the source line or inline definition that gives it to
+    # this `run` block. GitHub runs each block in its own shell, so a lookup placed above
+    # the helper exits with `command not found` and leaves the issue or its closure undone.
+    for job_name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            who = step.get("name") or f"in job {job_name!r}"
+            for problem in helper_order_problems(step["run"]):
+                fail(f"{label}: the step {who!r} {problem}")
+    expand_data_sources(data)
     # PyYAML resolves the bare key `on` as the boolean True under YAML 1.1.
     spec = data.get("on", data.get(True, MISSING))
     if spec is MISSING:

@@ -12081,6 +12081,86 @@ class DispatcherIssueRule(unittest.TestCase):
         self.assertIn("never launches it with subprocess", problems[0])
 
 
+class HelperOrderRule(unittest.TestCase):
+    """A helper call in a `run` block must follow the line that defines it."""
+
+    WORKFLOWS = (
+        "pin-audit.yml",
+        "ruleset-audit.yml",
+        "verify-release-audit.yml",
+    )
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def shipped(self, workflow):
+        import yaml
+
+        path = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / ".github"
+            / "workflows"
+            / workflow
+        )
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:
+            data["on"] = data.pop(True)
+        return data
+
+    def close_step(self, data):
+        return next(
+            step
+            for step in next(iter(data["jobs"].values()))["steps"]
+            if step.get("name") == "Close the audit issue when the audit passes"
+        )
+
+    def test_a_lookup_before_the_helper_source_fails(self):
+        lookup = 'number=$(audit_issue_lookup open "$AUDIT_ISSUE")\n'
+        helper = (
+            "# Shared marker ordering, reads and reconciliation live in "
+            "Tools/issue-reconcile.sh.\n"
+        )
+        for audit in check_workflows.SCHEDULED_AUDITS:
+            if audit["workflow"] not in self.WORKFLOWS:
+                continue
+            with self.subTest(workflow=audit["workflow"]):
+                check_workflows.problems.clear()
+                data = self.shipped(audit["workflow"])
+                step = self.close_step(data)
+                self.assertIn(lookup, step["run"])
+                self.assertIn(helper, step["run"])
+                step["run"] = step["run"].replace(lookup, "", 1).replace(
+                    helper, lookup + helper, 1
+                )
+                quiet(
+                    check_workflows.check_scheduled_audit,
+                    f".github/workflows/{audit['workflow']}",
+                    data,
+                    audit,
+                )
+                self.assertTrue(
+                    any(
+                        "before defining or sourcing it" in problem
+                        and "audit_issue_lookup" in problem
+                        for problem in check_workflows.problems
+                    ),
+                    check_workflows.problems,
+                )
+
+    def test_an_unbounded_read_with_the_range_predicate_elsewhere_fails(self):
+        script = (
+            check_workflows.ISSUE_LAST_RUN_READ
+            + "x)\n"
+            + "awk '"
+            + check_workflows.ISSUE_REPORTED_RANGE
+            + "'\n"
+        )
+        problems = list(
+            check_workflows.newest_run_problems(script, check_workflows.NEWEST_RUN)
+        )
+        self.assertIn(check_workflows.NEWEST_RUN["unbounded"], problems)
+
+
 class Wiring(unittest.TestCase):
     def test_guarded_workflows_are_the_three_that_can_repeat(self):
         self.assertEqual(

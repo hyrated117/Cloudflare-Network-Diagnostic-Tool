@@ -834,6 +834,28 @@ class Unreadable(Audit, unittest.TestCase):
         self.assertNotIn("boundarysecret789", err)
         self.assertNotIn("token=boundar", err)
 
+    def test_a_refusal_redacts_basic_auth_and_masked_quoted_secrets(self):
+        body = (
+            '{"message": "Authorization: Basic dXNlcjpwYXNz '
+            '"password": "abc ****" '
+            '"api_key": "sec ret""}'
+        )
+        refused = urllib.error.HTTPError(
+            "https://api.github.com/x",
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(body.encode("utf-8")),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=[refused]):
+            status, _out, err = self._invoke(["--repo", "o/r"])
+
+        self.assertEqual(1, status)
+        self.assertIn("[redacted]", err)
+        self.assertNotIn("dXNlcjpwYXNz", err)
+        self.assertNotIn("abc ****", err)
+        self.assertNotIn("sec ret", err)
+
     def test_a_rate_limited_403_is_not_read_as_a_missing_permission(self):
         limited = urllib.error.HTTPError(
             "https://api.github.com/x",

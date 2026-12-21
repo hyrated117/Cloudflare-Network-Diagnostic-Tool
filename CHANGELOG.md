@@ -107,6 +107,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- The shared issue marker reader in `Tools/issue-reconcile.sh` now validates every
+  failure and resolution marker line and reports malformed markers on stderr, failing the
+  read closed instead of treating format drift as no report. This covers
+  `main-health-audit.yml` and the other scheduled audits, including report-body guards,
+  close checks and reconciliation. `Tools/check-workflows.py` pins the validating helper,
+  and `Tools/test_check_workflows.py` covers bad marker frames, missing URLs, invalid run
+  ids, attempts and times, and malformed data in both the issue body and comments.
 - `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml` and
   `main-health-audit.yml` now serialize their audit job with a shared group,
   `cancel-in-progress: false` and `queue: max`, so overlapping runs cannot both read the

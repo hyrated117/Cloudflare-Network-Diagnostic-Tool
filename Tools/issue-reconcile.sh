@@ -36,9 +36,80 @@ audit_issue_lookup() {
 }
 
 # The newest marker tuple on stdin as `at run attempt`, chosen with is_newer so a marker
-# without a time is still ordered by run id against a timed one.
+# without a time is still ordered by run id against a timed one. Marker lines must match
+# `<!-- failure-report: <run url> attempt=<n> at=<epoch> -->` (or the URL-only and
+# single-field older forms). A malformed marker is reported on stderr and fails the read
+# closed, so format drift cannot look like an issue with no report.
 marker_key() {
-    local best_at=0 best_run='' best_attempt=1 at run attempt
+    local best_at=0 best_run='' best_attempt=1 at run attempt key
+    key=$(awk '
+        function malformed(text, why) {
+            printf "malformed issue marker (%s): %s\n", why, substr(text, 1, 200) > "/dev/stderr"
+            bad = 1
+        }
+        /^<!--[[:space:]]*(failure-report|resolution)/ {
+            line = $0
+            if (line !~ /^<!-- (failure-report|resolution): /) { malformed(line, "bad marker prefix"); next }
+            rest = line
+            sub(/^<!-- (failure-report|resolution): /, "", rest)
+            if (rest !~ / -->$/) { malformed(line, "missing closing delimiter"); next }
+            sub(/ -->$/, "", rest)
+            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed(line, "unexpected spacing"); next }
+            count = split(rest, fields, " ")
+            if (count < 1 || fields[1] == "") { malformed(line, "missing run URL"); next }
+            url = fields[1]
+            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed(line, "missing run URL"); next }
+            run = url
+            sub(/^.*\/actions\/runs\//, "", run)
+            if (run ~ /^0/ || length(run) > 18) { malformed(line, "invalid run id"); next }
+            attempt = 1
+            at = 0
+            seen_attempt = 0
+            seen_at = 0
+            ok = 1
+            for (i = 2; i <= count; i++) {
+                token = fields[i]
+                if (token ~ /^attempt=/) {
+                    if (seen_attempt) { ok = 0; break }
+                    seen_attempt = 1
+                    value = substr(token, 9)
+                    if (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18) { ok = 0; break }
+                    attempt = value
+                } else if (token ~ /^at=/) {
+                    if (seen_at) { ok = 0; break }
+                    seen_at = 1
+                    value = substr(token, 4)
+                    if (value != "0" && (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18)) { ok = 0; break }
+                    at = value
+                } else {
+                    ok = 0
+                    break
+                }
+            }
+            if (!ok) { malformed(line, "invalid field"); next }
+            print at, run, attempt
+            next
+        }
+        {
+            if (match($0, /actions\/runs\/[0-9]+/)) {
+                run = substr($0, RSTART+13, RLENGTH-13)
+                if (length(run) <= 18 && run !~ /^0/) {
+                    attempt = 1
+                    at = 0
+                    if (match($0, / attempt=[0-9]+/)) {
+                        part = substr($0, RSTART+9, RLENGTH-9)
+                        if (length(part) <= 18 && part !~ /^0/) attempt = part
+                    }
+                    if (match($0, / at=[0-9]+/)) {
+                        part = substr($0, RSTART+4, RLENGTH-4)
+                        if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at = part
+                    }
+                    print at, run, attempt
+                }
+            }
+        }
+        END { if (bad) exit 1 }
+    ') || return 1
     while read -r at run attempt; do
         [ -n "$run" ] || continue
         if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then
@@ -46,14 +117,14 @@ marker_key() {
             best_run=$run
             best_attempt=${attempt:-1}
         fi
-    done <<< "$(awk '{if (match($0, /actions\/runs\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}')"
+    done <<< "$key"
     [ -n "$best_run" ] && printf '%s %s %s\n' "$best_at" "$best_run" "$best_attempt"
     return 0
 }
 
 # The marker tuple of the newest failure report in the body and app comments.
 issue_newest_marker() {
-    awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }' | marker_key
+    awk 'NR == 1 || /^<!--[[:space:]]*failure-report/ { print }' | marker_key
 }
 
 # Whether the newest failure report is newer than this pass and newer than the resolution
@@ -75,7 +146,7 @@ read_runs() {
     comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || return 1
     issue_body=$body
     issue_comments=$comments
-    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | marker_key || true); resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!-- resolution: [^>]*-->$/' | marker_key || true); reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!--[[:space:]]*failure-report/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | marker_key) || return 1; resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!--[[:space:]]*resolution/' | marker_key) || return 1; reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
 }
 
 # Retry the read after a close, and reopen the issue with a recovery comment when the read

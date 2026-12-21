@@ -2023,12 +2023,14 @@ ISSUE_TUPLE_AWK = (
 # A close comment from a passing run names that run's URL too, as a failure report does.
 # Only a failure report may keep or reopen the issue, so every failure report carries this
 # marker around the run URL it names, and the read keeps only the URL inside it. The marker
-# is a line of its own, anchored so indented diagnostic text cannot look like one.
-ISSUE_REPORT_MARKER = "^<!-- failure-report: [^>]*-->$"
+# is a line of its own, anchored so indented diagnostic text cannot look like one. The
+# selector keeps every line that starts a marker, including a malformed one, so the shared
+# marker_key helper can report the bad marker instead of reading it as no marker at all.
+ISSUE_REPORT_MARKER = "^<!--[[:space:]]*failure-report"
 # A passing run records its resolution in its close comment, separately from failure
 # markers: a newer resolution supersedes an older failure, and an ordinary passing comment
 # carries no marker and changes nothing.
-ISSUE_RESOLUTION_MARKER = "^<!-- resolution: [^>]*-->$"
+ISSUE_RESOLUTION_MARKER = "^<!--[[:space:]]*resolution"
 # Reports written before markers existed are read from the first line of an issue body and
 # from the opening lines of the key-drift and verify-release failure comments.
 ISSUE_LEGACY_BODY = "^(The .*audit|Verifying )"
@@ -2090,14 +2092,14 @@ def issue_report_key(body, comments):
         f"awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || /{ISSUE_REPORT_MARKER}/ || "
         f"/{ISSUE_LEGACY_REPORT}/'"
     )
-    return f"reported_key=$({source} | {selection} | marker_key || true)"
+    return f"reported_key=$({source} | {selection} | marker_key) || return 1"
 
 
 def issue_resolution_key(body, comments):
     source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
     return (
         f"resolved_key=$({source} | awk '/{ISSUE_RESOLUTION_MARKER}/' | "
-        "marker_key || true)"
+        "marker_key) || return 1"
     )
 
 
@@ -2178,20 +2180,88 @@ ISSUE_NEWER_FUNCTION = (
 # marker and a legacy untimed marker share an issue, a timed run 100 must not beat an
 # untimed run 900. One parser feeds the body check, the failure read and the resolution
 # read so validation and ordering cannot drift.
-ISSUE_MARKER_KEY_FUNCTION = (
-    "marker_key() {",
-    "local best_at=0 best_run='' best_attempt=1 at run attempt",
-    "while read -r at run attempt; do",
-    '[ -n "$run" ] || continue',
-    'if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then',
-    "best_at=$at",
-    "best_run=$run",
-    "best_attempt=${attempt:-1}",
-    "fi",
-    "done <<< \"$(awk '{if (match($0, /actions\\/runs\\/[0-9]+/)) {run=substr($0, RSTART+13, RLENGTH-13);if (length(run) <= 18 && run !~ /^0/) {attempt=1; at=0;if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); if (length(part) <= 18 && part !~ /^0/) attempt=part }if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); if (part == \"0\" || (length(part) <= 18 && part !~ /^0/)) at=part }print at, run, attempt}}}')\"",
-    "[ -n \"$best_run\" ] && printf '%s %s %s\\n' \"$best_at\" \"$best_run\" \"$best_attempt\"",
-    "return 0",
-    "}",
+ISSUE_MARKER_KEY_FUNCTION = tuple(
+    r"""marker_key() {
+    local best_at=0 best_run='' best_attempt=1 at run attempt key
+    key=$(awk '
+        function malformed(text, why) {
+            printf "malformed issue marker (%s): %s\n", why, substr(text, 1, 200) > "/dev/stderr"
+            bad = 1
+        }
+        /^<!--[[:space:]]*(failure-report|resolution)/ {
+            line = $0
+            if (line !~ /^<!-- (failure-report|resolution): /) { malformed(line, "bad marker prefix"); next }
+            rest = line
+            sub(/^<!-- (failure-report|resolution): /, "", rest)
+            if (rest !~ / -->$/) { malformed(line, "missing closing delimiter"); next }
+            sub(/ -->$/, "", rest)
+            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed(line, "unexpected spacing"); next }
+            count = split(rest, fields, " ")
+            if (count < 1 || fields[1] == "") { malformed(line, "missing run URL"); next }
+            url = fields[1]
+            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed(line, "missing run URL"); next }
+            run = url
+            sub(/^.*\/actions\/runs\//, "", run)
+            if (run ~ /^0/ || length(run) > 18) { malformed(line, "invalid run id"); next }
+            attempt = 1
+            at = 0
+            seen_attempt = 0
+            seen_at = 0
+            ok = 1
+            for (i = 2; i <= count; i++) {
+                token = fields[i]
+                if (token ~ /^attempt=/) {
+                    if (seen_attempt) { ok = 0; break }
+                    seen_attempt = 1
+                    value = substr(token, 9)
+                    if (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18) { ok = 0; break }
+                    attempt = value
+                } else if (token ~ /^at=/) {
+                    if (seen_at) { ok = 0; break }
+                    seen_at = 1
+                    value = substr(token, 4)
+                    if (value != "0" && (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18)) { ok = 0; break }
+                    at = value
+                } else {
+                    ok = 0
+                    break
+                }
+            }
+            if (!ok) { malformed(line, "invalid field"); next }
+            print at, run, attempt
+            next
+        }
+        {
+            if (match($0, /actions\/runs\/[0-9]+/)) {
+                run = substr($0, RSTART+13, RLENGTH-13)
+                if (length(run) <= 18 && run !~ /^0/) {
+                    attempt = 1
+                    at = 0
+                    if (match($0, / attempt=[0-9]+/)) {
+                        part = substr($0, RSTART+9, RLENGTH-9)
+                        if (length(part) <= 18 && part !~ /^0/) attempt = part
+                    }
+                    if (match($0, / at=[0-9]+/)) {
+                        part = substr($0, RSTART+4, RLENGTH-4)
+                        if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at = part
+                    }
+                    print at, run, attempt
+                }
+            }
+        }
+        END { if (bad) exit 1 }
+    ') || return 1
+    while read -r at run attempt; do
+        [ -n "$run" ] || continue
+        if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then
+            best_at=$at
+            best_run=$run
+            best_attempt=${attempt:-1}
+        fi
+    done <<< "$key"
+    [ -n "$best_run" ] && printf '%s %s %s\n' "$best_at" "$best_run" "$best_attempt"
+    return 0
+}""".splitlines()
 )
 ISSUE_NEWER_REPORT_PREDICATE = (
     "report_is_newer() {",
@@ -2705,7 +2775,7 @@ ISSUE_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.bod
 ISSUE_OPEN_BODY = (
     "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
 )
-ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!-- failure-report: [^>]*-->$/ { print }'"
+ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!--[[:space:]]*failure-report/ { print }'"
 ISSUE_BODY_KEY = 'body_key=$(printf \'%s\\n\' "$issue_body" | issue_newest_marker)'
 ISSUE_BODY_RUN = "body_run=${body_key#* }; body_run=${body_run% *}"
 ISSUE_BODY_AT = "body_at=${body_key%% *}"

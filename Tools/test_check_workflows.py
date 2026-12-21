@@ -5411,6 +5411,16 @@ gh() {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(log, "reopen: 42\nclose: 42\n")
 
+    def test_a_malformed_marker_stops_reconcile_before_it_changes_state(self):
+        comments = [[
+            self.report("100"),
+            "<!-- failure-report: https://github.com/example/repo/actions/runs/abc -->",
+        ]]
+        result, log = self.run_reconcile(comments)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(log, "")
+        self.assertIn("malformed issue marker", result.stderr)
+
 
 class IssueLookupBotAuthorTest(unittest.TestCase):
     """The lookup accepts the Actions bot login `gh issue list` returns.
@@ -5677,41 +5687,44 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             "\n".join(check_workflows.ISSUE_NEWER_FUNCTION)
             + "\n"
             + "\n".join(check_workflows.ISSUE_MARKER_KEY_FUNCTION)
-            + "\n"
-            + f"body='{marked(body)}'\ncomments='{marked(comments)}'\n"
+            + "\nread_runs() {\n  "
             + check_workflows.ISSUE_LAST_RUN
-            + '\nprintf "%s" "$reported"\n'
+            + "\n}\n"
+            + f"body='{marked(body)}'\ncomments='{marked(comments)}'\n"
+            + "read_runs || exit 1\n"
+            + 'printf "%s" "$reported"\n'
         )
         bash = shutil.which("bash") or "bash"
         # qlty-ignore(bandit:B603): fixed argv; script is pinned read and test ids.
-        run = subprocess.run(
+        return subprocess.run(
             [bash, "-c", script],
             capture_output=True,
             encoding="utf-8",
             text=True,
-            check=True,
         )
-        return run.stdout
 
-    def test_run_ids_over_eighteen_digits_are_ignored(self):
-        self.assertEqual(
-            self.newest_from(
-                "actions/runs/1240",
-                "actions/runs/3300 actions/runs/" + "9" * 24,
-            ),
-            "3300",
-        )
-        self.assertEqual(
-            self.newest_from(
-                "actions/runs/3300",
-                "actions/runs/" + "9" * 19,
-            ),
-            "3300",
-        )
-        self.assertEqual(
-            self.newest_from("", "actions/runs/" + "9" * 18),
-            "9" * 18,
-        )
+    def test_eighteen_digit_run_ids_are_accepted(self):
+        run = self.newest_from("", "actions/runs/" + "9" * 18)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "9" * 18)
+        self.assertEqual(run.stderr, "")
+
+    def test_malformed_run_ids_in_markers_are_reported(self):
+        for bad in (
+            "99999999999999999999",
+            "9999999999999999999",
+            "0103",
+            "0",
+            "abc",
+        ):
+            with self.subTest(run_id=bad):
+                run = self.newest_from(
+                    "actions/runs/1240",
+                    "actions/runs/3300 actions/runs/" + bad,
+                )
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, "")
+                self.assertIn("malformed issue marker", run.stderr)
 
     def test_a_timed_marker_does_not_beat_a_newer_untimed_marker(self):
         # is_newer falls back to run id when either side has no time; the extraction must
@@ -5822,6 +5835,149 @@ class KeyAuditNewestReportRule(unittest.TestCase):
             any("line(s) naming it" in p for p in check_workflows.problems),
             check_workflows.problems,
         )
+
+
+@unittest.skipUnless(
+    shutil.which("bash"),
+    "running the shared issue marker helper offline needs Bash",
+)
+class IssueMarkerValidationBehavior(unittest.TestCase):
+    """The shared marker reader rejects malformed markers instead of ignoring them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.helper = (TOOL.parent / "issue-reconcile.sh").read_text(
+            encoding="utf-8"
+        )
+
+    def run_bash(self, script, values=None):
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "LC_ALL": "C",
+        }
+        env.update(values or {})
+        bash = shutil.which("bash")
+        if bash is None:
+            raise unittest.SkipTest("bash is not installed")
+        # qlty-ignore(bandit:B603): fixed argv, no shell.
+        return subprocess.run(
+            [bash, "--noprofile", "--norc", "-c", script],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=5,
+        )
+
+    def newest_body_marker(self, body):
+        script = (
+            "set -o errexit\nset -o pipefail\n"
+            + self.helper
+            + "\nprintf '%s\\n' \"$BODY\" | issue_newest_marker\n"
+        )
+        return self.run_bash(script, {"BODY": body})
+
+    def read_runs(self, body, comments):
+        script = (
+            "set -o errexit\nset -o pipefail\n"
+            + self.helper
+            + "\ngh() {\n"
+            "  case \"$1 $2\" in\n"
+            "    'issue view') printf '%s\\n' \"$BODY\" ;;\n"
+            "    'api --paginate') printf '%s\\n' \"$COMMENTS\" ;;\n"
+            "    *) return 8 ;;\n"
+            "  esac\n"
+            "}\n"
+            "read_runs 42\n"
+            'printf "%s/%s/%s %s/%s/%s\\n" '
+            '"$reported_at" "$reported" "$reported_attempt" '
+            '"$resolved_at" "$resolved" "$resolved_attempt"\n'
+        )
+        return self.run_bash(script, {"BODY": body, "COMMENTS": comments})
+
+    def test_valid_timed_and_legacy_markers_are_read(self):
+        for marker, expected in (
+            (
+                "<!-- failure-report: https://github.com/example/repo/"
+                "actions/runs/100 attempt=2 at=500 -->",
+                "500 100 2",
+            ),
+            (
+                "<!-- failure-report: https://github.com/example/repo/"
+                "actions/runs/100 -->",
+                "0 100 1",
+            ),
+            (
+                "<!-- failure-report: https://github.com/example/repo/"
+                "actions/runs/100 at=500 -->",
+                "500 100 1",
+            ),
+        ):
+            with self.subTest(marker=marker):
+                result = self.newest_body_marker(marker)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+                self.assertEqual(result.stderr, "")
+
+    def test_malformed_failure_markers_are_reported(self):
+        prefix = "<!-- failure-report: https://github.com/example/repo/actions/runs/"
+        bad_markers = (
+            prefix + "100 attempt=1 at=500",
+            "<!--failure-report: https://github.com/example/repo/actions/runs/100 -->",
+            "<!-- failure-report : https://github.com/example/repo/actions/runs/100 -->",
+            prefix + "100 --> trailing",
+            "<!-- failure-report: attempt=1 at=500 -->",
+            prefix + "0 -->",
+            prefix + "0123 -->",
+            prefix + "1234567890123456789 -->",
+            prefix + "abc -->",
+            prefix + "100 attempt=0 -->",
+            prefix + "100 attempt=x -->",
+            prefix + "100 attempt=1 attempt=2 -->",
+            prefix + "100 at=x -->",
+            prefix + "100 at=012 -->",
+            prefix + "100 at=1234567890123456789 -->",
+            prefix + "100 from=50 -->",
+            prefix + "100  attempt=1 -->",
+        )
+        for marker in bad_markers:
+            with self.subTest(marker=marker):
+                result = self.newest_body_marker(marker)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("malformed issue marker", result.stderr)
+
+    def test_read_runs_reports_malformed_failure_markers(self):
+        prefix = "<!-- failure-report: https://github.com/example/repo/actions/runs/"
+        result = self.read_runs(
+            "<!-- failure-report: https://github.com/example/repo/actions/runs/100 -->",
+            prefix + "abc -->",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("malformed issue marker", result.stderr)
+        self.assertIn(prefix + "abc", result.stderr)
+
+    def test_read_runs_reports_malformed_resolution_markers(self):
+        result = self.read_runs(
+            "<!-- failure-report: https://github.com/example/repo/actions/runs/100 -->",
+            "<!-- resolution: https://github.com/example/repo/actions/runs/0123 -->",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("malformed issue marker", result.stderr)
+        self.assertIn("invalid run id", result.stderr)
+
+    def test_read_runs_reads_valid_body_and_comments(self):
+        result = self.read_runs(
+            "<!-- failure-report: https://github.com/example/repo/"
+            "actions/runs/100 attempt=1 at=500 -->",
+            "<!-- resolution: https://github.com/example/repo/"
+            "actions/runs/200 attempt=1 at=700 -->",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "500/100/1 700/200/1")
+        self.assertEqual(result.stderr, "")
 
 
 class MainHealthNewestReportRule(unittest.TestCase):
@@ -5996,6 +6152,17 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     f"the step {name!r} compares the newest report with no id of its own",
                     "\n".join(self.failures(data)),
                 )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_each_issue_step_reports_malformed_markers(self):
+        # Every step runs the shared helper after expansion, and that helper validates
+        # markers instead of letting malformed data read as no report.
+        for name in self.STEPS:
+            with self.subTest(step=name):
+                run = self.step(self.shipped(), name)["run"]
+                self.assertIn("malformed issue marker", run)
+                self.assertIn("issue_newest_marker() {", run)
+                self.assertNotIn("marker_key || true", run)
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_step_that_reads_every_run_url_fails(self):

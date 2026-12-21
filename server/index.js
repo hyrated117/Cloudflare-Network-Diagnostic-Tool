@@ -580,6 +580,9 @@ class DiagnosticServer {
   }
 
   async healthScore() {
+    // One shared deadline for all three checks, like server/index.py: a check that
+    // starts late gets only the time left, not a fresh 3 seconds.
+    const deadline = Date.now() + HEALTH_CHECK_MS;
     const probes = [
       ['tcp', () => new Promise((resolve) => {
         const socket = net.createConnection({ host: '1.1.1.1', port: 443, timeout: HEALTH_CHECK_MS });
@@ -593,13 +596,18 @@ class DiagnosticServer {
     const checks = await Promise.all(probes.map(async ([name, probe]) => {
       const started = Date.now();
       let timer;
-      // A check still running at the deadline has failed.
+      // A check still running at the deadline has failed. The timer is based on the
+      // shared deadline, so a late-starting check gets less time.
       const ok = await Promise.race([
         Promise.resolve().then(probe).then(Boolean, () => false),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(false), HEALTH_CHECK_MS); }),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now())); }),
       ]);
       clearTimeout(timer);
-      return { name, ok, latencyMs: ok ? Date.now() - started : null };
+      const finished = Date.now();
+      // A check that finishes after the shared deadline has failed, even if its probe
+      // resolved true before the timer fired.
+      const passed = ok && finished <= deadline;
+      return { name, ok: passed, latencyMs: passed ? finished - started : null };
     }));
     const score = checks.reduce((total, check) => total + (check.ok ? HEALTH_WEIGHTS[check.name] : 0), 0);
     const status = score === 100 ? 'healthy' : score === 0 ? 'down' : 'degraded';

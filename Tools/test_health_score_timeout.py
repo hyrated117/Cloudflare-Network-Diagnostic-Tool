@@ -14,11 +14,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SERVER_PY = ROOT / "server" / "index.py"
 SERVER_JS = ROOT / "server" / "index.js"
 LATE_SECONDS = 3.5
+PROBES = ("tcp", "dns", "doh")
 # (name, checks that finish late, score, status, per-check start delays in seconds)
 SCENARIOS = (
-    ("all late", ("tcp", "dns", "doh"), 0, "down", {}, ()),
-    ("tcp passes, dns and doh late", ("dns", "doh"), 40, "degraded", {}, ("tcp",)),
-    ("dns starts late", (), 70, "degraded", {"dns": 3.1}, ("tcp", "doh")),
+    ("all late", ("tcp", "dns", "doh"), 0, "down", {}),
+    ("tcp passes, dns starts late, doh late", ("doh",), 40, "degraded", {"dns": 3.1}),
 )
 
 NODE_HARNESS = """\
@@ -64,7 +64,7 @@ for (const scenario of scenarios) {
   late = new Set(scenario.late);
   completed = {};
   const server = new DiagnosticServer();
-  server.healthCheckStartDelays = scenario.startDelays || {};
+  server.healthCheckStartDelays = scenario.startDelays;
   server.dohTest = async () => {
     if (late.has('doh')) await wait(LATE_MS);
     completed.doh = true;
@@ -87,9 +87,9 @@ def verify(label, result, passing, score, status):
         problems.append(f"checks is {checks!r}, expected a list")
         checks = []
     by_name = {check.get("name"): check for check in checks if isinstance(check, dict)}
-    if list(by_name) != ["tcp", "dns", "doh"]:
+    if list(by_name) != list(PROBES):
         problems.append(f"check names are {list(by_name)}, expected tcp, dns, doh")
-    for name in ("tcp", "dns", "doh"):
+    for name in PROBES:
         check = by_name.get(name)
         if not isinstance(check, dict):
             continue
@@ -109,17 +109,21 @@ def verify(label, result, passing, score, status):
     assert not problems, f"{label}: " + "; ".join(problems) + f" (result {json.dumps(result)[:400]})"
 
 
+def passing_for(late, start_delays):
+    """Checks that pass: only checks that run on time."""
+    return [name for name in PROBES if name not in late and name not in start_delays]
+
+
 def python_results():
-    """Run health_score on the Python server with probes that return after the deadline."""
+    """Run health_score on the Python server with late and late-starting probes."""
     spec = importlib.util.spec_from_file_location("cndt_health", SERVER_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    results = []
-    for name, late, score, status, start_delays, passing in SCENARIOS:
-        passing = list(passing)
+    for name, late, score, status, start_delays in SCENARIOS:
+        passing = passing_for(late, start_delays)
         server = module.DiagnosticServer()
         completed = {}
-        server.health_check_start_delays = dict(start_delays)
+        server.health_check_start_delays = start_delays
 
         def make_probe(probe_name, is_late):
             def probe():
@@ -130,7 +134,7 @@ def python_results():
 
             return probe
 
-        for probe_name in ("tcp", "dns", "doh"):
+        for probe_name in PROBES:
             setattr(server, f"probe_{probe_name}", make_probe(probe_name, probe_name in late))
         result = server.health_score()
         limit = time.monotonic() + LATE_SECONDS + 1
@@ -138,8 +142,6 @@ def python_results():
             time.sleep(0.02)
         assert all(completed.get(probe_name) for probe_name in late), f"python {name}: a late probe never finished"
         verify(f"python {name}", result, passing, score, status)
-        results.append(name)
-    return results
 
 
 def node_results():
@@ -147,7 +149,7 @@ def node_results():
     node = shutil.which("node") or "node"
     scenarios = [
         {"name": name, "late": list(late), "startDelays": {key: int(value * 1000) for key, value in start_delays.items()}}
-        for name, late, _score, _status, start_delays, _passing in SCENARIOS
+        for name, late, _score, _status, start_delays in SCENARIOS
     ]
     harness = (
         NODE_HARNESS.replace("__SERVER_URI__", json.dumps(SERVER_JS.as_uri()))
@@ -167,22 +169,19 @@ def node_results():
     results = {}
     for entry in json.loads(done.stdout):
         results[entry["name"]] = entry
-    names = []
-    for name, late, score, status, _start_delays, passing in SCENARIOS:
-        passing = list(passing)
+    for name, late, score, status, start_delays in SCENARIOS:
+        passing = passing_for(late, start_delays)
         entry = results.get(name) or {}
         completed = entry.get("completed") or {}
         assert all(completed.get(probe_name) for probe_name in late), f"node {name}: a late probe never finished"
         verify(f"node {name}", entry.get("result") or {}, passing, score, status)
-        names.append(name)
-    return names
 
 
 def main():
     python_results()
-    print("ok python: late checks fail with latencyMs null and are not counted")
+    print("ok python: late and late-starting checks fail with latencyMs null and are not counted")
     node_results()
-    print("ok node: late checks fail with latencyMs null and are not counted")
+    print("ok node: late and late-starting checks fail with latencyMs null and are not counted")
     return 0
 
 

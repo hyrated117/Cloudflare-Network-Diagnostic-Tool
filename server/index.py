@@ -1077,12 +1077,11 @@ class DiagnosticServer:
         probes = (("tcp", self.probe_tcp), ("dns", self.probe_dns), ("doh", self.probe_doh))
         outcomes = {}
         deadline = time.monotonic() + HEALTH_CHECK_SECONDS
-        # Test-only: a per-check delay before its clock starts, so a check can be
-        # made to start late relative to the shared deadline.
-        start_delays = getattr(self, "health_check_start_delays", None) or {}
+        # Test-only: per-check delay before a check's clock starts.
+        start_delays = getattr(self, "health_check_start_delays", {})
 
         def run(name, probe):
-            delay = start_delays.get(name, 0)
+            delay = start_delays.get(name)
             if delay:
                 time.sleep(delay)
             started = time.monotonic()

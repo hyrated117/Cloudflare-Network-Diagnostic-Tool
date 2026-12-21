@@ -114,7 +114,10 @@ A tool that completes but fails returns a normal result with
   `cloudflare-dns.com` did not return a 2xx, often because a proxy or firewall blocks it.
 - The score is the sum of fixed weights (40, 30, 30) for the checks that passed. Latency
   is reported but does not change it, and trace results are not included.
-- A check that takes longer than 3 seconds counts as failed.
+- `status` is `healthy` at a score of 100, `down` at 0, and `degraded` for any score in
+  between.
+- The call stops waiting after 3 seconds; a check that has not passed by then counts as
+  failed, even if it finishes later. A slow DNS lookup is not cancelled.
 
 ### export_results
 

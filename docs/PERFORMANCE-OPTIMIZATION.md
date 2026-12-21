@@ -11,7 +11,7 @@ faster. Objectives and the measurement approach live in
 | `dns_check` | resolver round trip(s) — Node issues A and AAAA concurrently, Python uses one `getaddrinfo` | resolver defaults |
 | `doh_test` | TLS handshake plus response body | 5 s (`AbortSignal.timeout` / `urlopen(timeout=5)`) |
 | `trace_route` | hop discovery; `traceroute` then `tracepath`, or `tracert` alone on Windows | 20 s per attempt |
-| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s each |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
 | `export_results` | string building | none required |
 
 `trace_route` dominates a run. It spawns a child process (Node uses `spawnSync`, so

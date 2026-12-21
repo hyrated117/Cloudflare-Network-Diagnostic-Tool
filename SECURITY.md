@@ -60,7 +60,7 @@ Only the tools implemented in `server/index.py` and `server/index.js` are expose
 
 Every tool validates its arguments (types, required keys, no whitespace in
 destinations, no credentials in URLs). Every network or process operation is
-bounded: DoH 5 s, trace 20 s, each `health_score` check 3 s, and DNS runs through the
+bounded: DoH 5 s, trace 20 s, and `health_score` 3 s overall; DNS runs through the
 system resolver's own timeouts.
 
 ### ✔ No Resource or Prompt Access  

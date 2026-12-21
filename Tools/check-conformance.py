@@ -863,11 +863,14 @@ def check_health_scores(label, normalized):
         if not isinstance(checks, list):
             fail(f"{label}: health_score probe {index} returned checks {checks!r}, expected a list")
             continue
-        actual["checks"] = {check.get("name"): check.get("ok") for check in checks if isinstance(check, dict)}
+        names = []
+        passing = {}
         for check in checks:
             if not isinstance(check, dict):
                 fail(f"{label}: health_score probe {index} returned a check {check!r}, expected an object")
                 continue
+            names.append(check.get("name"))
+            passing[check.get("name")] = check.get("ok")
             latency = check.get("latencyMs")
             if check.get("ok"):
                 # normalize() replaces a non-negative integer count with "<ms>".
@@ -875,6 +878,9 @@ def check_health_scores(label, normalized):
                     fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a passing check must report a non-negative integer")
             elif latency is not None:
                 fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a failed check must report null")
+        if names != list(expected["checks"]):
+            fail(f"{label}: health_score probe {index} returned checks named {names}, expected {list(expected['checks'])} in order, with no duplicates")
+        actual["checks"] = passing
         if actual != expected:
             fail(f"{label}: health_score probe {index} returned {actual}, expected {expected}")
 

@@ -210,7 +210,7 @@ timeout, or a binary that cannot be executed — the result is `status: "error"`
 
 ## health_score
 
-Three checks run at the same time, each cut off after 3 seconds:
+Three checks run at the same time and share a 3-second deadline:
 
 | Check | What it does | Weight |
 |---|---|---|
@@ -227,6 +227,10 @@ Three checks run at the same time, each cut off after 3 seconds:
 was when that was the only one. A check has a `latencyMs` only when it passed, and it is
 `null` otherwise. Latency is reported but does not change the score. WARP status, location
 data and trace results do not feed into the value.
+
+The call stops waiting at the deadline and returns. A check that has not passed by then
+counts as failed, even if it finishes later. A DNS lookup cannot be cancelled and keeps
+the system resolver's own timeout.
 
 The DoH check uses the same code as `doh_test`, so its address check applies.
 
@@ -265,6 +269,6 @@ failures it can make deterministic.
 
 The following appeared in earlier versions of this documentation and have **no code
 in the repository**: DNSSEC validation, resolver benchmarking, WARP diagnostics,
-MX/NS/SOA queries, Cloudflare API/WAF/Radar/Zero Trust integration, plugin manifests
-and a composite health score. They are tracked as future work in
+MX/NS/SOA queries, Cloudflare API/WAF/Radar/Zero Trust integration and plugin
+manifests. They are tracked as future work in
 [docs/ROADMAP.md](./ROADMAP.md) and are not available from either server.

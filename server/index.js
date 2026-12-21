@@ -570,7 +570,7 @@ class DiagnosticServer {
         if (child.error.code === 'ENOENT') continue;
         // The utility exists but could not run (timeout, permissions): no exit code.
         // A timeout keeps the hops printed before it.
-        const partial = (child.stdout || '').trim();
+        const partial = (child.stdout || '').trim() || (child.stderr || '').trim();
         return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, ...(partial ? { output: partial } : {}), timestamp: timestamp() };
       }
       const output = (child.stdout || '').trim() || (child.stderr || '').trim() || 'No output captured';

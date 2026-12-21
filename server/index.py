@@ -1054,10 +1054,15 @@ class DiagnosticServer:
                 # A binary that exists but cannot run (wrong format, permissions) is a
                 # failed trace, not a reason to lose the rest of the session.
                 result = {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
-                # A timeout keeps the hops printed before it; they arrive as bytes.
+                # A timeout keeps the hops printed before it (stdout, else stderr); they
+                # arrive as bytes.
                 partial = getattr(exc, "stdout", None)
                 if isinstance(partial, bytes):
                     partial = partial.decode("utf-8", errors="replace")
+                if not (isinstance(partial, str) and partial.strip()):
+                    partial = getattr(exc, "stderr", None)
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="replace")
                 if isinstance(partial, str) and partial.strip():
                     result["output"] = partial.strip()
                 return result

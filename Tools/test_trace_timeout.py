@@ -4,6 +4,8 @@
 import json
 import os
 import pathlib
+import shutil
+# qlty-ignore(bandit:B404): the test starts each server as a child process.
 import subprocess
 import sys
 import tempfile
@@ -28,15 +30,23 @@ def main():
         env = dict(os.environ, PATH=str(work))
         for runtime, source, copy, old, new in SERVERS:
             text = (ROOT / "server" / source).read_text(encoding="utf-8")
-            assert old in text, f"{source} no longer declares {old}"
+            if old not in text:
+                raise AssertionError(f"{source} no longer declares {old}")
             (work / copy).write_text(text.replace(old, new), encoding="utf-8")
             executable = runtime[0]
             if executable == "node":
-                executable = subprocess.check_output(["node", "-p", "process.execPath"], text=True, encoding="utf-8").strip()
+                node = shutil.which("node")
+                if node is None:
+                    raise SystemExit("node is not on PATH")
+                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+                executable = subprocess.check_output([node, "-p", "process.execPath"], text=True, encoding="utf-8").strip()
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             done = subprocess.run([executable, str(work / copy)], input=REQUEST, capture_output=True, text=True, encoding="utf-8", env=env, timeout=30, check=True)
             result = json.loads(done.stdout)["result"]["structuredContent"]
-            assert result["status"] == "error", result
-            assert result.get("output") == "1 192.0.2.1", result
+            if result["status"] != "error":
+                raise AssertionError(result)
+            if result.get("output") != "1 192.0.2.1":
+                raise AssertionError(result)
             print(f"ok {source} keeps partial output")
     return 0
 

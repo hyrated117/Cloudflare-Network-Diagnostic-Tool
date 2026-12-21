@@ -5,6 +5,7 @@ import importlib.util
 import json
 import pathlib
 import shutil
+# qlty-ignore(bandit:B404): the test starts the server as a child process.
 import subprocess
 import sys
 import tempfile
@@ -106,7 +107,8 @@ def verify(label, result, passing, score, status):
         problems.append(f"status is {result.get('status')!r}, expected {status}")
     if result.get("reachable") is not ("tcp" in passing):
         problems.append(f"reachable is {result.get('reachable')!r}, expected {'tcp' in passing}")
-    assert not problems, f"{label}: " + "; ".join(problems) + f" (result {json.dumps(result)[:400]})"
+    if problems:
+        raise AssertionError(f"{label}: " + "; ".join(problems) + f" (result {json.dumps(result)[:400]})")
 
 
 def passing_for(late, start_delays):
@@ -140,7 +142,8 @@ def python_results():
         limit = time.monotonic() + LATE_SECONDS + 1
         while any(not completed.get(probe_name) for probe_name in late) and time.monotonic() < limit:
             time.sleep(0.02)
-        assert all(completed.get(probe_name) for probe_name in late), f"python {name}: a late probe never finished"
+        if not all(completed.get(probe_name) for probe_name in late):
+            raise AssertionError(f"python {name}: a late probe never finished")
         verify(f"python {name}", result, passing, score, status)
 
 
@@ -158,6 +161,7 @@ def node_results():
     with tempfile.TemporaryDirectory() as folder:
         script = pathlib.Path(folder) / "harness.mjs"
         script.write_text(harness, encoding="utf-8")
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         done = subprocess.run(
             [node, str(script)],
             capture_output=True,
@@ -173,7 +177,8 @@ def node_results():
         passing = passing_for(late, start_delays)
         entry = results.get(name) or {}
         completed = entry.get("completed") or {}
-        assert all(completed.get(probe_name) for probe_name in late), f"node {name}: a late probe never finished"
+        if not all(completed.get(probe_name) for probe_name in late):
+            raise AssertionError(f"node {name}: a late probe never finished")
         verify(f"node {name}", entry.get("result") or {}, passing, score, status)
 
 

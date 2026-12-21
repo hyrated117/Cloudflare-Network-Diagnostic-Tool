@@ -1040,11 +1040,13 @@ class DiagnosticServer:
                 try:
                     # UTF-8 explicitly: Node decodes the child as UTF-8, so the locale's
                     # preferred encoding must not decide what this server reports.
+                    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
                     completed = subprocess.run([resolved, *fixed_args, argument], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
                 except UnicodeEncodeError:
                     # A non-UTF-8 locale encodes argv with its own filesystem encoding,
                     # which cannot carry the U+FFFD above. Node writes UTF-8 bytes
                     # whatever the locale, so pass the same bytes it does.
+                    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
                     completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
             except FileNotFoundError:
                 continue

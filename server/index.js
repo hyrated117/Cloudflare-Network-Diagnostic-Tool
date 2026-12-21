@@ -583,6 +583,9 @@ class DiagnosticServer {
     // One shared deadline for all three checks, like server/index.py: a check that
     // starts late gets only the time left, not a fresh 3 seconds.
     const deadline = Date.now() + HEALTH_CHECK_MS;
+    // Test-only: a per-check delay before its clock starts, so a check can be made
+    // to start late relative to the shared deadline.
+    const startDelays = this.healthCheckStartDelays || {};
     const probes = [
       ['tcp', () => new Promise((resolve) => {
         const socket = net.createConnection({ host: '1.1.1.1', port: 443, timeout: HEALTH_CHECK_MS });
@@ -594,6 +597,8 @@ class DiagnosticServer {
       ['doh', async () => (await this.dohTest(HEALTH_DOH_URL, HEALTH_CHECK_MS)).status === 'ok'],
     ];
     const checks = await Promise.all(probes.map(async ([name, probe]) => {
+      const delay = startDelays[name] || 0;
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       const started = Date.now();
       let timer;
       // A check still running at the deadline has failed. The timer is based on the

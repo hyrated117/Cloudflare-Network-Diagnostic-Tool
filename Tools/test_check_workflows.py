@@ -1972,6 +1972,24 @@ class VerifyReportRule(unittest.TestCase):
             self.workflow(filing=script), "without capping it"
         )
 
+    def test_a_filing_step_with_a_commented_out_lookup_fails(self):
+        script = self.filing().replace(
+            check_workflows.ISSUE_LOOKUP,
+            "# " + check_workflows.ISSUE_LOOKUP,
+            1,
+        )
+        self.assert_fails(
+            self.workflow(filing=script),
+            "does not read the issue through the one lookup pinned as `ISSUE_LOOKUP`",
+        )
+
+    def test_a_filing_step_with_a_commented_out_cap_line_fails(self):
+        cap = check_workflows.ISSUE_CAP_LINES[1]
+        script = self.filing().replace(cap, "# " + cap, 1)
+        self.assert_fails(
+            self.workflow(filing=script), "without capping it"
+        )
+
     def test_a_workflow_with_no_closer_fails(self):
         data = self.workflow()
         del data["jobs"]["report"]["steps"][1]

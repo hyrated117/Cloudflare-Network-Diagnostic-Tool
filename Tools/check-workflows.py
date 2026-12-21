@@ -1603,11 +1603,7 @@ def has_pinned_line(script, form):
 
 def newest_run_problems(script, newest, who):
     """What a closer lacks from the newest-report guard, in pin order."""
-    lines = [
-        line.strip()
-        for line in script.splitlines()
-        if not line.lstrip().startswith("#")
-    ]
+    lines = [line.strip() for line in script.splitlines()]
     function = []
     after_definition = []
     if "read_runs() {" in lines:

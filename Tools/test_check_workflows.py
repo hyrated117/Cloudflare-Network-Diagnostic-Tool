@@ -181,8 +181,11 @@ def body_refresh(path):
     return (
         reporter_reconcile()
         + "\n"
+        + check_workflows.ISSUE_HELPER_READY_INIT
         + "\n"
-        f"findings=$(sed -n 's/^    //p' {path})\n"
+        + check_workflows.ISSUE_HELPER_READY_SET
+        + "\n"
+        + f"findings=$(sed -n 's/^    //p' {path})\n"
         + check_workflows.ISSUE_CLOSED_LOOKUP.rstrip()
         + "\n"
         "run_id=${{ github.run_id }}\n"
@@ -202,8 +205,15 @@ def body_refresh(path):
         "    printf 'a newer run already wrote this issue, so this body stays as it is\\n'\n"
         "  else\n"
         "    " + check_workflows.ISSUE_BODY_DIFFERS + "\n"
-        f'      gh issue edit "$number" --body-file {path}\n'
-        "      " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
+        "      " + check_workflows.ISSUE_FALLBACK_GUARD + "\n"
+        "        if ! printf '%s\\n' \"$issue_body\" | grep -qxF \"$run_marker\"; then\n"
+        "          " + check_workflows.ISSUE_BODY_MARKER_COMMENT + "\n"
+        "          " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
+        "        fi\n"
+        "      else\n"
+        f'        gh issue edit "$number" --body-file {path}\n'
+        "        " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
+        "      fi\n"
         "    " + check_workflows.ISSUE_BODY_MARKER_ABSENT + "\n"
         "      " + check_workflows.ISSUE_BODY_MARKER_COMMENT + "\n"
         "      " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
@@ -4268,6 +4278,38 @@ class ScheduledAuditRule:
             "never checks whether a newer run already wrote the open body",
         )
 
+    def test_a_report_that_edits_in_the_failed_checkout_fallback_fails(self):
+        original = self.reporter()["run"]
+        body = next(
+            line.split("--body-file ", 1)[1].strip()
+            for line in original.splitlines()
+            if "--body-file " in line
+        )
+        run = original.replace(
+            "      " + check_workflows.ISSUE_FALLBACK_GUARD + "\n",
+            "      "
+            + check_workflows.ISSUE_FALLBACK_GUARD
+            + "\n"
+            + f'        gh issue edit "$number" --body-file {body}\n'
+            + "        "
+            + check_workflows.ISSUE_RECONCILE_CALL
+            + "\n",
+            1,
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "edits the issue body in the branch for a failed checkout",
+        )
+
+    def test_a_report_without_the_failed_checkout_guard_fails(self):
+        run = self.reporter()["run"].replace(
+            check_workflows.ISSUE_FALLBACK_GUARD, "if true; then", 1
+        )
+        self.assert_fails(
+            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
+            "failed checkout leaves the marker helper unavailable",
+        )
+
     def test_a_report_that_skips_reconcile_after_edit_fails(self):
         lines = self.reporter()["run"].splitlines()
         at = next(i for i, line in enumerate(lines) if "gh issue edit" in line)
@@ -7215,6 +7257,74 @@ class VerifyReleaseAuditRule(PinAuditRule):
 
     AUDIT = check_workflows.SCHEDULED_AUDITS[3]
     ISSUE = "Verify release audit: a published release has no green verification"
+    PATTERN = "check-workflows.py imports PyYAML inside main()"
+
+    def shipped(self):
+        import yaml
+
+        path = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / ".github/workflows/verify-release-audit.yml"
+        )
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if True in data:
+            data["on"] = data.pop(True)
+        check_workflows.expand_data_sources(data)
+        return data
+
+    def reporter_step(self, data):
+        return next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "gh issue edit" in str(step.get("run") or "")
+            and "failure" in str(step.get("if") or "")
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_the_failed_checkout_fallback_keeps_the_existing_body(self):
+        step = self.reporter_step(self.shipped())
+        comparison = check_workflows.branch_body(
+            step["run"], check_workflows.ISSUE_BODY_DIFFERS
+        )
+        self.assertIsNotNone(comparison)
+        fallback = check_workflows.branch_body(
+            comparison, check_workflows.ISSUE_FALLBACK_GUARD
+        )
+        self.assertIsNotNone(fallback)
+        self.assertNotIn("gh issue edit", fallback)
+        self.assertIn(check_workflows.ISSUE_BODY_MARKER_COMMENT, fallback)
+        ready = check_workflows.branch_else_body(
+            comparison, check_workflows.ISSUE_FALLBACK_GUARD
+        )
+        self.assertIsNotNone(ready)
+        self.assertIn(
+            'gh issue edit "$number" --body-file verify-release-audit-issue.md',
+            ready,
+        )
+
+    @unittest.skipUnless(HAVE_YAML, PATTERN)
+    def test_a_failed_checkout_fallback_that_edits_the_body_fails(self):
+        data = self.shipped()
+        step = self.reporter_step(data)
+        lines = step["run"].splitlines(keepends=True)
+        at = next(
+            i
+            for i, line in enumerate(lines)
+            if check_workflows.ISSUE_BODY_MARKER_COMMENT in line
+        )
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        lines[at:at] = [
+            indent + 'gh issue edit "$number" --body-file verify-release-audit-issue.md\n',
+            indent + check_workflows.ISSUE_RECONCILE_CALL + "\n",
+        ]
+        step["run"] = "".join(lines)
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(
+            "edits the issue body in the branch for a failed checkout",
+            problems[0],
+        )
 
 
 class RulesetReporter(ScheduledAuditRule):

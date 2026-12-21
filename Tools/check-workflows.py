@@ -2715,6 +2715,9 @@ ISSUE_BODY_OLDER_GUARD = (
     '"${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
 )
 ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+ISSUE_HELPER_READY_INIT = "helper_ready=''"
+ISSUE_HELPER_READY_SET = "helper_ready='true'"
+ISSUE_FALLBACK_GUARD = 'if [ -z "$helper_ready" ]; then'
 ISSUE_BODY_MARKER_ABSENT = (
     'elif ! printf \'%s\\n\' "$issue_body" | '
     'grep -qxF "$run_marker"; then'
@@ -6786,12 +6789,49 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "newer body"
                 )
             comparison = branch_body(script, ISSUE_BODY_DIFFERS)
-            if comparison is not None and f"issue {refresh}" not in comparison:
-                fail(
-                    f"{label}: the failure report runs `gh issue {refresh}` outside the "
-                    "comparison, so a run whose findings match the open body rewrites it "
-                    "anyway"
-                )
+            if comparison is not None:
+                if f"issue {refresh}" not in comparison:
+                    fail(
+                        f"{label}: the failure report runs `gh issue {refresh}` outside "
+                        "the comparison, so a run whose findings match the open body "
+                        "rewrites it anyway"
+                    )
+                elif (
+                    ISSUE_HELPER_READY_INIT not in script
+                    or ISSUE_HELPER_READY_SET not in script
+                ):
+                    fail(
+                        f"{label}: the failure report does not track whether the marker "
+                        "helper was sourced, so it cannot tell a failed checkout from one "
+                        "where marker order can be checked"
+                    )
+                elif ISSUE_FALLBACK_GUARD not in comparison:
+                    fail(
+                        f"{label}: the failure report can rewrite the issue body when a "
+                        "failed checkout leaves the marker helper unavailable, so marker "
+                        "order cannot be checked"
+                    )
+                else:
+                    fallback = branch_body(comparison, ISSUE_FALLBACK_GUARD)
+                    ready = branch_else_body(comparison, ISSUE_FALLBACK_GUARD)
+                    if fallback is None or f"issue {refresh}" in fallback:
+                        fail(
+                            f"{label}: the failure report edits the issue body in the "
+                            "branch for a failed checkout, so an older run can overwrite "
+                            "a newer report when marker order cannot be checked"
+                        )
+                    elif ISSUE_BODY_MARKER_COMMENT not in fallback:
+                        fail(
+                            f"{label}: the failure report does not record this run's "
+                            "marker when the checkout failed, so a repeated failure loses "
+                            "the mark on the open issue"
+                        )
+                    elif ready is None or f"issue {refresh}" not in ready:
+                        fail(
+                            f"{label}: the failure report does not keep `gh issue "
+                            f"{refresh}` in the branch where the marker helper is ready, "
+                            "so a working checkout cannot refresh the issue body"
+                        )
             marker_branch = branch_body(script, ISSUE_BODY_MARKER_ABSENT)
             if marker_branch is not None and ISSUE_BODY_MARKER_COMMENT not in marker_branch:
                 fail(

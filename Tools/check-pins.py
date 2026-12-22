@@ -228,10 +228,10 @@ def retrieve(request, timeout):
     class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
         """Follow a redirect only when it stays on the same HTTPS host."""
 
-        def redirect_request(self, req, *args):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
             source = urllib.parse.urlsplit(req.full_url)
             target = urllib.parse.urlsplit(
-                urllib.parse.urljoin(req.full_url, args[-1])
+                urllib.parse.urljoin(req.full_url, newurl)
             )
             where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
             if source.scheme == "https" and target.scheme != "https":
@@ -239,7 +239,7 @@ def retrieve(request, timeout):
             same_origin = target.netloc.lower() == source.netloc.lower()
             if source.scheme == "https" and not same_origin:
                 raise LookupError(f"refused redirect to another host {where}")
-            return super().redirect_request(req, *args)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     opener = urllib.request.build_opener(HTTPSOnlyRedirects())
 

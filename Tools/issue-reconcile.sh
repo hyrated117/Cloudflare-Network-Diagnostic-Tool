@@ -109,7 +109,7 @@ marker_key() {
                 }
             }
             if (!ok) { malformed("invalid field"); next }
-            marker_tuple(line)
+            print at, run, attempt
             next
         }
         {

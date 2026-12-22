@@ -2246,7 +2246,7 @@ __TUPLE_HELPERS__
                 }
             }
             if (!ok) { malformed("invalid field"); next }
-            marker_tuple(line)
+            print at, run, attempt
             next
         }
         {

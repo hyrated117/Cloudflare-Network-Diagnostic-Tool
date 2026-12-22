@@ -11,8 +11,9 @@ reason, and the count in the summary is tied to those lines, so a skip cannot go
 being only a number. Transient failures are retried and permanent ones are not, pinned
 the same way: every status in `RETRY_STATUSES` — 400, 408, 425, 429, 500, 502, 503 and
 504 — is asked again, while a 401, 403, 404, 416 or a body that does not parse is not,
-and an HTTPS-to-HTTP redirect is refused before it is followed. The attempts and their
-doubling pause are bounded, and both live lookups — the GitHub API and the registry —
+and a redirect to HTTP or to another host is refused before it is followed, without
+echoing URL secrets. The attempts and their doubling pause are bounded, and both live
+lookups — the GitHub API and the registry —
 are shown to go through those retries, so a flaky registry cannot file an issue about a
 pin that was fine. A 403 is not retried but is read: a quota-exhausted one —
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" — is reported
@@ -427,6 +428,31 @@ class Retries(unittest.TestCase):
             request, None, 302, "Found", {}, "https://api.github.com/other"
         )
         self.assertEqual(redirect.full_url, "https://api.github.com/other")
+
+    def test_a_cross_host_https_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_pins.urllib.request.Request("https://api.github.com/")
+        with self.assertRaisesRegex(LookupError, "another host"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://other.test/"
+            )
+
+    def test_a_refused_redirect_hides_url_userinfo_and_query(self):
+        handler = self.handler()
+        request = check_pins.urllib.request.Request("https://api.github.com/")
+        with self.assertRaises(LookupError) as caught:
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://alice:hunter2@other.test/?token=s3cret",
+            )
+        message = str(caught.exception)
+        self.assertIn("refused redirect to non-HTTPS URL http://other.test/", message)
+        for secret in ("alice", "hunter2", "s3cret"):
+            self.assertNotIn(secret, message)
 
     def test_the_github_lookup_is_retried(self):
         body = json.dumps({"object": {"type": "commit", "sha": PINNED}}).encode()

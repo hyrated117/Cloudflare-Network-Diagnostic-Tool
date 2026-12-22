@@ -45,8 +45,8 @@ are never retried: a second attempt fails the same way, and retrying would only 
 reason. The last failure is raised unchanged, so the line still names the status that
 never cleared.
 
-A redirect away from HTTPS is refused before it is followed, so a fixed HTTPS lookup URL
-cannot move the read to cleartext.
+A redirect away from the same HTTPS host is refused before it is followed, so a fixed
+HTTPS lookup URL cannot move the read to cleartext or carry its token to another host.
 
 A 403 is not retried, but it has two meanings, and they need different fixes: a token that
 may not read the repository, and the request quota, which GitHub also answers with 403
@@ -226,16 +226,20 @@ def retrieve(request, timeout):
     """One request's body and headers, with a transient failure retried."""
 
     class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
-        """Follow a redirect only when it stays on HTTPS."""
+        """Follow a redirect only when it stays on the same HTTPS host."""
 
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            source = urllib.parse.urlsplit(req.full_url).scheme
+        def redirect_request(self, req, *args):
+            source = urllib.parse.urlsplit(req.full_url)
             target = urllib.parse.urlsplit(
-                urllib.parse.urljoin(req.full_url, newurl)
+                urllib.parse.urljoin(req.full_url, args[-1])
             )
-            if source == "https" and target.scheme != "https":
-                raise LookupError(f"refused redirect to non-HTTPS URL {newurl}")
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+            if source.scheme == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+            same_origin = target.netloc.lower() == source.netloc.lower()
+            if source.scheme == "https" and not same_origin:
+                raise LookupError(f"refused redirect to another host {where}")
+            return super().redirect_request(req, *args)
 
     opener = urllib.request.build_opener(HTTPSOnlyRedirects())
 

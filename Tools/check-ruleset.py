@@ -95,8 +95,8 @@ that does not parse, since a second attempt reads the same bytes; the read is re
 the parse is not. The last failure is reported unchanged, so the `FAIL` line still names
 the status that never cleared.
 
-A redirect away from HTTPS is refused before it is followed, so a fixed HTTPS ruleset URL
-cannot move the read to cleartext.
+A redirect away from the same HTTPS host is refused before it is followed, so a fixed
+HTTPS ruleset URL cannot move the read to cleartext or carry its token to another host.
 
 Usage:
     python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID]
@@ -382,16 +382,20 @@ def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
     class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
-        """Follow a redirect only when it stays on HTTPS."""
+        """Follow a redirect only when it stays on the same HTTPS host."""
 
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            source = urllib.parse.urlsplit(req.full_url).scheme
+        def redirect_request(self, req, *args):
+            source = urllib.parse.urlsplit(req.full_url)
             target = urllib.parse.urlsplit(
-                urllib.parse.urljoin(req.full_url, newurl)
+                urllib.parse.urljoin(req.full_url, args[-1])
             )
-            if source == "https" and target.scheme != "https":
-                raise LookupError(f"refused redirect to non-HTTPS URL {newurl}")
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+            if source.scheme == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+            same_origin = target.netloc.lower() == source.netloc.lower()
+            if source.scheme == "https" and not same_origin:
+                raise LookupError(f"refused redirect to another host {where}")
+            return super().redirect_request(req, *args)
 
     opener = urllib.request.build_opener(HTTPSOnlyRedirects())
 

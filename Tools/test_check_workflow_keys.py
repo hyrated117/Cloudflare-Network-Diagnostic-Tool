@@ -29,7 +29,8 @@ failing) without a `Validate` run saying so:
   Python 3.8 `socket.timeout` during the read is retried too, a 401, 403 or 404 is
   reported at once, the pause doubles, the attempts are bounded and the last failure
   keeps its code, while a body that does not parse is read once because asking again
-  returns the same bytes and an HTTPS-to-HTTP redirect is refused before it is followed.
+  returns the same bytes and a redirect to HTTP or to another host is refused before it
+  is followed, without echoing URL secrets.
 
 Stdlib only, and no network: the fixture is a dictionary, and `--schema` reads it from a
 temporary file.
@@ -421,9 +422,34 @@ class ReadSchema(unittest.TestCase):
         handler = self.handler()
         request = check_keys.urllib.request.Request("https://example.test/schema")
         redirect = handler.redirect_request(
-            request, None, 302, "Found", {}, "https://other.test/schema"
+            request, None, 302, "Found", {}, "https://example.test/other"
         )
-        self.assertEqual(redirect.full_url, "https://other.test/schema")
+        self.assertEqual(redirect.full_url, "https://example.test/other")
+
+    def test_a_cross_host_https_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_keys.urllib.request.Request("https://example.test/schema")
+        with self.assertRaisesRegex(LookupError, "another host"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://other.test/schema"
+            )
+
+    def test_a_refused_redirect_hides_url_userinfo_and_query(self):
+        handler = self.handler()
+        request = check_keys.urllib.request.Request("https://example.test/schema")
+        with self.assertRaises(LookupError) as caught:
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://alice:hunter2@other.test/schema?token=s3cret",
+            )
+        message = str(caught.exception)
+        self.assertIn("refused redirect to non-HTTPS URL http://other.test/", message)
+        for secret in ("alice", "hunter2", "s3cret"):
+            self.assertNotIn(secret, message)
 
     def test_attempts_are_bounded_and_the_last_error_keeps_its_code(self):
         codes = (500, 502, 503, 504, 429)

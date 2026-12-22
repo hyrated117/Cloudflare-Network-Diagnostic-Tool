@@ -212,7 +212,8 @@ jobs:
             closing='The audit stopped without naming a release, so the run log and the output above are where the cause is. A refused API request reads this way, and the token the job passes is what makes it unlikely.'
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
-            detail=$(printf '%s\n%s\n' "$release_failures" "$problems" | sed '/^$/d')
+            sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
+            detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
             closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and

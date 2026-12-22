@@ -6336,6 +6336,34 @@ def passes_argument(script, argument):
     return False
 
 
+def issue_body_comparison(script, label, refresh):
+    """Validate the body's findings comparison and its marker-helper tracking.
+
+    The failure report runs `gh issue {refresh}` only when findings differ and the
+    marker helper was sourced, so a failed checkout (no helper) does not rewrite the
+    body. The helper-ready tracking must be present in the script, and the refresh
+    must sit inside the comparison branch.
+    """
+    comparison = branch_body(script, ISSUE_BODY_DIFFERS)
+    if comparison is None:
+        return
+    if f"issue {refresh}" not in comparison:
+        fail(
+            f"{label}: the failure report runs `gh issue {refresh}` outside "
+            "the comparison, so a run whose findings match the open body "
+            "rewrites it anyway"
+        )
+    elif (
+        ISSUE_HELPER_READY_INIT not in script
+        or ISSUE_HELPER_READY_SET not in script
+    ):
+        fail(
+            f"{label}: the failure report does not track whether the marker "
+            "helper was sourced, so it cannot tell a failed checkout from one "
+            "where marker order can be checked"
+        )
+
+
 def check_scheduled_audit(label, data, audit, sources=None):
     """A scheduled audit must keep both triggers, a timeout, its token, its command and
     its issue.
@@ -6864,23 +6892,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                     "branch that admits an older body, so an older run can replace a "
                     "newer body"
                 )
-            comparison = branch_body(script, ISSUE_BODY_DIFFERS)
-            if comparison is not None:
-                if f"issue {refresh}" not in comparison:
-                    fail(
-                        f"{label}: the failure report runs `gh issue {refresh}` outside "
-                        "the comparison, so a run whose findings match the open body "
-                        "rewrites it anyway"
-                    )
-                elif (
-                    ISSUE_HELPER_READY_INIT not in script
-                    or ISSUE_HELPER_READY_SET not in script
-                ):
-                    fail(
-                        f"{label}: the failure report does not track whether the marker "
-                        "helper was sourced, so it cannot tell a failed checkout from one "
-                        "where marker order can be checked"
-                    )
+            issue_body_comparison(script, label, refresh)
             marker_branch = branch_body(script, ISSUE_BODY_MARKER_ABSENT)
             if marker_branch is not None:
                 if ISSUE_BODY_MARKER_COMMENT not in marker_branch:

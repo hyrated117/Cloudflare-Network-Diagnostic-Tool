@@ -95,6 +95,9 @@ that does not parse, since a second attempt reads the same bytes; the read is re
 the parse is not. The last failure is reported unchanged, so the `FAIL` line still names
 the status that never cleared.
 
+A redirect away from the same HTTPS host is refused before it is followed, so a fixed
+HTTPS ruleset URL cannot move the read to cleartext or carry its token to another host.
+
 Usage:
     python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID]
 """
@@ -108,6 +111,7 @@ import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -373,12 +377,30 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
-# qlty-ignore(bandit:B310): the request URL is the fixed HTTPS ruleset API.
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
+    class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+        """Follow a redirect only when it stays on the same HTTPS host."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            source = urllib.parse.urlsplit(req.full_url)
+            target = urllib.parse.urlsplit(
+                urllib.parse.urljoin(req.full_url, newurl)
+            )
+            where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+            if source.scheme == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+            same_origin = target.netloc.lower() == source.netloc.lower()
+            if source.scheme == "https" and not same_origin:
+                raise LookupError(f"refused redirect to another host {where}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
+
     def ask():
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.read()
 
     return with_retries(ask)
@@ -407,6 +429,7 @@ def read_ruleset(repo, ruleset, token=None):
         urllib.error.URLError,
         TimeoutError,
         socket.timeout,
+        LookupError,
         json.JSONDecodeError,
     ) as error:
         return None, f"could not read {request.full_url}: {error}"

@@ -326,6 +326,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   duplicate took updates meant for the older issue: #483 was updated while #454 stayed
   unchanged. The lookup now picks the oldest open issue, and
   `Tools/test_check_workflows.py` pins the sort.
+- The three retry copies in `Tools/check-pins.py`, `Tools/check-ruleset.py` and
+  `Tools/check-workflow-keys.py` now refuse a redirect to HTTP or to another host before
+  it is followed, so a fixed HTTPS start URL cannot move a read to cleartext or carry
+  its token to another host, and the refusal names only the target scheme and host.
+  Each self-test now covers every status in `RETRY_STATUSES` and its refusal statuses,
+  and `Tools/test_retry_drift.py` still holds the copies equal, including the guard.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,

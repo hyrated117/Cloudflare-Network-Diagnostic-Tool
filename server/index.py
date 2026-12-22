@@ -49,6 +49,10 @@ DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
 # own text names the endpoint, the certificate and the platform: detail for an operator,
 # not for a caller.
 DOH_REQUEST_FAILED_MESSAGE = "Request failed"
+# MX/NS/SOA and DNSSEC checks ask Cloudflare's DoH JSON endpoint, or the loopback fixture
+# origin in a test run, so both servers get one answer shape from one endpoint.
+DNS_LOOKUP_FAILED = "DNS lookup failed"
+DNSSEC_BOGUS = "DNSSEC validation failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -437,6 +441,144 @@ def doh_test_origin():
     return (parts.scheme, canonical_doh_host(parts.hostname), port)
 
 
+def trim_domain(domain):
+    """(typed, name): the trimmed domain and its ASCII (IDNA) form."""
+    if not isinstance(domain, str) or not domain.strip():
+        raise ValueError("domain must be a non-empty string")
+    typed = domain.strip()
+    name = typed
+    if not name.isascii():
+        # CPython's getaddrinfo encodes a Unicode name before resolving, but with
+        # IDNA2003 where Node's domainToASCII uses UTS#46. Case and composition are
+        # normalised here so both start from the same name; the encodings still
+        # differ for a few characters (ß, final sigma) — docs/Modules.md lists them.
+        name = unicodedata.normalize("NFC", name).lower()
+        try:
+            name = name.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass  # the label check refuses it, the same on both servers
+    return typed, name
+
+
+def lookup_domain(domain):
+    """(typed, name) for a DNS lookup; name is None when it is not a valid hostname."""
+    typed, name = trim_domain(domain)
+    return typed, (name if valid_hostname(name) else None)
+
+
+def fetch_dns_json(name, rtype):
+    """A parsed DoH JSON object for one record type, or None when the lookup failed."""
+    origin = doh_test_origin()
+    fixture = origin is not None
+    scheme, host, port = origin or ("https", "cloudflare-dns.com", 443)
+    deadline = time.monotonic() + DOH_TIMEOUT_SECONDS
+    target = "/dns-query?name=" + urllib.parse.quote(name, safe="") + "&type=" + str(rtype)
+    guard = DeadlineGuard(deadline)
+    connection = None
+    try:
+        connection_class = CheckedHTTPSConnection if scheme == "https" else CheckedHTTPConnection
+        connection = connection_class(host, port, timeout=max(guard.remaining(), 0.001))
+        connection.deadline = deadline
+        connection.fixture = fixture
+        connection.guard = guard
+        connection.connect()
+        connection.sock.settimeout(max(guard.remaining(), 0.001))
+        connection.request("GET", target, headers={"Accept": "application/dns-json", "Accept-Encoding": "identity", "User-Agent": "Cloudflare-Diagnostic-Tool/1.0"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return None
+        payload = read_with_deadline(response, deadline)
+        if guard.expired or len(payload) > MAX_DOH_BYTES:
+            return None
+        data = parse_doh_body(payload.decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else None
+    except (http.client.HTTPException, OSError, ValueError):
+        return None
+    finally:
+        guard.stop()
+        if connection is not None:
+            connection.close()
+
+
+def dns_answers(answer):
+    """The Answer list of a DoH JSON answer, or an empty list."""
+    answers = answer.get("Answer")
+    return answers if isinstance(answers, list) else []
+
+
+def dns_answer_error(answer, servfail_error=DNS_LOOKUP_FAILED):
+    """The shared error for a DoH JSON answer, or None when Status is NOERROR."""
+    if answer is None:
+        return DNS_LOOKUP_FAILED
+    status = answer.get("Status")
+    if status == 0:
+        return None
+    if status == 2:
+        return servfail_error
+    if status == 3:
+        return DNS_NO_ANSWER
+    return DNS_LOOKUP_FAILED
+
+
+def dns_digits(text):
+    """Whether a record field is a run of ASCII digits, as Node's digit pattern reads it."""
+    return text.isascii() and text.isdigit()
+
+
+def strip_root(name):
+    """A DNS name without its trailing root dot, lowercased; the root stays `.`."""
+    return name.lower().rstrip(".") or "."
+
+
+def parse_mx_answer(answer):
+    records = []
+    for entry in dns_answers(answer):
+        if not isinstance(entry, dict) or entry.get("type") != 15 or not isinstance(entry.get("data"), str):
+            continue
+        parts = entry["data"].split()
+        if len(parts) == 2 and dns_digits(parts[0]):
+            records.append({"priority": int(parts[0]), "exchange": strip_root(parts[1])})
+    if not records:
+        return None
+    records.sort(key=lambda item: (item["priority"], item["exchange"]))
+    return {"records": records}
+
+
+def parse_ns_answer(answer):
+    servers = set()
+    for entry in dns_answers(answer):
+        if not isinstance(entry, dict) or entry.get("type") != 2 or not isinstance(entry.get("data"), str):
+            continue
+        data = entry["data"].strip()
+        if data:
+            servers.add(strip_root(data))
+    if not servers:
+        return None
+    return {"servers": sorted(servers)}
+
+
+def parse_soa_answer(answer):
+    for entry in dns_answers(answer):
+        if not isinstance(entry, dict) or entry.get("type") != 6 or not isinstance(entry.get("data"), str):
+            continue
+        parts = entry["data"].split()
+        if len(parts) != 7 or not all(dns_digits(part) for part in parts[2:]):
+            continue
+        serial, refresh, retry, expire, minimum = (int(part) for part in parts[2:])
+        return {
+            "soa": {
+                "nsname": strip_root(parts[0]),
+                "hostmaster": strip_root(parts[1]),
+                "serial": serial,
+                "refresh": refresh,
+                "retry": retry,
+                "expire": expire,
+                "minimum": minimum,
+            }
+        }
+    return None
+
+
 def resolve_doh_host(host, port):
     """The addresses `host` has, or an empty list when it does not resolve.
 
@@ -756,7 +898,7 @@ class DiagnosticServer:
     """MCP-style JSON-RPC stdio server with network diagnostic tools."""
 
     def __init__(self):
-        self.version = "1.0.2"
+        self.version = "1.1.0"
         self.name = "Cloudflare Network Diagnostic Tool"
         self.tools = {
             "dns_check": {
@@ -784,28 +926,35 @@ class DiagnosticServer:
                 "inputSchema": {"type": "object", "properties": {"format": {"type": "string", "enum": ["json", "csv"]}, "results": {"type": "object", "description": "Diagnostic payload to export"}}, "additionalProperties": False},
                 "handler": self.export_results,
             },
+            "mx_lookup": {
+                "description": "Look up MX records for a domain.",
+                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
+                "handler": self.mx_lookup,
+            },
+            "ns_lookup": {
+                "description": "Look up NS records for a domain.",
+                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
+                "handler": self.ns_lookup,
+            },
+            "soa_lookup": {
+                "description": "Look up the SOA record for a domain.",
+                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
+                "handler": self.soa_lookup,
+            },
+            "dnssec_check": {
+                "description": "Check whether a domain's answer is DNSSEC validated.",
+                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to check"}}, "required": ["domain"], "additionalProperties": False},
+                "handler": self.dnssec_check,
+            },
         }
 
     def dns_check(self, domain):
-        if not isinstance(domain, str) or not domain.strip():
-            raise ValueError("domain must be a non-empty string")
-        typed = domain.strip()
-        domain = typed
-        if not domain.isascii():
-            # CPython's getaddrinfo encodes a Unicode name before resolving, but with
-            # IDNA2003 where Node's domainToASCII uses UTS#46. Case and composition are
-            # normalised here so both start from the same name; the encodings still
-            # differ for a few characters (ß, final sigma) — docs/Modules.md lists them.
-            domain = unicodedata.normalize("NFC", domain).lower()
-            try:
-                domain = domain.encode("idna").decode("ascii")
-            except UnicodeError:
-                pass  # the label check below refuses it, the same on both servers
-            if not valid_hostname(domain):
-                return {"tool": "dns_check", "domain": typed, "status": "error", "addresses": [], "error": DNS_INVALID, "timestamp": now()}
+        typed, host = trim_domain(domain)
+        if not typed.isascii() and not valid_hostname(host):
+            return {"tool": "dns_check", "domain": typed, "status": "error", "addresses": [], "error": DNS_INVALID, "timestamp": now()}
         try:
-            addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(domain, None)})
-            return {"tool": "dns_check", "domain": domain, "status": "ok", "addresses": addresses, "timestamp": now()}
+            addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(host, None)})
+            return {"tool": "dns_check", "domain": host, "status": "ok", "addresses": addresses, "timestamp": now()}
         except OSError:
             # Every resolver failure, not just `gaierror`: `herror` and the other
             # `OSError` subclasses the resolver can raise must be a tool result too, and
@@ -815,9 +964,45 @@ class DiagnosticServer:
             # CPython IDNA-encodes the name before asking the resolver, so a label it
             # rejects (empty, too long) raises here instead of a gaierror.
             error = DNS_INVALID
-        if error != DNS_INVALID and not valid_hostname(domain):
+        if error != DNS_INVALID and not valid_hostname(host):
             error = DNS_INVALID
-        return {"tool": "dns_check", "domain": domain, "status": "error", "addresses": [], "error": error, "timestamp": now()}
+        return {"tool": "dns_check", "domain": host, "status": "error", "addresses": [], "error": error, "timestamp": now()}
+
+    def record_lookup(self, tool, domain, rtype, blank, parse):
+        typed, name = lookup_domain(domain)
+        if name is None:
+            return {"tool": tool, "domain": typed, "status": "error", "error": DNS_INVALID, **blank, "timestamp": now()}
+
+        def failure(error):
+            return {"tool": tool, "domain": name, "status": "error", "error": error, **blank, "timestamp": now()}
+
+        answer = fetch_dns_json(name, rtype)
+        error = dns_answer_error(answer)
+        if error is not None:
+            return failure(error)
+        parsed = parse(answer)
+        if parsed is None:
+            return failure(DNS_NO_ANSWER)
+        return {"tool": tool, "domain": name, "status": "ok", **parsed, "timestamp": now()}
+
+    def mx_lookup(self, domain):
+        return self.record_lookup("mx_lookup", domain, 15, {"records": []}, parse_mx_answer)
+
+    def ns_lookup(self, domain):
+        return self.record_lookup("ns_lookup", domain, 2, {"servers": []}, parse_ns_answer)
+
+    def soa_lookup(self, domain):
+        return self.record_lookup("soa_lookup", domain, 6, {"soa": None}, parse_soa_answer)
+
+    def dnssec_check(self, domain):
+        typed, name = lookup_domain(domain)
+        if name is None:
+            return {"tool": "dnssec_check", "domain": typed, "status": "error", "error": DNS_INVALID, "validated": False, "timestamp": now()}
+        answer = fetch_dns_json(name, 1)
+        error = dns_answer_error(answer, DNSSEC_BOGUS)
+        if error is not None:
+            return {"tool": "dnssec_check", "domain": name, "status": "error", "error": error, "validated": False, "timestamp": now()}
+        return {"tool": "dnssec_check", "domain": name, "status": "ok", "validated": answer.get("AD") is True, "timestamp": now()}
 
     def doh_test(self, url):
         if not isinstance(url, str):
@@ -1124,5 +1309,10 @@ class DiagnosticServer:
                 sys.stdout.flush()
 
 
-if __name__ == "__main__":
+def main():
+    """Entry point for the console script the PyPI package installs."""
     DiagnosticServer().run()
+
+
+if __name__ == "__main__":
+    main()

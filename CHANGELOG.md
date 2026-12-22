@@ -13,6 +13,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
 ### Security
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
   at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
@@ -44,6 +46,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the token until this change. This takes the workflow-check count to 34.
 
 ### Added
+- Four new tools on both servers: `mx_lookup`, `ns_lookup`, `soa_lookup` and
+  `dnssec_check`. The record lookups ask Cloudflare's DoH JSON endpoint (or the test
+  fixture origin) and return sorted, lowercased records; `dnssec_check` reports whether the
+  validating resolver set the Authenticated Data flag. `Tools/check-conformance.py` and
+  `Tools/test_parity.py` cover the new tools against loopback fixtures, and the docs and
+  counts now name nine tools.
+- The Node.js server is now publishable to npm (`cloudflare-network-diagnostic-tool-server`)
+  and the Python server to PyPI (`cloudflare-network-diagnostic-tool`), both installing
+  the `cloudflare-network-diagnostic-tool` command. The release workflow publishes both
+  packages after the GitHub release, skipping a version already on the registry.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

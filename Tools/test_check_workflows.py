@@ -7524,6 +7524,29 @@ class VerifyReleaseAuditRule(PinAuditRule):
             problems[0],
         )
 
+    def test_a_failed_checkout_writes_only_the_marker_comment(self):
+        data = self.shipped()
+        step = self.reporter_step(data)
+        # Make the helper source unavailable, as a failed checkout leaves it: the
+        # fallback runs, helper_ready stays empty, and the body must not be rewritten.
+        step["run"] = step["run"].replace(
+            "[ -f Tools/issue-reconcile.sh ]",
+            "[ -f Tools/issue-reconcile.sh.missing ]",
+        )
+        run = step["run"]
+        comparison = check_workflows.branch_body(
+            run, check_workflows.ISSUE_BODY_DIFFERS
+        )
+        self.assertIsNotNone(comparison)
+        self.assertIn('[ -n "$helper_ready" ]', comparison)
+        marker_branch = check_workflows.branch_body(
+            run, check_workflows.ISSUE_BODY_MARKER_ABSENT
+        )
+        self.assertIsNotNone(marker_branch)
+        self.assertIn(check_workflows.ISSUE_BODY_MARKER_COMMENT, marker_branch)
+        self.assertNotIn('gh issue edit "$number" --body-file', marker_branch)
+        self.assertEqual(self.failures(data), [])
+
 
 class RulesetReporter(ScheduledAuditRule):
     """Fixtures for the ruleset audit's issue body, which is composed in a Tools script.

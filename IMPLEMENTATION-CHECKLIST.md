@@ -19,8 +19,9 @@ The repository ships two MCP stdio servers, their installers and documentation â
 
 ## 2. Servers
 
-- [x] Both servers expose the same five tools (`dns_check`, `doh_test`, `trace_route`,
-      `health_score`, `export_results`)
+- [x] Both servers expose the same nine tools (`dns_check`, `doh_test`, `trace_route`,
+      `health_score`, `export_results`, `mx_lookup`, `ns_lookup`, `soa_lookup`,
+      `dnssec_check`)
 - [x] `initialize` echoes `protocolVersion` `2024-11-05` when it is requested and answers
   the same version for a newer, older or malformed request **(automated:
   `Tools/test_parity.py`, plus `Tools/check-installers.py` for the echoed case)**

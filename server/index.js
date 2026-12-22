@@ -3,6 +3,7 @@
 /** Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio. */
 import { spawnSync } from 'node:child_process';
 import dns from 'node:dns';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -55,6 +56,10 @@ const DNS_INVALID = 'domain is not a valid hostname';
 // c-ares words "no addresses" as `queryA ENOTFOUND …` where Python's getaddrinfo says
 // "Name or service not known", so both servers report this one message instead.
 const DNS_NO_ANSWER = 'domain does not resolve';
+// MX/NS/SOA and DNSSEC checks ask Cloudflare's DoH JSON endpoint, or the loopback fixture
+// origin in a test run, so both servers get one answer shape from one endpoint.
+const DNS_LOOKUP_FAILED = 'DNS lookup failed';
+const DNSSEC_BOGUS = 'DNSSEC validation failed';
 // A cell a spreadsheet would evaluate as a formula starts with one of these. The payload
 // is caller-supplied, so an export opened in Excel or LibreOffice must not run it
 // (CWE-1236); both servers prefix the same apostrophe so the documents stay identical.
@@ -141,6 +146,21 @@ const parseDohBody = (text) => {
   } catch {
     return { raw: truncateRaw(text) };
   }
+};
+
+// Read a DoH response body up to the shared cap, or null when it runs past it.
+const readDohBody = async (response) => {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response) {
+    size += chunk.length;
+    if (size > MAX_DOH_BYTES) {
+      response.destroy();
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
 };
 
 // The one origin a loopback test fixture may be reached at, or null. Naming one origin is
@@ -262,6 +282,91 @@ const requestDoh = (url, fixture, signal) => new Promise((resolve, reject) => {
 const validHostname = (name) =>
   name.length <= 253 &&
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(name);
+const fetchDnsJson = async (name, rtype) => {
+  const fixture = dohTestOrigin();
+  const base = fixture || 'https://cloudflare-dns.com';
+  const url = new URL(`${base}/dns-query?name=${encodeURIComponent(name)}&type=${rtype}`);
+  const signal = AbortSignal.timeout(DOH_TIMEOUT_MS);
+  let response;
+  try {
+    response = await requestDoh(url, fixture !== null, signal);
+    if (response.statusCode !== 200) {
+      response.destroy();
+      return null;
+    }
+    const body = await readDohBody(response);
+    if (body === null) return null;
+    const data = parseDohBody(body.toString('utf8'));
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+  } catch {
+    response?.destroy();
+    return null;
+  }
+};
+
+const trimDomain = (domain) => {
+  if (typeof domain !== 'string' || !domain.trim()) throw new TypeError('domain must be a non-empty string');
+  const typed = domain.trim();
+  if (!/[^\x00-\x7F]/.test(typed)) return { typed, name: typed };
+  // domainToASCII is UTS#46 where Python's idna codec is IDNA2003: case and NFC are
+  // normalised here so both start from the same name, but a few characters still
+  // encode differently (ß, final sigma) — docs/Modules.md lists them.
+  const normalized = typed.normalize('NFC').toLowerCase();
+  return { typed, name: domainToASCII(normalized) || normalized };
+};
+
+const lookupDomain = (domain) => {
+  const { typed, name } = trimDomain(domain);
+  return { typed, name: validHostname(name) ? name : null };
+};
+
+const dnsAnswers = (answer) => (Array.isArray(answer.Answer) ? answer.Answer : []);
+
+const dnsAnswerError = (answer, servfailError = DNS_LOOKUP_FAILED) => {
+  if (!answer) return DNS_LOOKUP_FAILED;
+  if (answer.Status === 0) return null;
+  if (answer.Status === 2) return servfailError;
+  if (answer.Status === 3) return DNS_NO_ANSWER;
+  return DNS_LOOKUP_FAILED;
+};
+
+const stripRoot = (name) => name.toLowerCase().replace(/\.+$/, '') || '.';
+
+const parseMxAnswer = (answer) => {
+  const records = [];
+  for (const entry of dnsAnswers(answer)) {
+    if (!entry || entry.type !== 15 || typeof entry.data !== 'string') continue;
+    const parts = entry.data.trim().split(/\s+/);
+    if (parts.length !== 2 || !/^\d+$/.test(parts[0])) continue;
+    records.push({ priority: Number(parts[0]), exchange: stripRoot(parts[1]) });
+  }
+  if (!records.length) return null;
+  records.sort((left, right) => left.priority - right.priority || (left.exchange < right.exchange ? -1 : left.exchange > right.exchange ? 1 : 0));
+  return { records };
+};
+
+const parseNsAnswer = (answer) => {
+  const servers = new Set();
+  for (const entry of dnsAnswers(answer)) {
+    if (!entry || entry.type !== 2 || typeof entry.data !== 'string') continue;
+    const data = entry.data.trim();
+    if (data) servers.add(stripRoot(data));
+  }
+  if (!servers.size) return null;
+  return { servers: [...servers].sort() };
+};
+
+const parseSoaAnswer = (answer) => {
+  for (const entry of dnsAnswers(answer)) {
+    if (!entry || entry.type !== 6 || typeof entry.data !== 'string') continue;
+    const parts = entry.data.trim().split(/\s+/);
+    if (parts.length !== 7 || !parts.slice(2).every((part) => /^\d+$/.test(part))) continue;
+    const [serial, refresh, retry, expire, minimum] = parts.slice(2).map(Number);
+    return { soa: { nsname: stripRoot(parts[0]), hostmaster: stripRoot(parts[1]), serial, refresh, retry, expire, minimum } };
+  }
+  return null;
+};
+
 const log = (...args) => console.error(...args);
 
 // `getaddrinfo` hands back an IPv6 literal in canonical form (`2001:db8::1` for
@@ -286,7 +391,9 @@ const isDirectExecution = () => {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    return import.meta.url === pathToFileURL(argv1).href;
+    // A bin symlink (npx, npm install -g) names the link on argv[1], while the module
+    // URL is the real file, so compare the resolved path.
+    return import.meta.url === pathToFileURL(fs.realpathSync(argv1)).href;
   } catch {
     return false;
   }
@@ -294,7 +401,7 @@ const isDirectExecution = () => {
 
 class DiagnosticServer {
   constructor() {
-    this.version = '1.0.2';
+    this.version = '1.1.0';
     this.name = 'Cloudflare Network Diagnostic Tool';
     this.tools = {
       dns_check: {
@@ -322,22 +429,33 @@ class DiagnosticServer {
         inputSchema: { type: 'object', properties: { format: { type: 'string', enum: ['json', 'csv'] }, results: { type: 'object', description: 'Diagnostic payload to export' } }, additionalProperties: false },
         run: (args) => this.exportResults(args.format, args.results),
       },
+      mx_lookup: {
+        description: 'Look up MX records for a domain.',
+        inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
+        run: (args) => this.mxLookup(args.domain),
+      },
+      ns_lookup: {
+        description: 'Look up NS records for a domain.',
+        inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
+        run: (args) => this.nsLookup(args.domain),
+      },
+      soa_lookup: {
+        description: 'Look up the SOA record for a domain.',
+        inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
+        run: (args) => this.soaLookup(args.domain),
+      },
+      dnssec_check: {
+        description: "Check whether a domain's answer is DNSSEC validated.",
+        inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to check' } }, required: ['domain'], additionalProperties: false },
+        run: (args) => this.dnssecCheck(args.domain),
+      },
     };
   }
 
   async dnsCheck(domain) {
-    if (typeof domain !== 'string' || !domain.trim()) throw new TypeError('domain must be a non-empty string');
-    const typed = domain.trim();
-    let host = typed;
-    if (/[^\x00-\x7F]/.test(host)) {
-      // domainToASCII is UTS#46 where Python's idna codec is IDNA2003: case and NFC are
-      // normalised here so both start from the same name, but a few characters still
-      // encode differently (ß, final sigma) — docs/Modules.md lists them.
-      const normalized = host.normalize('NFC').toLowerCase();
-      host = domainToASCII(normalized) || normalized;
-      if (!validHostname(host)) {
-        return { tool: 'dns_check', domain: typed, status: 'error', addresses: [], error: DNS_INVALID, timestamp: timestamp() };
-      }
+    const { typed, name: host } = trimDomain(domain);
+    if (/[^\x00-\x7F]/.test(typed) && !validHostname(host)) {
+      return { tool: 'dns_check', domain: typed, status: 'error', addresses: [], error: DNS_INVALID, timestamp: timestamp() };
     }
     // A literal address is its own answer, the way Python's getaddrinfo returns it.
     if (net.isIP(host)) {
@@ -361,6 +479,39 @@ class DiagnosticServer {
       return { tool: 'dns_check', domain: host, status: 'error', addresses: [], error: DNS_INVALID, timestamp: timestamp() };
     }
     return { tool: 'dns_check', domain: host, status: addresses.length ? 'ok' : 'error', addresses, ...(addresses.length ? {} : { error: DNS_NO_ANSWER }), timestamp: timestamp() };
+  }
+
+  async recordLookup(tool, domain, rtype, blank, parse) {
+    const { typed, name } = lookupDomain(domain);
+    if (name === null) return { tool, domain: typed, status: 'error', error: DNS_INVALID, ...blank, timestamp: timestamp() };
+    const failure = (error) => ({ tool, domain: name, status: 'error', error, ...blank, timestamp: timestamp() });
+    const answer = await fetchDnsJson(name, rtype);
+    const error = dnsAnswerError(answer);
+    if (error !== null) return failure(error);
+    const parsed = parse(answer);
+    if (!parsed) return failure(DNS_NO_ANSWER);
+    return { tool, domain: name, status: 'ok', ...parsed, timestamp: timestamp() };
+  }
+
+  async mxLookup(domain) {
+    return this.recordLookup('mx_lookup', domain, 15, { records: [] }, parseMxAnswer);
+  }
+
+  async nsLookup(domain) {
+    return this.recordLookup('ns_lookup', domain, 2, { servers: [] }, parseNsAnswer);
+  }
+
+  async soaLookup(domain) {
+    return this.recordLookup('soa_lookup', domain, 6, { soa: null }, parseSoaAnswer);
+  }
+
+  async dnssecCheck(domain) {
+    const { typed, name } = lookupDomain(domain);
+    if (name === null) return { tool: 'dnssec_check', domain: typed, status: 'error', error: DNS_INVALID, validated: false, timestamp: timestamp() };
+    const answer = await fetchDnsJson(name, 1);
+    const error = dnsAnswerError(answer, DNSSEC_BOGUS);
+    if (error !== null) return { tool: 'dnssec_check', domain: name, status: 'error', error, validated: false, timestamp: timestamp() };
+    return { tool: 'dnssec_check', domain: name, status: 'ok', validated: answer.AD === true, timestamp: timestamp() };
   }
 
   async dohTest(input) {
@@ -420,19 +571,12 @@ class DiagnosticServer {
       // Stop reading at the cap so a remote endpoint cannot make this process
       // buffer an unbounded body; the over-cap case is a tool result, not a
       // protocol error, the same way a timeout is.
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of response) {
-        size += chunk.length;
-        if (size > MAX_DOH_BYTES) {
-          response.destroy();
-          return { tool: 'doh_test', url: input, status: 'error', statusCode: response.statusCode, error: 'DoH response exceeded 64 KiB limit', timestamp: timestamp() };
-        }
-        chunks.push(chunk);
+      const body = await readDohBody(response);
+      if (body === null) {
+        return { tool: 'doh_test', url: input, status: 'error', statusCode: response.statusCode, error: 'DoH response exceeded 64 KiB limit', timestamp: timestamp() };
       }
-      const body = Buffer.concat(chunks, size).toString('utf8');
       const ok = response.statusCode >= 200 && response.statusCode < 300;
-      return { tool: 'doh_test', url: input, status: ok ? 'ok' : 'error', statusCode: response.statusCode, response: parseDohBody(body), timestamp: timestamp() };
+      return { tool: 'doh_test', url: input, status: ok ? 'ok' : 'error', statusCode: response.statusCode, response: parseDohBody(body.toString('utf8')), timestamp: timestamp() };
     } catch (error) {
       if (error instanceof BlockedDoHTarget || error?.code === 'EBLOCKED_DOH_TARGET') throw new BlockedDoHTarget(DOH_BLOCKED_MESSAGE);
       if (error?.code === 'ENOTFOUND' || (typeof error?.code === 'string' && error.code.startsWith('EAI_'))) {

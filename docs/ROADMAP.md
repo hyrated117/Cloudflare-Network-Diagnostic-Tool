@@ -6,8 +6,9 @@ This roadmap covers the components that exist: the two MCP stdio servers
 It replaces an earlier version that described a SwiftUI app and an AppMaker
 generator as current work.
 
-**Today:** five tools (`dns_check`, `doh_test`, `trace_route`, `health_score`,
-`export_results`) over JSON-RPC on stdio, `initialize` negotiating the protocol version
+**Today:** nine tools (`dns_check`, `mx_lookup`, `ns_lookup`, `soa_lookup`,
+`dnssec_check`, `doh_test`, `trace_route`, `health_score`, `export_results`) over
+JSON-RPC on stdio, `initialize` negotiating the protocol version
 (`2024-11-05`; any other requested version is answered with it), macOS/Linux and
 Windows installers, and CI on both platforms. See [Modules](./Modules.md) for the tool
 reference and [Architecture](./Architecture.md) for the design.
@@ -37,9 +38,7 @@ reference and [Architecture](./Architecture.md) for the design.
 # 🔧 Mid term
 
 ### New diagnostics
-- MX/NS/SOA record lookups alongside the existing A/AAAA resolution
-- DNSSEC validation against a DoH resolver
-- Resolver benchmarking across a configurable resolver list
+- Resolver benchmarking against a configurable resolver list
 - Trace results in `health_score`, which already combines TCP, DNS and DoH checks
 
 ### Output

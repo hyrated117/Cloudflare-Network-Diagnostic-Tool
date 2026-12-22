@@ -1,8 +1,8 @@
 # Diagnostic Tools
 
-The project ships two MCP servers that expose the **same five tools**. There is no
-SwiftUI application, WARP module, DNSSEC module or resolver benchmark in this
-repository — see [Planned tools](#planned-tools-not-implemented).
+The project ships two MCP servers that expose the **same nine tools**. There is no
+SwiftUI application, WARP module or resolver benchmark in this repository — see
+[Planned tools](#planned-tools-not-implemented).
 
 | Server | Runtime | Entry point | Dependencies |
 |---|---|---|---|
@@ -24,6 +24,10 @@ set for a `doh_test` that failed with an unexpected transport error.
 | `trace_route` | `destination` (host or IP, required) | `ok`, `error`, `unavailable` |
 | `health_score` | none | `healthy`, `degraded`, `down` |
 | `export_results` | `format` (`json`\|`csv`), `results` (object) | `ok` |
+| `mx_lookup` | `domain` (string, required) | `ok`, `error` |
+| `ns_lookup` | `domain` (string, required) | `ok`, `error` |
+| `soa_lookup` | `domain` (string, required) | `ok`, `error` |
+| `dnssec_check` | `domain` (string, required) | `ok`, `error` |
 
 All results carry `tool` and an ISO-8601 `timestamp` in UTC with milliseconds, for
 example `2026-11-24T23:10:02.578Z`. Both servers emit that same shape;
@@ -77,7 +81,7 @@ a DNS query — `0.0.0.0`, `127.0.0.1` and `::1` all report `ok`, an IPv6 litera
 canonical form (`2001:DB8::1` is reported as `2001:db8::1`). Both servers consult the hosts
 file before DNS, as the system resolver does, so `localhost` and a hosts-file alias resolve
 on both.
-Only A/AAAA lookups are performed — MX, NS, SOA and TXT records are not queried.
+Only A/AAAA lookups are performed here; the record lookups below query MX, NS and SOA.
 
 ## doh_test
 
@@ -239,6 +243,42 @@ The DoH check uses the same code as `doh_test`, so its address check applies.
 Formats a caller-supplied result object. It never writes files — the formatted text
 is returned in `content`. See [Export](./Export.md).
 
+## mx_lookup, ns_lookup and soa_lookup
+
+Look up MX, NS or SOA records for a domain. Each tool takes `domain` (string, required)
+and asks Cloudflare's DoH JSON endpoint (`https://cloudflare-dns.com/dns-query`) for the
+record type, with the same five second deadline and 64 KiB body cap as `doh_test`. A test
+run that names `CNDT_DOH_TEST_ORIGIN` asks that fixture origin instead, as `doh_test` does.
+
+- `mx_lookup` returns `records`: a list of `{"priority": <int>, "exchange": <name>}`,
+  sorted by priority then exchange.
+- `ns_lookup` returns `servers`: a sorted, de-duplicated list of name servers.
+- `soa_lookup` returns `soa`: `nsname`, `hostmaster`, `serial`, `refresh`, `retry`,
+  `expire` and `minimum`.
+- Names are lowercased and have the trailing root dot removed; the root itself stays `.`.
+
+A domain that does not resolve returns `status: "error"` with `domain does not resolve`
+and an empty result (`records: []`, `servers: []`, or `soa: null`). A request that never
+completed or got a non-success HTTP status returns `DNS lookup failed`. An invalid name
+is refused before any request with `domain is not a valid hostname`, and a domain that
+is not a string or is blank is a protocol error, the same as `dns_check`.
+
+## dnssec_check
+
+Checks whether a domain's answer is DNSSEC validated. It asks the same DoH JSON endpoint
+for the domain's A record and reports the resolver's Authenticated Data flag:
+
+```json
+{"tool":"dnssec_check","domain":"cloudflare.com","status":"ok",
+ "validated":true,"timestamp":"…"}
+```
+
+`validated` is `true` when the validating resolver set the AD flag, and `false` when it
+did not. A bogus signature chain answers SERVFAIL and returns `status: "error"` with
+`DNSSEC validation failed`; a name that does not resolve returns `domain does not
+resolve`; a failed request returns `DNS lookup failed`. `validated` is always present and
+is `false` on an error.
+
 ---
 
 ## Behavioural differences between the two servers
@@ -268,7 +308,7 @@ failures it can make deterministic.
 ## Planned tools (not implemented)
 
 The following appeared in earlier versions of this documentation and have **no code
-in the repository**: DNSSEC validation, resolver benchmarking, WARP diagnostics,
-MX/NS/SOA queries, Cloudflare API/WAF/Radar/Zero Trust integration and plugin
-manifests. They are tracked as future work in
+in the repository**: resolver benchmarking, WARP diagnostics, Cloudflare
+API/WAF/Radar/Zero Trust integration and plugin manifests. They are tracked as future
+work in
 [docs/ROADMAP.md](./ROADMAP.md) and are not available from either server.

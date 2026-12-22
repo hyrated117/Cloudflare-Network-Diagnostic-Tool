@@ -5,8 +5,8 @@
 - **MCP servers** over newline-delimited JSON-RPC on stdio: `server/index.js`
   (Node.js 18+, ES module, no dependencies) and `server/index.py` (Python 3.8+,
   standard library only)
-- **Five tools**: `dns_check`, `doh_test`, `trace_route`, `health_score`,
-  `export_results`
+- **Nine tools**: `dns_check`, `mx_lookup`, `ns_lookup`, `soa_lookup`,
+  `dnssec_check`, `doh_test`, `trace_route`, `health_score`, `export_results`
 - **Installers**: `install-mcp-server.sh` / `install-mcp-unified.sh` (macOS/Linux),
   `install-mcp-server.ps1` / `install-mcp-unified.ps1` (Windows),
   `install-mcp-server.py`, and the `installers/cli.js` Node CLI
@@ -24,7 +24,6 @@ exist in this repository:
 - SwiftUI diagnostic application, theming and result dashboard
 - AppMaker generator (project scaffolding, module injection, ZIP packaging)
 - WARP module and resolver benchmarking
-- DNSSEC validation and MX/NS/SOA queries
 - PDF export
 - Cloudflare API integration (WAF, Firewall, Analytics, Radar, Zero Trust)
 - Plugin system and plugin manifest validation
@@ -41,7 +40,7 @@ exist in this repository:
 
 ### Mid term
 
-- New tools: MX/NS/SOA lookups, DNSSEC validation, resolver benchmarking
+- New tool: resolver benchmarking
 - Trace results in `health_score`, which already combines TCP, DNS and DoH checks
 - Optional file output for `export_results` (currently returns text only)
 - Packaged releases for npm and PyPI with the same dependency-free servers

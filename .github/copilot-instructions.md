@@ -43,7 +43,7 @@
 
 ## Node and Python parity
 
-- Both servers implement the same five tools; keep argument handling, result fields and
+- Both servers implement the same nine tools; keep argument handling, result fields and
   statuses aligned.
 - Both servers reject unknown tools, missing required arguments and unexpected
   arguments with `-32602`; keep it that way on both sides.

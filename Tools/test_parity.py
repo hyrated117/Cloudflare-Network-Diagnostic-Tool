@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 40 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 49 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol
@@ -10,14 +10,15 @@ edge handling and export formatting cannot drift apart in ways nobody wrote down
 The corpus is deterministic: the seed defaults to 20261128 and `--seed` explores a
 different one. Nothing here reaches the network, but the success and error paths that
 normally need one are compared too: name resolution is stubbed in both runtimes from one
-table (A, AAAA, both, neither), DoH is served by a loopback fixture (200, 404, 503, a
-redirect that is not followed, empty, non-JSON, over the 64 KiB cap, a body nested
-past the shared parse depth, and two bodies JSON does not define — `NaN`, which both
-refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim `traceroute`
-that succeeds for one destination and exits 1 for another, so a completed trace and a
-failed one are compared field by field (`check-conformance.py` keeps the empty-PATH
-"unavailable" case), and `health_score` — which dials 1.1.1.1 — is not generated;
-`check-conformance.py` stubs that probe and asserts both documented scores instead.
+table (A, AAAA, both, neither), DoH and the record and DNSSEC lookups are served by a
+loopback fixture (200, 404, 503, a redirect that is not followed, empty, non-JSON, over
+the 64 KiB cap, a body nested past the shared parse depth, and two bodies JSON does not
+define — `NaN`, which both refuse as text, and `1e999`, which both read as `null`),
+`trace_route` runs a shim `traceroute` that succeeds for one destination and exits 1 for
+another, so a completed trace and a failed one are compared field by field
+(`check-conformance.py` keeps the empty-PATH "unavailable" case), and `health_score` —
+which dials 1.1.1.1 — is not generated; `check-conformance.py` stubs that probe and
+asserts both documented scores instead.
 Timestamps record the instant a call ran, so they are compared by shape —
 `YYYY-MM-DDTHH:MM:SS.mmmZ` on both servers — rather than ignored, the `doh_test` echo is
 compared with the URL that was sent, including one endpoint addressed without a path, and
@@ -182,7 +183,33 @@ RESULTS = [
     [1, 2], "text", 42, None, True,
 ]
 
-KNOWN_TOOLS = ["dns_check", "doh_test", "trace_route", "export_results"]
+KNOWN_TOOLS = ["dns_check", "doh_test", "trace_route", "export_results", "mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"]
+RECORD_DOMAIN_VALUES = [
+    "mx.records.test", "insecure.records.test", "bogus.records.test",
+    "missing.records.test", "error.records.test", "a..b", "münchen.test",
+    "", 42, None,
+]
+# DoH JSON answers served by the loopback fixture for record and DNSSEC lookups.
+RECORD_BODIES = {
+    ("mx.records.test", "15"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+    ("mx.records.test", "2"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
+    ("mx.records.test", "6"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
+    ("mx.records.test", "1"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),
+    ("insecure.records.test", "1"): (200, '{"Status":0,"AD":false,"Answer":[{"name":"insecure.records.test.","type":1,"TTL":300,"data":"192.0.2.2"}]}'),
+    ("bogus.records.test", "1"): (200, '{"Status":2,"AD":false}'),
+    ("missing.records.test", "15"): (200, '{"Status":3,"AD":false}'),
+    ("error.records.test", "15"): (500, '{"error":"fixture failed"}'),
+}
+RECORD_REQUESTS = [
+    {"jsonrpc": "2.0", "id": "mx:mx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "ns:mx.records.test", "method": "tools/call", "params": {"name": "ns_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "soa:mx.records.test", "method": "tools/call", "params": {"name": "soa_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:mx.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:insecure.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "insecure.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:bogus.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "bogus.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:missing.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "missing.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:error.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "error.records.test"}}},
+]
 ODD_NAMES = ["", "nope", "tools/list", "dns_check ", 42, 1.5, None, True, [], {"name": "dns_check"}]
 PROTOCOL_METHODS = [
     "initialize", "ping", "tools/list", "notifications/initialized",
@@ -317,6 +344,8 @@ def build_arguments(rng, name):
         arguments = {"url": rng.choice(URL_VALUES)} if rng.random() < 0.9 else {}
     elif name == "trace_route":
         arguments = {"destination": rng.choice(DESTINATIONS)} if rng.random() < 0.9 else {}
+    elif name in ("mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"):
+        arguments = {"domain": rng.choice(RECORD_DOMAIN_VALUES)} if rng.random() < 0.9 else {}
     else:
         arguments = {}
         if rng.random() < 0.8:
@@ -353,7 +382,7 @@ def protocol_request(rng):
 def corpus(seed, count):
     """A fixed edge list followed by a seeded mix of tool calls, protocol calls and junk."""
     rng = random.Random(seed)
-    messages = list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS)
+    messages = list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS) + list(RECORD_REQUESTS)
     for index in range(count):
         roll = rng.random()
         if roll < 0.7:
@@ -366,9 +395,22 @@ def corpus(seed, count):
 
 
 class DohFixtureHandler(BaseHTTPRequestHandler):
-    """Serve the DoH outcomes in DOH_BODIES, and one redirect, on loopback."""
+    """Serve the DoH outcomes in DOH_BODIES, one redirect, and record lookups on loopback."""
 
     def do_GET(self):
+        if self.path.startswith("/dns-query?"):
+            query = dict(part.split("=", 1) for part in self.path.split("?", 1)[1].split("&") if "=" in part)
+            entry = RECORD_BODIES.get((query.get("name"), query.get("type")))
+            if entry is None:
+                return self.send_error(404)
+            status, text = entry
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/dns-json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in DOH_REDIRECTS:
             self.send_response(302)
             self.send_header("Location", DOH_REDIRECTS[self.path])
@@ -475,6 +517,14 @@ def check_outcomes(label, normalized):
     expect("doh:/nan", {"status": "ok", "statusCode": 200, "response": {"raw": DOH_NAN_BODY}})
     expect("doh:/overflow", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "value": None, "nested": [None]}})
     expect(DOH_NO_PATH_ID, {"status": "ok", "statusCode": 200})
+    expect("mx:mx.records.test", {"status": "ok", "records": [{"priority": 10, "exchange": "a.mx.records.test"}, {"priority": 20, "exchange": "b.mx.records.test"}]})
+    expect("ns:mx.records.test", {"status": "ok", "servers": ["ns1.records.test", "ns2.records.test"]})
+    expect("soa:mx.records.test", {"status": "ok", "soa": {"nsname": "ns1.records.test", "hostmaster": "hostmaster.records.test", "serial": 2026010101, "refresh": 7200, "retry": 3600, "expire": 1209600, "minimum": 300}})
+    expect("dnssec:mx.records.test", {"status": "ok", "validated": True})
+    expect("dnssec:insecure.records.test", {"status": "ok", "validated": False})
+    expect("dnssec:bogus.records.test", {"status": "error", "validated": False, "error": "DNSSEC validation failed"})
+    expect("mx:missing.records.test", {"status": "error", "records": [], "error": "domain does not resolve"})
+    expect("mx:error.records.test", {"status": "error", "records": [], "error": "DNS lookup failed"})
     long_raw = (results.get("doh:/long-text") or {}).get("response", {}).get("raw")
     if long_raw != "x" * 4096:
         problems.append(f"{label}: doh:/long-text kept {len(long_raw) if isinstance(long_raw, str) else 'no'} raw characters, expected 4096")

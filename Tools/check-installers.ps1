@@ -23,7 +23,7 @@ $ErrorActionPreference = "Stop"
 $root = if ($InstallersRoot) { (Resolve-Path -LiteralPath $InstallersRoot).Path } else { (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
 $installersDir = Join-Path $root "installers"
 $failures = @()
-$expectedTools = @("dns_check", "doh_test", "export_results", "health_score", "trace_route" | Sort-Object)
+$expectedTools = @("dns_check", "doh_test", "export_results", "health_score", "trace_route", "mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check" | Sort-Object)
 $protocolVersion = "2024-11-05"
 
 function Fail {

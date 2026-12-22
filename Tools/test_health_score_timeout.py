@@ -16,10 +16,12 @@ SERVER_PY = ROOT / "server" / "index.py"
 SERVER_JS = ROOT / "server" / "index.js"
 LATE_SECONDS = 3.5
 PROBES = ("tcp", "dns", "doh")
-# (name, checks that finish late, score, status, per-check start delays in seconds)
+# (name, checks that finish late, score, status, per-check start delays in seconds,
+#  checks that pass)
 SCENARIOS = (
-    ("all late", ("tcp", "dns", "doh"), 0, "down", {}),
-    ("tcp passes, dns starts late, doh late", ("doh",), 40, "degraded", {"dns": 3.1}),
+    ("all late", ("tcp", "dns", "doh"), 0, "down", {}, ()),
+    ("tcp passes, dns and doh late", ("dns", "doh"), 40, "degraded", {}, ("tcp",)),
+    ("dns starts late", (), 70, "degraded", {"dns": 3.1}, ("tcp", "doh")),
 )
 
 NODE_HARNESS = """\
@@ -65,7 +67,7 @@ for (const scenario of scenarios) {
   late = new Set(scenario.late);
   completed = {};
   const server = new DiagnosticServer();
-  server.healthCheckStartDelays = scenario.startDelays;
+  server.healthCheckStartDelays = scenario.startDelays || {};
   server.dohTest = async () => {
     if (late.has('doh')) await wait(LATE_MS);
     completed.doh = true;
@@ -111,21 +113,16 @@ def verify(label, result, passing, score, status):
         raise AssertionError(f"{label}: " + "; ".join(problems) + f" (result {json.dumps(result)[:400]})")
 
 
-def passing_for(late, start_delays):
-    """Checks that pass: only checks that run on time."""
-    return [name for name in PROBES if name not in late and name not in start_delays]
-
-
 def python_results():
     """Run health_score on the Python server with late and late-starting probes."""
     spec = importlib.util.spec_from_file_location("cndt_health", SERVER_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for name, late, score, status, start_delays in SCENARIOS:
-        passing = passing_for(late, start_delays)
+    for name, late, score, status, start_delays, passing in SCENARIOS:
+        passing = list(passing)
         server = module.DiagnosticServer()
         completed = {}
-        server.health_check_start_delays = start_delays
+        server.health_check_start_delays = dict(start_delays)
 
         def make_probe(probe_name, is_late):
             def probe():
@@ -152,7 +149,7 @@ def node_results():
     node = shutil.which("node") or "node"
     scenarios = [
         {"name": name, "late": list(late), "startDelays": {key: int(value * 1000) for key, value in start_delays.items()}}
-        for name, late, _score, _status, start_delays in SCENARIOS
+        for name, late, _score, _status, start_delays, _passing in SCENARIOS
     ]
     harness = (
         NODE_HARNESS.replace("__SERVER_URI__", json.dumps(SERVER_JS.as_uri()))
@@ -173,8 +170,8 @@ def node_results():
     results = {}
     for entry in json.loads(done.stdout):
         results[entry["name"]] = entry
-    for name, late, score, status, start_delays in SCENARIOS:
-        passing = passing_for(late, start_delays)
+    for name, late, score, status, _start_delays, passing in SCENARIOS:
+        passing = list(passing)
         entry = results.get(name) or {}
         completed = entry.get("completed") or {}
         if not all(completed.get(probe_name) for probe_name in late):

@@ -3894,21 +3894,11 @@ def passes_argument(script, argument):
 
 
 def check_audit_concurrency(label, data, audit):
-    """One group per audit, shared by every run of it and named after its own file.
+    """Keep runs of the same audit from updating its issue at the same time.
 
-    The issue an audit keeps is one body per title: each run looks it up, composes a body
-    and writes it. Two runs that reach those steps together each find the same number and
-    each write, so the older judgement can land last on the lookup the other has already
-    overtaken, and a reader is told a fault is current when the run that replaced it found
-    none. The shared group makes them take turns instead.
-
-    The wait costs no judgement, which is why this group is shared where `ci.yml`'s must
-    not be: every run here reads GitHub's stored state as it stands rather than one commit,
-    so a run a third arrival replaces while it waits is judged by the run that replaced it.
-    `cancel-in-progress` must stay false, since a run stopped midway leaves the issue half
-    written between its reporter and its closer.
+    A replacement for a queued run reads the same current GitHub state. An active run
+    must finish so its issue updates are not interrupted.
     """
-    before = len(problems)
     group = audit["workflow"].rsplit(".", 1)[0]
     block = data.get("concurrency") if isinstance(data, dict) else None
     if block is None:
@@ -3921,21 +3911,22 @@ def check_audit_concurrency(label, data, audit):
             f"{label}: concurrency must be a mapping naming {group!r} and "
             f"cancel-in-progress false, got {block!r}"
         )
-    if block.get("group") != group:
+    actual_group = block.get("group")
+    wrong_group = actual_group != group
+    cancel = block.get("cancel-in-progress")
+    if wrong_group:
         fail(
             f"{label}: concurrency.group must be {group!r}, shared by every run of the "
             "audit so that two runs take turns at the issue body, got "
-            f"{block.get('group')!r}"
+            f"{actual_group!r}"
         )
-    if block.get("cancel-in-progress"):
+    if cancel:
         fail(
             f"{label}: concurrency.cancel-in-progress cancels a run midway, which leaves "
-            f"the issue half written, got {block.get('cancel-in-progress')!r}"
+            f"the issue half written, got {cancel!r}"
         )
-    if len(problems) == before:
-        print(
-            f"ok {label}: one concurrency group, shared by every run of the audit"
-        )
+    if not wrong_group and not cancel:
+        print(f"ok {label}: one concurrency group, shared by every run of the audit")
 
 
 def check_scheduled_audit(label, data, audit, sources=None):
@@ -6748,13 +6739,15 @@ def main():
         )
 
     for audit in SCHEDULED_AUDITS:
-        label = f".github/workflows/{audit['workflow']}"
-        if audit["workflow"] not in present:
+        name = audit["workflow"]
+        label = f".github/workflows/{name}"
+        if name not in present:
             check_scheduled_audit(label, None, audit)
-        elif audit["workflow"] in loaded:
-            check_scheduled_audit(label, loaded[audit["workflow"]], audit)
-            check_audit_wording(label, loaded[audit["workflow"]], audit)
-            check_audit_concurrency(label, loaded[audit["workflow"]], audit)
+        elif name in loaded:
+            data = loaded[name]
+            check_scheduled_audit(label, data, audit)
+            check_audit_wording(label, data, audit)
+            check_audit_concurrency(label, data, audit)
 
     if MAIN_HEALTH_WORKFLOW in loaded:
         check_dispatcher_issue(

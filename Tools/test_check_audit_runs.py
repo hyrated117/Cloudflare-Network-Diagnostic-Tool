@@ -1542,10 +1542,20 @@ class Weekly(unittest.TestCase):
         # Any trigger counts, which is what lets a dispatch clear the line, and the ref is
         # what keeps a pull request's scan from standing in for this repository's own:
         # `codeql.yml` runs on every pull request here.
-        url = check_audit_runs.weekly_runs_url("owner/name")
-        self.assertIn("/workflows/codeql.yml/runs?branch=main&status=success", url)
-        self.assertNotIn("event=", url)
-        self.assertNotIn("head_sha", url)
+        request = self.weekly()
+        urls = []
+
+        def record(url, token):
+            urls.append(url)
+            return request(url, token)
+
+        status, _, _ = run_main(request=record)
+        self.assertEqual(status, 0)
+        self.assertIn(
+            "https://api.github.com/repos/owner/name/actions/workflows/codeql.yml/runs"
+            "?branch=main&status=success&per_page=1",
+            urls,
+        )
 
     def test_a_schedule_that_never_fired_waits_rather_than_failing(self):
         status, out, err = run_main(

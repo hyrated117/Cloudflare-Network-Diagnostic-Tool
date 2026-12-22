@@ -1381,15 +1381,16 @@ def weekly_verdict(name, run, now, bound, since=None, due=None, cron=None):
             "date, so its age is unknown"
         )
     age = (now - moment).total_seconds() / 3600.0
-    stamp = moment.strftime(STAMP)
     event = run.get("event")
     by = f", by {event}" if isinstance(event, str) and event else ""
+    stamp = moment.strftime(STAMP)
+    summary = f"{name}'s weekly scan last succeeded {age:.1f}h ago ({stamp}{by})"
     tail = f"; {cron}" if cron else ""
     if age > bound:
         return "missed", (
-            f"{name}'s weekly scan last succeeded {age:.1f}h ago ({stamp}{by}), more than "
-            f"the {bound:g}h bound. A `schedule` here is dropped whenever the dispatcher "
-            "skips its slot, most of them, and the tab keeps the last run either way; "
+            f"{summary}, more than the {bound:g}h bound. A `schedule` here is dropped "
+            "whenever the dispatcher skips its slot, most of them, and the tab keeps the "
+            "last run either way; "
             "nothing else re-reads unchanged code against new queries and advisory data, "
             "and a red scan opens no issue. A success from any trigger on `main` clears "
             "this line, so start one: dispatch "
@@ -1398,10 +1399,7 @@ def weekly_verdict(name, run, now, bound, since=None, due=None, cron=None):
             "a `schedule` proves the cron fires, and this line names the trigger it read"
             + tail
         )
-    return (
-        "fired",
-        f"{name}'s weekly scan last succeeded {age:.1f}h ago ({stamp}{by})" + tail,
-    )
+    return "fired", summary + tail
 
 
 def other_verdict(name, run, now, bound, since=None, due=None):
@@ -1619,23 +1617,6 @@ def schedule_runs_url(repo, workflow=NIGHTLY_WORKFLOW):
     )
 
 
-def weekly_runs_url(repo, workflow=CODEQL_WORKFLOW):
-    """The newest successful run of the weekly scan on `main`, whatever created it.
-
-    `branch=main` for the reason `success_url` filters by it: every pull request runs
-    `codeql.yml`, so the newest success unfiltered would be a copy of the file running on a
-    branch rather than the scan this watches. The event is not filtered, which is what lets
-    a hand dispatch clear the line: a `schedule`, a push to `main` and a `workflow_dispatch`
-    each prove the scan completes against today's queries, and only a `schedule` proves the
-    cron fires, so `weekly_verdict` names the event it read. `status=success` because a scan
-    that failed does not leave this tree scanned, and its red is already on the run.
-    """
-    return (
-        f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs"
-        f"?branch={MAIN}&status=success&per_page=1"
-    )
-
-
 def any_schedule_runs_url(repo):
     """The newest run any workflow in the repository created from a `schedule`.
 
@@ -1691,6 +1672,14 @@ def ask(url, token=None):
         return None, f"cannot reach api.github.com: {error.reason}"
     except (ValueError, OSError) as error:
         return None, f"api.github.com returned something this cannot read ({error})"
+
+
+def ask_object(url, token, request=None):
+    """Read an API object, distinguishing an unreadable response from an empty result."""
+    body, problem = (request or ask)(url, token)
+    if problem is None and not isinstance(body, dict):
+        problem = "api.github.com returned something this cannot read (not a JSON object)"
+    return body, problem
 
 
 def open_runs_url(repo, workflow, ref):
@@ -2551,13 +2540,9 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             file=sys.stderr,
         )
     elif not args.dispatch_stale:
-        codeql_body, codeql_trouble = (request or ask)(
-            weekly_runs_url(args.repo), token
+        codeql_body, codeql_trouble = ask_object(
+            runs_url(args.repo, CODEQL_WORKFLOW, MAIN), token, request
         )
-        if codeql_trouble is None and not isinstance(codeql_body, dict):
-            codeql_trouble = (
-                "api.github.com returned something this cannot read (not a JSON object)"
-            )
         if codeql_trouble:
             codeql_clause = f"nothing is known about the weekly {CODEQL_WORKFLOW} scan"
             print(
@@ -2573,14 +2558,9 @@ def main(argv=None, request=None, send=None, now=None, pause=None):
             # the cron still fires. Filtered by the event and not by conclusion, since a
             # red run still answers that question; an answer this cannot read is named on
             # the line rather than failing the run, as every other unreadable one is.
-            codeql_cron_body, codeql_cron_trouble = (request or ask)(
-                schedule_runs_url(args.repo, CODEQL_WORKFLOW), token
+            codeql_cron_body, codeql_cron_trouble = ask_object(
+                schedule_runs_url(args.repo, CODEQL_WORKFLOW), token, request
             )
-            if codeql_cron_trouble is None and not isinstance(codeql_cron_body, dict):
-                codeql_cron_trouble = (
-                    "api.github.com returned something this cannot read (not a JSON "
-                    "object)"
-                )
             if codeql_cron_trouble:
                 codeql_cron = (
                     "the age of its own `schedule` could not be read "

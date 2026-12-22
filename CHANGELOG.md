@@ -265,6 +265,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- The audit workflows' issue lookup now compares `.author.login` with `github-actions`,
+  the login `gh issue list --json author` returns for the Actions bot, instead of the REST
+  comments spelling `github-actions[bot]`. The old lookup found no bot issue, so every run
+  opened a new issue while the timer was stalled. `Tools/check-workflows.py` pins the
+  corrected lookup, and `Tools/test_check_workflows.py` checks every shipped lookup line.
+- `Tools/check-dispatcher.py`'s stalled warning now names `npx wrangler secret put` with
+  the checkout's binding only when the live Worker reports that name, and tells the reader
+  to use the live binding name otherwise. `infra/main-health-dispatch/README.md` puts
+  "Confirm the live binding first" above the secret command. `Tools/test_check_dispatcher.py`
+  pins the warning wording.
 - `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
   merge conflicts with `main` as the fault to fix first: GitHub does not start
   `pull_request` workflows while a branch has conflicts, so the finding says to merge

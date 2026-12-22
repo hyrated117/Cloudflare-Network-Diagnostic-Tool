@@ -3611,12 +3611,39 @@ class PinAuditRule(ScheduledAuditRule, unittest.TestCase):
         # filed under the audit's own title is neither commented on nor closed as the
         # audit's. A step that reads the title alone does not carry the line the rule judged.
         run = self.reporter()["run"].replace(
-            ' and .author.login == \\"github-actions[bot]\\"', "", 1
+            ' and .author.login == \\"github-actions\\"', "", 1
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
             "must find the issue through exactly one `gh issue list` line",
         )
+
+
+class IssueLookupAuthorTest(unittest.TestCase):
+    """The issue lookup must use the author login that `gh issue list` returns."""
+
+    def test_the_pinned_lookup_uses_the_actions_login(self):
+        # `gh issue list --json author` reports `github-actions`, not the REST comments
+        # spelling `github-actions[bot]`. A lookup with `[bot]` found no bot issue and
+        # opened a new issue on every audit run.
+        self.assertIn(
+            '.author.login == \\"github-actions\\"', check_workflows.ISSUE_LOOKUP
+        )
+
+    def test_every_shipped_issue_lookup_uses_the_actions_login(self):
+        workflows = TOOL.parent.parent / ".github" / "workflows"
+        found = 0
+        for path in sorted(workflows.glob("*.y*ml")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "gh issue list" not in line or line.lstrip().startswith("#"):
+                    continue
+                found += 1
+                self.assertIn(
+                    '.author.login == \\"github-actions\\"',
+                    line,
+                    f"{path.name}:{number}",
+                )
+        self.assertGreater(found, 0)
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):

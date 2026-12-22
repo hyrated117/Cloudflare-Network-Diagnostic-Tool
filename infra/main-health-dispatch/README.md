@@ -15,7 +15,19 @@ npx wrangler deploy
 ## Token
 
 The Worker needs a GitHub token with `Actions: write` on this repository, stored as the
-secret `GITHUB_DISPATCH_TOKEN`. Make a fine-grained personal access token:
+secret `GITHUB_DISPATCH_TOKEN`.
+
+### Confirm the live binding first
+
+The secret name in the commands below is the one `src/index.js` reads in this checkout,
+and the stalled-dispatch report reads the same file. After a rename or a Worker-only
+rollback, the running Worker can read a different binding. Before you run step 4, check the
+failing cron line in Workers Logs, or run `npx wrangler tail main-health-dispatch`, and
+confirm the binding name the live Worker reports. Use that name in step 4 if it differs
+from `GITHUB_DISPATCH_TOKEN`. `npx wrangler secret list` can show a saved name that the
+live Worker does not read.
+
+Make a fine-grained personal access token:
 
 1. Open <https://github.com/settings/tokens?type=beta> and select **Generate new token**.
 2. Set **Repository access** to **Only select repositories** and choose
@@ -29,15 +41,6 @@ npx wrangler secret put GITHUB_DISPATCH_TOKEN
 
 The token is not in this repository and is not written to it. GitHub shows it once; give
 it an expiry you will renew, because an expired token makes every dispatch fail.
-
-### Confirm the live binding first
-
-The commands here and the stalled-dispatch report read the secret name from `src/index.js`
-in this checkout. After a rename or a Worker-only rollback, the running Worker can read a
-different binding. Before you write the secret, check the failing cron line in Workers Logs,
-or run `npx wrangler tail main-health-dispatch`, and confirm the binding name the live
-Worker reports. Write the secret under that name. `npx wrangler secret list` can show a
-saved name that the live Worker does not read.
 
 ### Set the secret in the dashboard
 

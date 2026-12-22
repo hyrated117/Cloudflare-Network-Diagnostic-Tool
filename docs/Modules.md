@@ -6,7 +6,7 @@ SwiftUI application, WARP module or resolver benchmark in this repository — se
 
 | Server | Runtime | Entry point | Dependencies |
 |---|---|---|---|
-| Node | Node.js 18+, ES module | `server/index.js` | none — Node's built-in modules only |
+| Node | Node.js 18+, ES module | `server/index.js` | none — `node:child_process`, `node:dns`, `node:fs`, `node:http`, `node:https`, `node:net`, `node:url` only |
 | Python | Python 3.8+ | `server/index.py` | none — standard library only |
 
 Both implement JSON-RPC 2.0 over newline-delimited stdio (`initialize`, `ping`,
@@ -22,7 +22,7 @@ set for a `doh_test` that failed with an unexpected transport error.
 | `dns_check` | `domain` (string, required) | `ok`, `error` |
 | `doh_test` | `url` (HTTP(S) URL, required) | `ok`, `error` |
 | `trace_route` | `destination` (host or IP, required) | `ok`, `error`, `unavailable` |
-| `health_score` | none | `healthy`, `degraded` |
+| `health_score` | none | `healthy`, `degraded`, `down` |
 | `export_results` | `format` (`json`\|`csv`), `results` (object) | `ok` |
 | `mx_lookup` | `domain` (string, required) | `ok`, `error` |
 | `ns_lookup` | `domain` (string, required) | `ok`, `error` |
@@ -137,9 +137,10 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   `url must not target a loopback, private or link-local address`. That covers
   `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `100.64.0.0/10`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `0.0.0.0/8`, `::`,
-  IPv4-mapped addresses and NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`). Addresses outside
-  those ranges, including documentation
-  addresses such as `192.0.2.9`, are eligible.
+  IPv4-mapped addresses, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), `192.0.0.0/24`,
+  `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::/96`, `2002::/16`, `fec0::/10` and
+  `ff00::/8`. Addresses outside those ranges, including documentation addresses such as
+  `192.0.2.9`, are eligible.
   An IP literal is judged before anything is dialed, and dialed as written rather than
   being sent to the resolver. A name is looked up before the request: one with no
   answer is a `domain does not resolve` tool result, and one whose every answer is blocked
@@ -197,8 +198,9 @@ connects to may match a blocked range, and redirects are not followed.
 ## trace_route
 
 Runs the platform's traceroute: `traceroute`, falling back to `tracepath` on
-Linux/macOS, passing `--` before the destination, and `tracert -d -h 15 -w 300` on
-Windows.
+Linux/macOS, with numeric output and at most 15 hops (`traceroute` also sends one probe
+a hop and waits one second), passing `--` before the destination, and
+`tracert -d -h 15 -w 300` on Windows.
 
 - 20 second timeout, argv array (no shell), destination must contain no whitespace
   and must not start with `-`.
@@ -208,19 +210,33 @@ Both servers run the tracer to completion and return the same fields: `returnCod
 `output` (stdout, else stderr, else `No output captured`). A non-zero exit is
 `status: "error"` with those same fields. If the utility exists but cannot run — a
 timeout, or a binary that cannot be executed — the result is `status: "error"` with
-`error` instead of a return code.
+`error` instead of a return code, plus `output` when it printed anything first.
 
 ## health_score
 
-A single TCP connect to `1.1.1.1:443` with a 3 second timeout — it is a reachability
-probe, not a composite score:
+Three checks run at the same time and share a 3-second deadline:
+
+| Check | What it does | Weight |
+|---|---|---|
+| `tcp` | A TCP connect to `1.1.1.1:443` | 40 |
+| `dns` | A system-resolver lookup of `cloudflare.com` | 30 |
+| `doh` | One DoH request to `https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A` that must return a 2xx | 30 |
 
 ```json
-{"tool":"health_score","score":95,"status":"healthy","reachable":true,"timestamp":"…"}
+{"tool":"health_score","score":100,"status":"healthy","reachable":true,"checks":[{"name":"tcp","ok":true,"latencyMs":12},{"name":"dns","ok":true,"latencyMs":9},{"name":"doh","ok":true,"latencyMs":48}],"timestamp":"…"}
 ```
 
-`95`/`healthy` when the connection succeeds, `64`/`degraded` when it fails. No DNS
-latency, WARP status or location data feeds into this value.
+`score` is the sum of the weights of the checks that passed. `status` is `healthy` at 100,
+`down` at 0 and `degraded` in between. `reachable` is the result of the `tcp` check, as it
+was when that was the only one. A check has a `latencyMs` only when it passed, and it is
+`null` otherwise. Latency is reported but does not change the score. WARP status, location
+data and trace results do not feed into the value.
+
+The call stops waiting at the deadline and returns. A check that has not passed by then
+counts as failed, even if it finishes later. A DNS lookup cannot be cancelled and keeps
+the system resolver's own timeout.
+
+The DoH check uses the same code as `doh_test`, so its address check applies.
 
 ## export_results
 
@@ -293,6 +309,6 @@ failures it can make deterministic.
 
 The following appeared in earlier versions of this documentation and have **no code
 in the repository**: resolver benchmarking, WARP diagnostics, Cloudflare
-API/WAF/Radar/Zero Trust integration, plugin manifests and a composite health score.
-They are tracked as future work in
+API/WAF/Radar/Zero Trust integration and plugin manifests. They are tracked as future
+work in
 [docs/ROADMAP.md](./ROADMAP.md) and are not available from either server.

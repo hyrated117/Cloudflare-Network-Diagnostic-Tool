@@ -14,10 +14,10 @@ backticks, `${IFS}` instead of a space), then inspects what actually happened:
   fails if that file appears.
 
 Rejected values must produce the server's validation error and no argv; accepted ones
-must arrive as exactly `traceroute <value>`, with no extra argument, and leave no marker.
-On Linux `traceroute` is invoked without
-fixed flags, which is why one argument is expected here; the Windows `tracert` shape is
-covered by `Tools/test_windows_trace_route.py`. Nothing here needs a network.
+must arrive after the server's fixed flags as exactly one argument, with no extra argument,
+and leave no marker. This test drops the fixed flags before judging the payload; the
+Windows `tracert` shape is covered by `Tools/test_windows_trace_route.py`. Nothing here
+needs a network.
 
 Usage: python3 Tools/test_injection.py
 """
@@ -151,9 +151,10 @@ def check_server(label, completed, trace_log, dns_log, marker):
     problems = []
     answers = responses(completed)
     argv_lines = read_json_lines(trace_log)
-    # The servers pass `--` before the destination on POSIX. Drop it before judging the
-    # payload, which must still arrive as exactly one non-flag argument.
-    argv_lines = [argv[1:] if argv[:1] == ["--"] else argv for argv in argv_lines]
+    # The servers pass fixed flags and `--` before the destination on POSIX. Drop exactly
+    # those before judging the payload, which must still arrive as one non-flag argument.
+    fixed = ["-n", "-m", "15", "-w", "1", "-q", "1", "--"]
+    argv_lines = [argv[len(fixed):] if argv[:len(fixed)] == fixed else argv for argv in argv_lines]
     lookups = read_json_lines(dns_log)
 
     for index, (value, expectation) in enumerate(DESTINATIONS):

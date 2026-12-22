@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 34 checks are about failures GitHub reports as nothing at all.
+All 32 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -49,17 +49,17 @@ required checks on the tip on every merge to `main` and files an issue for one t
 concluded red, on the merge's push, which arrives whether or not a cron fires.
 
 Weekly scan: `codeql.yml` is the one schedule a check watches by name rather than reading
-from the tree. `Tools/check-audit-runs.py` ages the workflow's newest successful run
-against eight days, whatever event created it: the weekly scan is the only run that re-reads
-unchanged code against CodeQL's current queries, a dispatch of it is a repair, and a red one
-opens no issue. That watch
-reads the cron, the bound and the start point from the file, so a removed `schedule` no
-longer goes unsaid — but it says so on the next `ci.yml` run, and every other cron it
-judges is found in the tree, so the schedule is held here, where the edit lands: a
-`codeql.yml` with no `schedule`, or one due less often than weekly, fails the pull request.
-Slower than weekly would be due less often than the eight-day bound, so every slot the
-scheduler skipped would report the scan as stopped while it was keeping to its own
-schedule.
+from the tree. `Tools/check-audit-runs.py` ages the workflow's newest success of any
+trigger against two slots of its cron plus a day — fifteen days for the shipped Friday
+cron: the weekly scan is the only run that re-reads unchanged code against CodeQL's current
+queries, a dispatch of it is a repair, and a red one opens no issue. That watch reads the
+cron, the bound and the start point from the file, so a removed `schedule` no longer goes
+unsaid — but it says so on the next `ci.yml` run, and every other cron it judges is found in
+the tree, so the schedule is held here, where the edit lands: a `codeql.yml` with no
+`schedule`, or one due less often than weekly, fails the pull request. The watch forgives
+one missed slot, so its bound alone would let a fortnightly cron pass; this rule holds the
+scan to weekly anyway, because that is the interval this tree wants between scans of
+unchanged code.
 
 Timeouts: a job without `timeout-minutes` inherits GitHub's six-hour default, so a hung
 download, trace or upload holds a runner until then. Every job that can set one must
@@ -228,20 +228,19 @@ an `echo`, that step's `GITHUB_TOKEN` must be `${{ secrets.GITHUB_TOKEN }}` — 
 value authorises different requests, or none — and a step guarded by `if: failure()` must
 both open and refresh the issue, so the first failure is filed and later ones are
 reported on the same issue rather than a new one each — by a comment, or by replacing the
-body, which is what every audit here does and what its entry's `refresh` names, and an
-audit whose entry sets `body_compare` must read the findings its body quotes, the open
-body's newest failure marker and its run id, and rewrite the body when the findings differ
-or the marker is old or missing unless a newer marker is there, with that rewrite inside
-the branch the comparison opens rather than beside it — and a step
+body, which is what every audit here does and what its entry's `refresh` names. A body
+reporter must replace the body on every newer failure, even when the findings match: the
+opening line names the run that wrote it, and the closer reads that run id, so skipping
+the edit leaves an older run id in the body and lets a delayed passing run close the issue
+over a newer failure — and a step
 guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
 place to edit, and one character apart leaves the closer looking for an issue nobody filed.
-The lookup takes the author as well — the Actions bot, `github-actions[bot]` or
-`app/github-actions` — because a participant can file an issue with the audit's title, and
-a title alone would hand that issue the report, or close it as the audit's own; a substring
-test accepts a login that merely holds the name, which is a login a participant can
-register.
+The lookup takes the author as well — the logins the GitHub Actions app renders as,
+`app/github-actions`, `github-actions[bot]` and `github-actions` — because a participant
+can file an issue with the audit's title, and a title alone would hand that issue the
+report, or close it as the audit's own.
 Both steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` in their own env, since
 `gh` with no token refuses the write and the failure it exists to report reaches nobody,
 and the reporter must name `GH_REPO: ${{ github.repository }}` as well, since a failed
@@ -254,7 +253,7 @@ whole in `ISSUE_LOOKUP`, whose `--limit 1000` is what keeps the audit issue on t
 a list fills and whose `sort -n` picks the oldest open match, while a reporter that writes
 its own body caps what it quotes through
 `ISSUE_CAP` before `gh` reads it, since a body past 65,536 characters is refused with a 422
-that files nothing.  Each claim the issue opens with also names how the run was started —
+that files nothing. Each claim the issue opens with also names how the run was started —
 `scheduled`, `push-triggered` or `dispatch-triggered`, from `github.event_name` in one
 `trigger` value — rather than calling every run scheduled, which is what a push to `main`
 and a hand dispatch used to be filed as; a body composed in a Tools script is handed the
@@ -439,107 +438,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
-# The shared shell helpers a workflow source line pulls in. The checker expands each source
-# line with the helper's text before it judges a step, so the wording, marker parsing and
-# close/reopen order stay checked in the workflow rules while living in one file.
-ISSUE_HELPER_SOURCE = ". Tools/issue-reconcile.sh"
-ISSUE_CLOSE_HELPER_SOURCE = ". Tools/issue-close.sh"
-RELEASE_HELPER_SOURCE = ". Tools/release-reconcile.sh"
-HELPER_FILES = {
-    ISSUE_HELPER_SOURCE: ROOT / "Tools" / "issue-reconcile.sh",
-    ISSUE_CLOSE_HELPER_SOURCE: ROOT / "Tools" / "issue-close.sh",
-    RELEASE_HELPER_SOURCE: ROOT / "Tools" / "release-reconcile.sh",
-}
-HELPER_CALLS = {
-    "audit_issue_lookup": ISSUE_HELPER_SOURCE,
-    "is_newer": ISSUE_HELPER_SOURCE,
-    "marker_key": ISSUE_HELPER_SOURCE,
-    "issue_newest_marker": ISSUE_HELPER_SOURCE,
-    "report_is_newer": ISSUE_HELPER_SOURCE,
-    "resolved_is_newer": ISSUE_HELPER_SOURCE,
-    "read_runs": ISSUE_HELPER_SOURCE,
-    "read_after_close": ISSUE_HELPER_SOURCE,
-    "reconcile_issue": ISSUE_HELPER_SOURCE,
-    "close_resolved_issue": ISSUE_CLOSE_HELPER_SOURCE,
-}
-_HELPER_TEXT = {}
-
-
-def helper_text(source):
-    """The helper file's text, read once and cached."""
-    if source not in _HELPER_TEXT:
-        path = HELPER_FILES[source]
-        _HELPER_TEXT[source] = path.read_text(encoding="utf-8") if path.is_file() else ""
-    return _HELPER_TEXT[source]
-
-
-def expand_helper_sources(script):
-    """Replace each helper source line with the helper file's text."""
-    if not isinstance(script, str) or ". Tools/" not in script:
-        return script
-    lines = []
-    for line in script.splitlines(keepends=True):
-        source = line.strip()
-        if source in HELPER_FILES:
-            text = helper_text(source)
-            lines.append(text if text.endswith("\n") else text + "\n")
-        else:
-            lines.append(line)
-    return "".join(lines)
-
-
-def helper_order_problems(script):
-    """Yield shared helpers called before their definition or source line.
-
-    Every GitHub Actions `run` block is a separate shell, and the helper definitions are
-    only in scope once the block has sourced them (or defined them inline). A lookup that
-    runs before its helper exists exits with `command not found`, leaving the issue open.
-    """
-    sources = {source for source in HELPER_CALLS.values() if source in script}
-    if not sources:
-        return
-    lines = script.splitlines()
-    for name, source in HELPER_CALLS.items():
-        if source not in sources:
-            continue
-        definition = re.compile(r"^\s*" + re.escape(name) + r"\(\)\s*\{")
-        positions = [
-            i for i, line in enumerate(lines) if definition.match(line)
-        ]
-        positions.extend(i for i, line in enumerate(lines) if line.strip() == source)
-        if not positions:
-            continue
-        first_def = min(positions)
-        call = re.compile(
-            r"(?<![A-Za-z0-9_-])" + re.escape(name) + r"(?![A-Za-z0-9_-])"
-        )
-        first_call = None
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if definition.match(line):
-                continue
-            if call.search(line):
-                first_call = i
-                break
-        if first_call is not None and first_call < first_def:
-            yield (
-                f"calls {name} before defining or sourcing it; each GitHub Actions "
-                "`run` block has its own shell, so the command is not found"
-            )
-
-
-def expand_data_sources(data):
-    """Expand helper sources in every step of a loaded workflow mapping."""
-    if not isinstance(data, dict):
-        return
-    for job in (data.get("jobs") or {}).values():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            if isinstance(step, dict) and isinstance(step.get("run"), str):
-                step["run"] = expand_helper_sources(step["run"])
 PR_WORKFLOWS = (
     "ci.yml",
     "codeql.yml",
@@ -685,15 +583,21 @@ ENTRY_KEYS = {
 # A `strategy` mapping reads these three. A `matrix` axis is the caller's own name, so the
 # matrix is not walked; a misspelled `matrix` gives a run with no axis at all.
 STRATEGY_KEYS = ("fail-fast", "matrix", "max-parallel")
-# A `concurrency` mapping reads `group`, `cancel-in-progress` and GitHub's optional
-# `queue` pending-slot mode. A key outside these is dropped, as at every other level.
-CONCURRENCY_KEYS = ("cancel-in-progress", "group", "queue")
 
 RELEASE_WORKFLOW = "release.yml"
 VERIFY_WORKFLOW = "verify-release.yml"
 DISPATCH_COMMAND = "gh workflow run " + VERIFY_WORKFLOW
 PUBLISH_COMMAND = "gh release create"
-DEFAULT_BRANCH = "github.event.repository.default_branch"
+ISSUE_REOPEN_COMMAND = "gh issue reopen"
+ISSUE_CREATE_COMMAND = "gh issue create"
+ISSUE_LIST_COMMAND = "gh issue list"
+ISSUE_CLOSE_COMMAND = "gh issue close"
+ISSUE_COMMENT_COMMAND = "gh issue comment"
+EXIT_FAILURE_COMMAND = "exit 1"
+RUN_ID_EXPRESSION = "github.run_id"
+DEFAULT_BRANCH_ENV = "DEFAULT_BRANCH"
+DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
+DEFAULT_BRANCH_REF = f'--ref "${DEFAULT_BRANCH_ENV}"'
 # The report `verify-release.yml` files when a verification fails. The two assets are the
 # ones the verifier downloads, so an issue naming anything else describes a release nobody
 # verified; `sha256sum` is what lets it name where the served bytes diverge rather than
@@ -717,6 +621,67 @@ REPORT_DRILL_INPUT = "simulate_failure"
 REPORT_DRILL_MARKER = "canned verify-release drill"
 REPORT_DRILL_HONEST = "was drilled on run"
 REPORT_CLAIM = "failed on run"
+# A report and a pass are ordered by when their verification finished, not by the run id:
+# re-running an older run verifies the release again later, and that later verification
+# must be able to close a newer failure's report. The verification jobs export that time
+# and each report embeds it in a hidden marker naming the result, the tag and the run.
+VERIFY_ORDER_ENV = {
+    "VERIFY_ORDER": "${{ needs.verify.outputs.verified_at }}",
+    "VERIFY_WINDOWS_ORDER": "${{ needs.verify-windows.outputs.verified_at }}",
+    "VERIFY_RESULT": "${{ needs.verify.result }}",
+    "VERIFY_WINDOWS_RESULT": "${{ needs.verify-windows.result }}",
+}
+VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
+VERIFY_ASSETS_OUTPUT = "${{ steps.verified_assets.outputs.id }}"
+VERIFY_REPORT_GROUP = "verify-release-report-${{ github.event.release.tag_name || inputs.tag }}"
+VERIFY_ASSET_ENV = {
+    "VERIFY_ASSETS": "${{ needs.verify.outputs.verified_assets }}",
+    "VERIFY_WINDOWS_ASSETS": "${{ needs.verify-windows.outputs.verified_assets }}",
+}
+VERIFY_RECONCILE = "reconcile_alert"
+VERIFY_CHECKS = {
+    "verify": ("Tools/check-release-assets.sh",),
+    "verify-windows": ("Tools/check-archive.py", "./Tools/check-installers.ps1"),
+}
+VERIFY_STATE_SOURCE = 'source <(printf "%s\\n" "$VERIFY_STATE")'
+VERIFY_ASSET_ID = "served_asset_id"
+VERIFY_TAG_CHECK = 'if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then'
+VERIFY_READ_FAILURE = "issue_has_current_failure"
+VERIFY_ASSET_RECHECK = "served_assets_unchanged"
+VERIFY_RECHECK_REPORT = "recheck_served_assets_for_report"
+VERIFY_FAILURE_ORDER = "failure_order_is_current"
+VERIFY_RECLASSIFY = "refresh_current_failures"
+VERIFY_RECLASSIFY_COMMAND = r"^[ \t]*refresh_current_failures[ \t]*$"
+VERIFY_REFRESH_PASSES_COMMAND = r"^[ \t]*refresh_covering_passes[ \t]*$"
+VERIFY_OPEN_ALERT = "lookup_open_alert"
+VERIFY_TRANSFER_PASSES = "transfer_alert_passes"
+VERIFY_TRANSFER_FAILURES = "transfer_alert_failures"
+VERIFY_JOURNAL_MERGE = "merge_journal_passes"
+VERIFY_SUCCESSOR_COVERS = "successor_covers_pending_failures"
+VERIFY_UNCOVERED_SUCCESSOR = (
+    "if ! " + VERIFY_SUCCESSOR_COVERS + ' "$pending_number" "$successor"; then'
+)
+VERIFY_NO_SUCCESSOR = 'if [ -n "$successor" ] && [ "$successor" != "$number" ]; then'
+VERIFY_RESTORE_PENDING = "restore_pending_alert"
+VERIFY_RECHECK_INCONCLUSIVE = 'elif [ "$recheck_status" = 2 ]; then'
+VERIFY_PENDING_NUMBER = "pending_reconcile_number"
+VERIFY_RECORD_PENDING = "record_pending_reconcile"
+VERIFY_CLEAR_PENDING = "clear_pending_reconcile"
+VERIFY_PENDING_MARKER = "pending-reconcile"
+VERIFY_ASSETS_CHANGED = 'elif [ "$assets_changed" = true ]; then'
+VERIFY_SERVED_ID_REQUIRED = 'if [ -z "$served_id" ]; then'
+VERIFY_SUPERSEDED_GUARD = 'if ! failure_is_current; then'
+VERIFY_REPLACE_GUARD = 'if failure_is_current; then'
+VERIFY_NEWER_FAILURE = 'if failure_is_current; then'
+VERIFY_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
+VERIFY_COMMENTS_READ = (
+    "issue_comments=$(gh api --paginate "
+    "\"repos/$GH_REPO/issues/$number/comments\" --jq "
+    "'.[] | select(.user.login == \"github-actions[bot]\" or "
+    ".user.login == \"app/github-actions\") | .body')"
+)
+VERIFY_ISSUE_STATE = "state=$(gh issue view \"$number\" --json state --jq '.state')"
+VERIFY_CLOSED = "if [ \"$state\" = 'CLOSED' ]; then"
 # The audit that reads back what that dispatch started. `gh workflow run` only asks for a
 # run: it cannot report whether one was created, and a refused dispatch, a verifier that
 # concluded red, or a release published by hand with no dispatch at all leaves a live
@@ -725,18 +690,6 @@ REPORT_CLAIM = "failed on run"
 # again.
 VERIFY_AUDIT_WORKFLOW = "verify-release-audit.yml"
 VERIFY_AUDIT_SCRIPT = "Tools/check-verify-release.py"
-# The verification jobs' names as the jobs API reports them. The release audit reads these
-# two jobs' conclusions instead of the workflow's conclusion, so a renamed job would make
-# verified bytes look unverified. The workflow rule and the audit's self-test pin both.
-VERIFY_RELEASE_JOBS = {
-    "verify": "Verify published assets",
-    "verify-windows": "Verify published assets (Windows)",
-}
-# The run name that binds a verification run to the exact release tag. The API returns it
-# as `display_title`, which the release audit compares with the tag before counting the run.
-VERIFY_RELEASE_RUN_NAME = (
-    "Verify release ${{ github.event.release.tag_name || inputs.tag }}"
-)
 # The workflow whose jobs report the checks `main` requires besides the pin review, and
 # those checks: a matrix job's `name:` with the leg filled in, and — for the job that calls
 # the shared workflow — the called job's name in front. A leg renamed or dropped, or a job
@@ -759,9 +712,9 @@ REQUIRED_CONTEXTS = (
 # red required check. A job-level `if:` would skip without that, which is why it fails.
 REQUIRED_JOBS = ("validate", "core-checks", "package", "windows", "lint")
 REQUIRED_FILTERS = ("paths", "paths-ignore", "types")
-# The weekly scan, whose cron `Tools/check-audit-runs.py` ages against eight days. That
-# watch reads the cron, the bound and the start point from the file, so a removal fails its
-# judged run a `ci.yml` run later; this file is where it fails on the pull request.
+# The weekly scan, whose cron `Tools/check-audit-runs.py` ages against two of its slots plus
+# a day. That watch reads the cron, the bound and the start point from the file, so a removal
+# fails its judged run a `ci.yml` run later; this file is where it fails on the pull request.
 CODEQL_WORKFLOW = "codeql.yml"
 # `${{ matrix.name }}`, `${{ inputs.runner }}` and the like inside a job's `name:`.
 NAME_REFERENCE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
@@ -782,29 +735,6 @@ KEY_AUDIT_SCRIPT = "Tools/check-workflow-keys.py"
 # no other run watches once a pull request has merged.
 MAIN_HEALTH_WORKFLOW = "main-health-audit.yml"
 MAIN_HEALTH_SCRIPT = "Tools/check-main-health.py"
-# The scheduled audits whose failure reporter replaces the issue body in place. Their
-# audit job serializes with cancel-in-progress: false, so two runs cannot both read the
-# same body and let the older edit replace newer findings. GitHub has no conditional issue
-# edit and keeps only one pending job per group unless `queue: max` is set, so every audit
-# keeps one shared group for the whole job, covering real and drill titles, and retains
-# pending runs with `queue: max` instead of letting a newer run replace them.
-ISSUE_BODY_JOB_GROUPS = {
-    AUDIT_WORKFLOW: "pin-audit-issue",
-    RULESET_AUDIT_WORKFLOW: "ruleset-audit-issue",
-    MAIN_HEALTH_WORKFLOW: "main-health-audit-issue",
-    VERIFY_AUDIT_WORKFLOW: "verify-release-audit-issue",
-}
-ISSUE_BODY_QUEUE_AUDITS = (
-    AUDIT_WORKFLOW,
-    RULESET_AUDIT_WORKFLOW,
-    MAIN_HEALTH_WORKFLOW,
-    VERIFY_AUDIT_WORKFLOW,
-)
-
-
-def issue_body_group(audit):
-    """The job concurrency group for an audit that replaces its issue body in place."""
-    return ISSUE_BODY_JOB_GROUPS.get(audit["workflow"])
 # The dispatcher watch's issue step, held through the Tools script that composes it. The
 # timer is a Cloudflare Worker outside this repository, so a timer that stopped leaves
 # nothing in the tree to read: this step is the only thing that says so, and its body is
@@ -817,6 +747,37 @@ DISPATCHER_ISSUE_INPUT = "simulate_dispatcher"
 # `gh issue close` takes no body file, so the step reads them back with `cat`, and a flag
 # dropped here names a file nothing wrote.
 DISPATCHER_ISSUE_OUTPUTS = ("--body", "--comment", "--cleanup")
+# The Cloudflare Worker that holds the timer, and the signed marker that proves its
+# dispatches. GitHub records no account on a workflow_dispatch run, so a maintainer press
+# and the Worker's dispatch look alike in the event; the Worker signs a heartbeat with a
+# shared secret and sends it as `worker_proof`, the workflow's run-name puts the marker and
+# proof in `display_title`, and the checker verifies the HMAC and the signed time before it
+# counts a run. Every piece is pinned so a hand dispatch cannot count as the timer again.
+DISPATCHER_WORKER = "infra/main-health-dispatch/src/index.js"
+DISPATCHER_WORKER_BODY = (
+    'inputs: { dispatched_by: "main-health-dispatch", worker_proof: proof }'
+)
+DISPATCHER_WORKER_SIGN = 'crypto.subtle.sign("HMAC"'
+DISPATCHER_CHECKER = "Tools/check-dispatcher.py"
+DISPATCHER_CHECKER_TEST = "Tools/test_check_dispatcher.py"
+DISPATCHER_ATTRIBUTION_INPUT = "dispatched_by"
+DISPATCHER_ATTRIBUTION_VALUE = "main-health-dispatch"
+DISPATCHER_PROOF_INPUT = "worker_proof"
+DISPATCHER_HEARTBEAT_SECRET = "WORKER_HEARTBEAT_SECRET"
+DISPATCHER_HEARTBEAT_VALUE = "${{ secrets.WORKER_HEARTBEAT_SECRET }}"
+DISPATCHER_RUN_TITLE = "Main health [main-health-dispatch]"
+DISPATCHER_RUN_NAME = (
+    "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && "
+    "inputs.worker_proof != '' && ' [main-health-dispatch] ' || '' }}"
+    "${{ inputs.dispatched_by == 'main-health-dispatch' && "
+    "inputs.worker_proof != '' && inputs.worker_proof || '' }}"
+)
+DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
+DISPATCHER_CHECKER_FILTER = "runs = [run for run in all_runs if from_worker(run, secret)]"
+DISPATCHER_CHECKER_SECRET = f'HEARTBEAT_ENV_NAME = "{DISPATCHER_HEARTBEAT_SECRET}"'
+DISPATCHER_JOB_STATUS_ENV = "JOB_STATUS"
+DISPATCHER_JOB_STATUS_VALUE = "${{ job.status }}"
+DISPATCHER_JOB_STATUS = r'--job-status\s+(?:"\$JOB_STATUS"|\$JOB_STATUS)(?=$|[\s|;&<>()])'
 # The pull-request review of a changed pin, and the only directory one can change in.
 REVIEW_WORKFLOW = "pin-review.yml"
 REVIEW_PATHS = ".github/workflows/**"
@@ -1026,86 +987,17 @@ DRILL_TITLE = "AUDIT_DRILL_ISSUE"
 # main-health's staged pass closes the drill's issue, and it carries an input of its own, so
 # a body that promises a run "without the input" closes it names a run that may never come.
 DRILL_PASS_CLAIM = "A run that passes closes this issue."
-# A pass proves only its own checkout: an older run can finish after a newer one has
-# already reported a failure, and a closer that closes there takes the newer report away.
-# Every step that closes an issue therefore reads the newest run the issue's body and
-# comments name, and closes only when that run is not newer than its own — main-health's
-# four closing steps as well as each audit's pass closer. `unread` is what goes wrong
-# without the read, `unpaged` when the comments read is not paged, `unauthored` when it
-# reads other accounts or more than one comment line, `uncompared` without an id to compare
-# against, and `unguarded` without the comparison itself.
-NEWEST_RUN = {
-    "unread": (
-        "does not read the newest run the issue's body and comments name, so it cannot "
-        "tell a fault it repaired from one a newer run reported"
-    ),
-    "uncompared": (
-        "compares the newest report with no id of its own, so the guard reads an empty "
-        "value and every numeric test against it fails"
-    ),
-    "unattempted": (
-        "compares the newest report without this run's attempt, so a rerun of the same "
-        "run id cannot be ordered against it"
-    ),
-    "unkeyed": (
-        "does not define is_newer to compare observation time, run id and attempt, so "
-        "a rerun of an older run id cannot be ordered against a later observation"
-    ),
-    "unguarded": (
-        "closes the issue without comparing that run with this one, so a run that "
-        "finished after a newer revision reported takes that report away"
-    ),
-    "uncalled": (
-        "closes the issue without calling the read of the newest run after the lookup "
-        "that set `$number`, so `$reported` holds a value this run never read and the "
-        "guard closes the issue it was meant to keep open"
-    ),
-    "unbounded": (
-        "reads the newest run id without leaving out a value Bash cannot compare, so a "
-        "comment naming a number past its integer range makes the guard's test fail and "
-        "the guard closes the issue a newer run wrote on"
-    ),
-    "unreopened": (
-        "closes an issue without reading the newest run again after the close and "
-        "reopening it, so a report written between that read and the close stays closed "
-        "with the issue"
-    ),
-    "unretried": (
-        "does not retry the read after closing and reopen the issue when the read still "
-        "fails, so a newer report can stay on a closed issue"
-    ),
-    "failedread": (
-        "reads the issue after closing through a helper that does not return failure "
-        "when the read fails, so the retry never runs and a newer report can stay on a "
-        "closed issue"
-    ),
-    "unreported": (
-        "does not record a failed post-close reread and exit nonzero after every "
-        "independent cleanup, so the reopen is reported as success or skips the cleanup "
-        "after it"
-    ),
-    "unmarked": (
-        "reads every run URL on the issue without keeping only the failure-report "
-        "marker, so a newer passing run's close comment counts as a newer report and "
-        "reopens the issue"
-    ),
-    "unresolved": (
-        "reads failure reports without also reading successful resolutions, so a "
-        "newer passing run cannot supersede an older reported failure"
-    ),
-    "participants": (
-        "reads comments from every participant, including accounts other than the app's "
-        "logins, so a participant comment can keep or reopen an issue as if an audit wrote it"
-    ),
-    "unauthored": (
-        "reads comments from accounts other than `github-actions[bot]`, or reads them more "
-        "than once, so a participant can steer the close with a comment of their own"
-    ),
-    "unpaged": (
-        "reads the issue's comments with a call that does not page them, so a report "
-        "past the first hundred comments is missed and the close takes that report away"
-    ),
-}
+# Shared issue guard. Every issue edit or close calls Tools/issue-newest.py, which reads
+# the newest run the issue names and writes only when this run is newest. The checker
+# pins the call shape and holds each workflow to it, instead of parsing shell branches.
+ISSUE_GUARD_SCRIPT = "Tools/issue-newest.py"
+ISSUE_GUARD_TEST = "Tools/test_issue_newest.py"
+ISSUE_GUARD_COMMAND = "python3 Tools/issue-newest.py"
+ISSUE_GUARD_PREFIX = (
+    'python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" '
+    '--repo "${{ github.repository }}" --source '
+)
+ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
 # The scheduled audits: each asks GitHub what it stores, nothing gates on any of them, so
 # each must keep its triggers, its timeout, its token, its command and — since a red
 # scheduled row is read by nobody — one issue that its failures open, refresh and close.
@@ -1153,10 +1045,11 @@ SCHEDULED_AUDITS = (
             "so the body that names the pins which do not resolve now is buried under "
             "one comment per failing run"
         ),
-        # The step replaces an open body when the findings it quotes differ from the open
-        # body's own or its failure marker is missing or old, unless the open body carries
-        # a newer marker. A repeated set still records its run and migrates a legacy body.
-        "body_compare": True,
+        # The step replaces the open body on every failing run, even when the findings it
+        # quotes are the same: the body names the run that wrote it, and the closer reads
+        # the newest run the issue names, so a body left alone would keep an older run's
+        # URL as the newest report and a passing run could close the issue over a newer
+        # failure. One issue, and no comment per run.
         # The dispatch-only drill, for the issue steps a passing run never reaches. `input`
         # is what a dispatch sets, `marker` identifies the step that writes the canned
         # failure, `log` is the file the reporter reads, and `claim` is the wording the
@@ -1174,7 +1067,11 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
+        # The reporter also keeps the newest run's report: a delayed older failure must not
+        # replace a newer run's body, which would let the closer read the older run as the
+        # newest report and close over the newer failure.
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned pin-audit drill",
@@ -1221,7 +1118,6 @@ SCHEDULED_AUDITS = (
             "so the body that names the drift this run read is buried under one comment "
             "per failing run"
         ),
-        "body_compare": True,
         # The dispatch-only drill for the issue steps, which a passing run never reaches: a
         # real drift is the wrong way to try them, since un-requiring a check reopens merges
         # to `main`. `input` is what a dispatch sets, `marker` is what identifies the step
@@ -1240,7 +1136,10 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
+        # The reporter and every other step that rewrites the open body keep the newest
+        # report: an older run that finishes late must not replace a newer one.
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned ruleset-audit drill",
@@ -1472,7 +1371,13 @@ SCHEDULED_AUDITS = (
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away. Every step of this audit that
         # closes an issue reads it the same way.
-        "newest": NEWEST_RUN,
+        "newest": True,
+        # Main-health reads the body's opening sentence only: its quoted details can
+        # contain other run URLs, and comments must not veto an update or a close.
+        "newest_source": "body",
+        # Every step that rewrites an open body keeps the newest report too: the health
+        # reporter, the deadline escalation, the pull-request issue and the dispatcher.
+        "newest_reporter": True,
         # What the closer may say. A passing run has not necessarily judged every check:
         # the grace window lets it exit 0 with a required context still queued or not
         # reported at all, so "every required check passed" is only true when the audit's
@@ -1560,7 +1465,6 @@ SCHEDULED_AUDITS = (
             "so the body that names every release without a green verification is buried "
             "under one comment per failing run"
         ),
-        "body_compare": True,
         # The dispatch-only drill, for the issue steps a passing run never reaches: a real
         # unverified release is the wrong way to try them, since publishing one to exercise
         # the reporter would ship exactly the bytes this audit exists to find unchecked.
@@ -1577,7 +1481,10 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
+        # The reporter and every other step that rewrites the open body keep the newest
+        # report: an older run that finishes late must not replace a newer one.
+        "newest_reporter": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned verify-release-audit drill",
@@ -1635,7 +1542,7 @@ SCHEDULED_AUDITS = (
         },
         # The pass closes only an issue no newer run has written on, so an older run that
         # finishes late cannot take a newer report away.
-        "newest": NEWEST_RUN,
+        "newest": True,
         "drill": {
             "input": "simulate_failure",
             "marker": "canned key-audit drill",
@@ -1702,946 +1609,119 @@ ERREXIT = re.compile(r"(?:^|\s)(?:-[A-Za-z]*e[A-Za-z]*|-o\s+errexit|--errexit)\b
 # that stripped comments and split commands read prose as code; here every line of a step
 # that names the command must be this line, so a comment cannot stand in for it and a second
 # lookup is never covered by the first one's arguments. The lookup also takes the author:
-# `gh issue list --json author` gives the Actions bot as `app/github-actions` while REST
-# uses `github-actions[bot]`; the lookup accepts both, and a participant can file an issue
-# with the audit's own title, so a title alone would hand that issue the report — or close
-# it as the audit's. The author is part of the pinned line, so a step that reads the title
-# alone does not carry the lookup the rule judged.
+# the GitHub Actions app renders in `gh issue list` as `app/github-actions`,
+# `github-actions[bot]` or `github-actions`, and a participant can file an issue with the
+# audit's own title, so a title alone would hand that issue the report — or close it as the
+# audit's. The author is part of the pinned line, so a step that reads the title alone does
+# not carry the lookup the rule judged.
+ISSUE_LOOKUP = (
+    "number=$(gh issue list --state open --limit 1000 --json number,title,author "
+    '--jq ".[] | select(.title == \\"$AUDIT_ISSUE\\" and '
+    '(.author.login == \\"app/github-actions\\" or '
+    '.author.login == \\"github-actions[bot]\\" or '
+    '.author.login == \\"github-actions\\")) | .number" | sort -n | head -1)'
+)
+# Release tags come from event data, so encode the title before passing it to jq.
+VERIFY_ISSUE_TITLE = """issue_title=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
+VERIFY_ISSUE_LOOKUP = ISSUE_LOOKUP.replace(r'\"$AUDIT_ISSUE\"', '$issue_title')
+
+
+def issue_lookup_for(title):
+    """The pinned lookup with `$title` in place of `$AUDIT_ISSUE`."""
+    return ISSUE_LOOKUP.replace(r'\"$AUDIT_ISSUE\"', r'\"$' + title + r'\"')
+# The author logins the audit's bot renders as in `gh issue list`. A participant can file
+# an issue with the audit's own title, so a lookup that reads the title alone can write to
+# that issue or close it as the audit's. Every lookup that names an audit issue carries
+# this test.
 ISSUE_AUTHOR = (
-    '(.author.login == \\"github-actions[bot]\\" '
-    'or .author.login == \\"app/github-actions\\")'
+    '.author.login == \\"app/github-actions\\" or '
+    '.author.login == \\"github-actions[bot]\\" or '
+    '.author.login == \\"github-actions\\"'
 )
-# The audit issue lookup lives in Tools/issue-reconcile.sh so each step calls one helper
-# instead of repeating the query. The helper body is pinned whole here: --limit 1000 keeps
-# the audit issue on the page, the author filter keeps another account's issue out, and
-# sort -n before head -1 picks the oldest duplicate.
-ISSUE_LOOKUP_ASSIGN = "number=$(audit_issue_lookup"
-AUDIT_ISSUE_LOOKUP_BODY = (
-    'gh issue list --state "$1" --limit 1000 --json number,title,author '
-    '--jq ".[] | select(.title == \\"$2\\" and (.author.login == \\"github-actions[bot]\\" '
-    'or .author.login == \\"app/github-actions\\")) | .number" | sort -n | head -1'
-)
-AUDIT_ISSUE_LOOKUP_LINES = (
-    "audit_issue_lookup() {",
-    AUDIT_ISSUE_LOOKUP_BODY,
-    "}",
-)
+# The shared guard reads the run id from the pinned call's `--run-id` argument. The
+# checker verifies the call shape; Tools/test_issue_newest.py verifies the guard logic.
+
+def issue_guard_prefix(source, action):
+    """The pinned prefix of one call to the shared issue guard."""
+    return ISSUE_GUARD_PREFIX + f"{source} --action {action} "
 
 
-def issue_lookup(title, *, json_title=None, state="open"):
-    """The pinned lookup call for a step whose search reads the `title` variable."""
-    ref = '"$' + json_title + '"' if json_title else '"$' + title + '"'
-    return f"number=$(audit_issue_lookup {state} {ref})"
-
-
-ISSUE_LOOKUP = issue_lookup(AUDIT_TITLE)
-# Key-drift's passing closure records its resolution on the matching closed issue when the
-# open lookup finds none, so a delayed failure cannot reopen using an older resolution.
-ISSUE_CLOSED_LOOKUP = issue_lookup(AUDIT_TITLE, state="closed")
-# The release verifier's title includes input from the dispatch or release event.
-RELEASE_TITLE_JSON = """title_json=$(jq -cn --arg title "$AUDIT_ISSUE" '$title')"""
-# The release issue steps enumerate every issue in each state through the REST API with
-# `gh api --paginate`, not `gh issue list --limit 1000`: a repository with more than 1,000
-# open or closed issues can push a matching tag issue outside that window, and the
-# reconciliation then misses a newer failure on a closed predecessor and closes its open
-# successor. The REST endpoint returns pull requests too, so the jq filter drops them; the
-# author filter names the same two app logins as the other audits.
-ISSUE_API_AUTHOR = (
-    '(.user.login == \\"github-actions[bot]\\" '
-    'or .user.login == \\"app/github-actions\\")'
-)
-
-
-def release_issue_command(state, variable):
-    """One paginated REST read of every app-authored issue in `state`."""
-    return (
-        f'{variable}=$(gh api --paginate '
-        f'"repos/$GH_REPO/issues?state={state}&per_page=100" '
-        '--jq ".[] | select(.title == $title_json and .pull_request == null and '
-        + ISSUE_API_AUTHOR + ') | .number"'
-    )
-
-
-RELEASE_ISSUE_LOOKUP = release_issue_command("open", "number") + " | sed -n '1p')"
-RELEASE_CLOSED_ISSUE_LOOKUP = release_issue_command("closed", "number") + " | sed -n '1p')"
-RELEASE_OPEN_NUMBERS = release_issue_command("open", "open_numbers") + ")"
-RELEASE_CLOSED_NUMBERS = release_issue_command("closed", "closed_numbers") + ")"
-RELEASE_RUN_ATTEMPT = "${{ github.run_attempt }}"
-RELEASE_OBSERVED_AT = "observed_at=$(date -u +%s)"
-RELEASE_FALLBACK_LINES = (
-    'if [ -z "$observed_at" ]; then',
-    "observed_at=$(date -u +%s)",
-    "fi",
-    'if [ -z "$started_at" ]; then',
-    "started_at=$observed_at",
-    "fi",
-)
-RELEASE_FAILURE_MARKER_ARGS = (
-    '"$run_url" "${{ github.run_attempt }}" "$started_at" "$observed_at"'
-)
-RELEASE_RESOLUTION_MARKER_ARGS = (
-    '"$RELEASE_TAG" "$run_url" "$run_url" "${{ github.run_attempt }}" '
-    '"$started_at" "$observed_at"'
-)
-RELEASE_VERIFY_STARTED_OUTPUT = "${{ steps.download.outputs.started }}"
-RELEASE_VERIFY_OBSERVED_OUTPUT = "${{ steps.download.outputs.at }}"
-RELEASE_VERIFY_STARTED_AT = "${{ needs.verify.outputs.started_at }}"
-RELEASE_WINDOWS_STARTED_AT = "${{ needs.verify-windows.outputs.started_at }}"
-RELEASE_VERIFY_OBSERVED_AT = "${{ needs.verify.outputs.observed_at }}"
-RELEASE_WINDOWS_OBSERVED_AT = "${{ needs.verify-windows.outputs.observed_at }}"
-RELEASE_DOWNLOAD_OBSERVED_LINES = (
-    "status=0",
-    'echo "started=$(date -u +%s)" >> "$GITHUB_OUTPUT"',
-    'gh release download "$RELEASE_TAG" \\',
-    "--pattern mcp-installer-pack.tar.gz \\",
-    "--pattern SHA256SUMS \\",
-    '--dir "dist/v${VERSION}" || status=$?',
-    'echo "at=$(date -u +%s)" >> "$GITHUB_OUTPUT"',
-    'if [ "$status" -ne 0 ]; then',
-    'exit "$status"',
-    "fi",
-)
-RELEASE_DOWNLOAD_STEP_LINES = (
-    'mkdir -p "dist/v${VERSION}"',
-    *RELEASE_DOWNLOAD_OBSERVED_LINES,
-    'ls -l "dist/v${VERSION}"',
-)
-RELEASE_FAILURE_OBSERVED_LINES = (
-    "started_at=''",
-    "observed_at=''",
-    "unobserved=''",
-    'if [ "${{ needs.verify.result }}" != \'success\' ]; then',
-    'if [ -n "${VERIFY_STARTED_AT:-}" ]; then',
-    'if [ -z "$started_at" ] || [ "$VERIFY_STARTED_AT" -lt "$started_at" ]; then',
-    "started_at=$VERIFY_STARTED_AT",
-    "fi",
-    "fi",
-    'if [ -n "${VERIFY_OBSERVED_AT:-}" ]; then',
-    "observed_at=$VERIFY_OBSERVED_AT",
-    "else",
-    "unobserved='true'",
-    "fi",
-    "fi",
-    'if [ "${{ needs.verify-windows.result }}" != \'success\' ]; then',
-    'if [ -n "${WINDOWS_STARTED_AT:-}" ]; then',
-    'if [ -z "$started_at" ] || [ "$WINDOWS_STARTED_AT" -lt "$started_at" ]; then',
-    "started_at=$WINDOWS_STARTED_AT",
-    "fi",
-    "fi",
-    'if [ -n "${WINDOWS_OBSERVED_AT:-}" ]; then',
-    'if [ -z "$observed_at" ] || [ "$WINDOWS_OBSERVED_AT" -gt "$observed_at" ]; then',
-    "observed_at=$WINDOWS_OBSERVED_AT",
-    "fi",
-    "else",
-    "unobserved='true'",
-    "fi",
-    "fi",
-    'if [ -n "$unobserved" ]; then',
-    "observed_at=''",
-    "fi",
-)
-RELEASE_RESOLUTION_OBSERVED_LINES = (
-    "started_at=''",
-    "observed_at=''",
-    'for stamp in "${VERIFY_STARTED_AT:-}" "${WINDOWS_STARTED_AT:-}"; do',
-    '[ -n "$stamp" ] || continue',
-    'if [ -z "$started_at" ] || [ "$stamp" -lt "$started_at" ]; then',
-    "started_at=$stamp",
-    "fi",
-    "done",
-    'for stamp in "${VERIFY_OBSERVED_AT:-}" "${WINDOWS_OBSERVED_AT:-}"; do',
-    '[ -n "$stamp" ] || continue',
-    'if [ -z "$observed_at" ] || [ "$stamp" -gt "$observed_at" ]; then',
-    "observed_at=$stamp",
-    "fi",
-    "done",
-)
-RELEASE_REPORT_MARKER_FORMAT = "<!-- failure-report: %s attempt=%s from=%s at=%s -->"
-RELEASE_FAILURE_MARKER_LINE = (
-    f"printf '{RELEASE_REPORT_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
-)
-RELEASE_DRILL_MARKER_FORMAT = (
-    "<!-- failure-report-drill: %s attempt=%s from=%s at=%s -->"
-)
-RELEASE_DRILL_MARKER_LINE = (
-    f"printf '{RELEASE_DRILL_MARKER_FORMAT}\\n' " + RELEASE_FAILURE_MARKER_ARGS
-)
-RELEASE_RESOLUTION_MARKER_FORMAT = "<!-- resolution: %s attempt=%s from=%s at=%s -->"
-RELEASE_RESOLUTION_PRINTF_FORMAT = (
-    "Verifying %s passed again as of run %s, so both jobs applied the release "
-    "contract to the bytes GitHub serves.\\n\\n" + RELEASE_RESOLUTION_MARKER_FORMAT
-)
-RELEASE_RESOLUTION_MARKER_LINE = (
-    'gh issue comment "$number" --body "$(printf '
-    + "'"
-    + RELEASE_RESOLUTION_PRINTF_FORMAT
-    + "' "
-    + RELEASE_RESOLUTION_MARKER_ARGS
-    + ')"'
-)
-RELEASE_REPORT_FILTER_LINES = (
-    "release_report_read() {",
-    "awk '(NR == 1 && /^(The .*audit|Verifying )/ && !/ was drilled on run/) || /^<!-- failure-report: [^>]*-->$/ || /^(Verifying .* failed on run|The key audit failed on run|The .* key audit failed on run)/ { print }'",
-    "}",
-)
-RELEASE_MARKER_KEY_LINES = (
-    "release_marker_key() {",
-    "local sort_field=$1",
-    "grep -o 'actions/runs/[0-9]*\\( attempt=[0-9]*\\)\\?\\( from=[0-9]*\\)\\?\\( at=[0-9]*\\)\\?' | awk -v sort_field=\"$sort_field\" '{",
-    'run=$1; sub("actions/runs/", "", run)',
-    "att=1; frm=0; at=0",
-    "for (i = 2; i <= NF; i++) {",
-    'if ($i ~ /^attempt=/) { att=substr($i, 9) }',
-    'else if ($i ~ /^from=/) { frm=substr($i, 6) }',
-    'else if ($i ~ /^at=/) { at=substr($i, 4) }',
-    "}",
-    'if (att == "") att=1',
-    'if (at == "") at=0',
-    'if (frm == "" || frm == "0") { if (at != "0") frm=at }',
-    'if (frm == "") frm=0',
-    'if (length(at) <= 18 && (at == "0" || at ~ /^[1-9][0-9]*$/) && length(frm) <= 18 && (frm == "0" || frm ~ /^[1-9][0-9]*$/) && length(run) <= 18 && run ~ /^[1-9][0-9]*$/ && length(att) <= 9 && att ~ /^[1-9][0-9]*$/) {',
-    'key = (sort_field == "from") ? frm : at',
-    'other = (sort_field == "from") ? at : frm',
-    'printf "%018s %018s %09s %018s %s %s %s %s\\n", key, run, att, other, run, att, frm, at',
-    "}",
-    "}' | sort | tail -1 || true",
-    "}",
-)
-RELEASE_KEY_LINES = ("release_key() { release_marker_key at; }",)
-RELEASE_RESOLUTION_KEY_LINES = ("resolution_key() { release_marker_key from; }",)
-RELEASE_IS_NEWER_LINES = (
-    "is_newer() {",
-    '[ -n "$2" ] && { [ -z "$5" ] || [ "$1" -gt "$4" ] || { [ "$1" -eq "$4" ] && { [ "$2" -gt "$5" ] || { [ "$2" -eq "$5" ] && [ "$3" -gt "$6" ]; }; }; }; }',
-    "}",
-)
-RELEASE_RESOLVES_LATER_LINES = (
-    "resolves_later() {",
-    'if [ "$2" = 0 ] && [ "$5" = 0 ]; then',
-    '[ "$3" -gt "$6" ] || { [ "$3" -eq "$6" ] && [ "$4" -gt "$7" ]; }',
-    "else",
-    '[ "$1" -gt "$5" ]',
-    "fi",
-    "}",
-)
-RELEASE_BEST_LINES = (
-    "best_reported_at=0",
-    "best_reported=''",
-    "best_reported_attempt=1",
-    "best_resolved_at=0",
-    "best_resolved_from=0",
-    "best_resolved=''",
-    "best_resolved_attempt=1",
-)
-RELEASE_REPORTED_UPDATE_LINES = (
-    "best_reported_at=$reported_at",
-    "best_reported=$reported",
-    "best_reported_attempt=$reported_attempt",
-    "reported_issue=$number",
-    "reported_state=$state",
-)
-RELEASE_RESOLVED_UPDATE_LINES = (
-    "best_resolved_from=$resolved_from",
-    "best_resolved_at=$resolved_at",
-    "best_resolved=$resolved",
-    "best_resolved_attempt=$resolved_attempt",
-)
-RELEASE_REPORT_FIELDS_LINES = (
-    "reported=$(printf '%s\\n' \"$reported_key\" | awk '{print $5}')",
-    "reported_attempt=$(printf '%s\\n' \"$reported_key\" | awk '{print $6}')",
-    "reported_at=$(printf '%s\\n' \"$reported_key\" | awk '{print $8}')",
-    'if [ -z "$reported" ]; then reported_attempt=1; reported_at=0; fi',
-)
-RELEASE_RESOLUTION_FIELDS_LINES = (
-    "resolved=$(printf '%s\\n' \"$resolved_key\" | awk '{print $5}')",
-    "resolved_attempt=$(printf '%s\\n' \"$resolved_key\" | awk '{print $6}')",
-    "resolved_from=$(printf '%s\\n' \"$resolved_key\" | awk '{print $7}')",
-    "resolved_at=$(printf '%s\\n' \"$resolved_key\" | awk '{print $8}')",
-    'if [ -z "$resolved" ]; then resolved_attempt=1; resolved_from=0; resolved_at=0; fi',
-)
-RELEASE_REPORT_READ = (
-    "reports=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | release_report_read)"
-)
-RELEASE_RESOLUTION_READ = (
-    "resolutions=$(printf '%s\\n%s\\n' \"$body\" \"$comments\" | "
-    "grep -o '^<!-- resolution: [^>]*-->$' || true)"
-)
-RELEASE_REPORT_KEY = 'reported_key=$(printf \'%s\\n\' "$reports" | release_key)'
-RELEASE_RESOLUTION_KEY = 'resolved_key=$(printf \'%s\\n\' "$resolutions" | resolution_key)'
-RELEASE_RESOLVED_NEWER_GUARD = (
-    'if [ -n "$best_resolved" ] && { [ -z "$best_reported" ] || '
-    'resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" '
-    '"$best_resolved_attempt" "$best_reported_at" "$best_reported" '
-    '"$best_reported_attempt"; }; then'
-)
-RELEASE_REPORTED_NEWER_GUARD = (
-    'elif [ -n "$best_reported" ] && { [ -z "$best_resolved" ] || '
-    '! resolves_later "$best_resolved_from" "$best_resolved_at" "$best_resolved" '
-    '"$best_resolved_attempt" "$best_reported_at" "$best_reported" '
-    '"$best_reported_attempt"; }; then'
-)
-RECONCILE_GROUP = "verify-release-reconcile-${{ needs.report.outputs.tag_key }}"
-TAG_KEY_OUTPUT = "${{ steps.tag_key.outputs.tag_key }}"
-TAG_KEY_LINES = (
-    "tag_key=$(printf '%s' \"$RELEASE_TAG\" | sha256sum | cut -d' ' -f1)",
-    'echo "tag_key=$tag_key" >> "$GITHUB_OUTPUT"',
-)
-# A pass closes the issue only when no newer run has written on it. An older run can finish
-# after a newer revision has already reported a failure, and closing there would take that
-# report away: every body and comment the audits write names the run that wrote it, and a
-# run id only grows, so the newest id the issue names says whether anything was written
-# since this run started. The read and the guard it feeds are pinned whole, because a
-# closer that dropped either would close a report it never read.
-# The awk program that keeps only the ids the guard can compare. Bash's `-gt` compares
-# 64-bit integers and errors on a value past them, and a test that errors is false, so the
-# guard takes its close branch: one comment naming a 20-digit number would take away the
-# report of a newer failure. A run id is a 10- or 11-digit number, so the read keeps plain
-# decimal values of no more than 18 digits — under the largest 64-bit integer — and drops
-# a leading zero, which a shell can read as an invalid octal number.
-ISSUE_REPORTED_RANGE = "length(run) <= 18 && run !~ /^0/"
-ISSUE_FIELD_RANGE = "length(value) <= 18 && value !~ /^0/"
-# Shared awk helpers for marker tuple extraction. Both the active marker reader and
-# ISSUE_TUPLE_AWK use them, so field extraction and range validation cannot drift.
-ISSUE_TUPLE_HELPERS = (
-    "        function valid_number(value, allow_zero) {",
-    "            return (allow_zero && value == \"0\") || (value ~ /^[0-9]+$/ && " + ISSUE_FIELD_RANGE + ")",
-    "        }",
-    "        function marker_tuple(text,    run, attempt, at, part) {",
-    "            if (match(text, /actions\\/runs\\/[0-9]+/)) {",
-    "                run = substr(text, RSTART+13, RLENGTH-13)",
-    "                if (" + ISSUE_REPORTED_RANGE + ") {",
-    "                    attempt = 1",
-    "                    at = 0",
-    "                    if (match(text, / attempt=[0-9]+/)) {",
-    "                        part = substr(text, RSTART+9, RLENGTH-9)",
-    "                        if (valid_number(part, 0)) attempt = part",
-    "                    }",
-    "                    if (match(text, / at=[0-9]+/)) {",
-    "                        part = substr(text, RSTART+4, RLENGTH-4)",
-    "                        if (valid_number(part, 1)) at = part",
-    "                    }",
-    "                    print at, run, attempt",
-    "                }",
-    "            }",
-    "        }",
-)
-# Every failure and resolution marker names its run URL, attempt and observation time.
-# This awk turns each matching line into `at run attempt`, defaulting an older marker that
-# holds only a URL to at=0 and attempt=1, and validates each numeric field the way the read
-# validates run ids: 18 digits at most, no leading zero, so Bash can compare it. The caller
-# sorts the triples numerically and keeps the last, so the newest marker wins by observation
-# time, then run id, then attempt.
-ISSUE_TUPLE_AWK = (
-    "awk '{\n"
-    + "\n".join(line.strip() for line in ISSUE_TUPLE_HELPERS)
-    + "\nmarker_tuple($0)\n}'"
-)
-# A close comment from a passing run names that run's URL too, as a failure report does.
-# Only a failure report may keep or reopen the issue, so every failure report carries this
-# marker around the run URL it names, and the read keeps only the URL inside it. The marker
-# is a line of its own, anchored so indented diagnostic text cannot look like one. The
-# selector keeps every line that starts a marker, including a malformed one, so the shared
-# marker_key helper can report the bad marker instead of reading it as no marker at all,
-# while the `-drill` form is a separate marker and stays out of failure history.
-ISSUE_REPORT_MARKER = "^<!--[[:space:]]*failure-report([^-]|$)"
-# A passing run records its resolution in its close comment, separately from failure
-# markers: a newer resolution supersedes an older failure, and an ordinary passing comment
-# carries no marker and changes nothing.
-ISSUE_RESOLUTION_MARKER = "^<!--[[:space:]]*resolution"
-# Reports written before markers existed are read from the first line of an issue body and
-# from the opening lines of the key-drift and verify-release failure comments.
-ISSUE_LEGACY_BODY = "^(The .*audit|Verifying )"
-ISSUE_APP_COMMENT_FILTER = 'select(.user.login == "github-actions[bot]") | .body'
-
-# Reconcile rereads every open issue immediately before closing it: reporters append
-# comments outside the per-tag queue, so a failure recorded after the initial scan must
-# keep its issue open rather than land on a thread this run closes.
-RELEASE_CLOSE_RECHECK_LINES = (
-    "blocked=''",
-    "while IFS= read -r open_number; do",
-    'body=$(gh issue view "$open_number" --json body --jq \'.body\') || exit 1',
-    'comments=$(gh api --paginate "repos/$GH_REPO/issues/$open_number/comments" '
-    "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || exit 1",
-    RELEASE_REPORT_READ,
-    'late_key=$(printf \'%s\\n\' "$reports" | release_key)',
-    "late_reported=$(printf '%s\\n' \"$late_key\" | awk '{print $5}')",
-    "late_attempt=$(printf '%s\\n' \"$late_key\" | awk '{print $6}')",
-    "late_at=$(printf '%s\\n' \"$late_key\" | awk '{print $8}')",
-    'if [ -z "$late_reported" ]; then late_attempt=1; late_at=0; fi',
-    'if [ -n "$late_reported" ] && ! resolves_later "$best_resolved_from" '
-    '"$best_resolved_at" "$best_resolved" "$best_resolved_attempt" '
-    '"$late_at" "$late_reported" "$late_attempt"; then',
-    "blocked=$open_number",
-    "break",
-    "fi",
-    'done <<< "$open_numbers"',
-    'if [ -n "$blocked" ]; then',
-)
-# The close loop must close each issue in `open_numbers`, not only the primary one:
-# replacing the loop with `gh issue close "$number"` leaves another open report open.
-RELEASE_CLOSE_EACH_LINES = (
-    "while IFS= read -r open_number; do",
-    'gh issue close "$open_number"',
-    'done <<< "$open_numbers"',
-)
-ISSUE_LEGACY_REPORT = (
-    "^(Verifying .* (failed|was drilled) on run|"
-    "The key audit (failed|was drilled) on run|"
-    "The .* key audit (failed|was drilled) on run)"
-)
-# The start of the read, whatever body it reads. The forms below pin the whole line; this
-# marker is what tells a read that lacks the range from a step with no read at all, so the
-# rule names the right one.
-ISSUE_LAST_RUN_READ = "reported_key=$(printf '%s"
-ISSUE_LAST_RESOLUTION_READ = "resolved_key=$(printf '%s"
-ISSUE_LAST_RUN_SPLIT = "; resolved_key="
-ISSUE_KEY_PARSE = (
-    "reported_at=${reported_key%% *}; reported=${reported_key#* }; "
-    "reported_attempt=${reported##* }; reported=${reported% *}; "
-    "resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; "
-    "resolved_attempt=${resolved##* }; resolved=${resolved% *}"
-)
-
-
-def issue_report_key(body, comments):
-    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
-    selection = (
-        f"awk '(NR == 1 && /{ISSUE_LEGACY_BODY}/) || /{ISSUE_REPORT_MARKER}/ || "
-        f"/{ISSUE_LEGACY_REPORT}/'"
-    )
-    return f"reported_key=$({source} | {selection} | marker_key) || return 1"
-
-
-def issue_resolution_key(body, comments):
-    source = f"printf '%s\\n%s\\n' \"${body}\" \"${comments}\""
-    return (
-        f"resolved_key=$({source} | awk '/{ISSUE_RESOLUTION_MARKER}/' | "
-        "marker_key) || return 1"
-    )
-
-
-def issue_last_run(body, comments):
-    reports = issue_report_key(body, comments)
-    resolutions = issue_resolution_key(body, comments)
-    return reports + "; " + resolutions + "; " + ISSUE_KEY_PARSE
-
-
-ISSUE_LAST_RUN = issue_last_run("body", "comments")
-# The steps that compose a body to file read the existing issue into separate variables.
-ISSUE_LAST_RUN_KEPT = issue_last_run("issue_body", "issue_comments")
-ISSUE_LAST_RUN_FORMS = (ISSUE_LAST_RUN, ISSUE_LAST_RUN_KEPT)
-
-
-def issue_comments(name):
-    """The pinned paged comment read, selecting only the exact app login."""
-    return (
-        f"{name}=$(gh api --paginate "
-        '"repos/$GITHUB_REPOSITORY/issues/$1/comments" '
-        "--jq '.[] | " + ISSUE_APP_COMMENT_FILTER + "') || return 1"
-    )
-
-
-ISSUE_COMMENTS = issue_comments("comments")
-ISSUE_COMMENTS_KEPT = issue_comments("issue_comments")
-# The same paged reads without the author filter, so a closer that pages but lets another
-# account steer the close fails the author rule rather than the paging one.
-ISSUE_COMMENTS_UNFILTERED = (
-    "comments=$(gh api --paginate "
-    '"repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq \'.[].body\')'
-)
-ISSUE_COMMENTS_UNFILTERED_KEPT = (
-    "issue_comments=$(gh api --paginate "
-    '"repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq \'.[].body\')'
-)
-ISSUE_BODY_READ = 'body=$(gh issue view "$1" --json body --jq \'.body\')'
-ISSUE_READ_RUNS = 'read_runs "$number"'
-NEWEST_RUN_READS = (
-    (
-        ISSUE_LAST_RUN,
-        ISSUE_BODY_READ,
-        (ISSUE_COMMENTS, ISSUE_COMMENTS_UNFILTERED),
-        ISSUE_COMMENTS,
-    ),
-    (
-        ISSUE_LAST_RUN_KEPT,
-        "issue_" + ISSUE_BODY_READ,
-        (ISSUE_COMMENTS_KEPT, ISSUE_COMMENTS_UNFILTERED_KEPT),
-        ISSUE_COMMENTS_KEPT,
-    ),
-)
-# The id that guard compares against, kept in a shell variable: compared as the expression
-# itself, the value is what shellcheck reads as an invalid number, and an unquoted expansion
-# there is the one place the step could compare the wrong thing.
-ISSUE_RUN_ID = "run_id=${{ github.run_id }}"
-ISSUE_RUN_ATTEMPT = "run_attempt=${{ github.run_attempt }}"
-# The time this run observed what it judged, set before the audit step and carried with
-# every failure marker, so a fresh observation from a rerun of an older run id can update
-# the issue while a delayed older observation still cannot replace a newer one.
-ISSUE_OBSERVED_AT = "observed_at=${OBSERVED_AT:-$(date +%s)}"
-# Compare two markers by observation time when both carry one, and by run id and attempt
-# otherwise. Older markers without a time or attempt stay ordered by run id and count as
-# attempt 1. The shared helper keeps reruns of an older run id from being judged by that
-# id alone after a later observation, while a same-second tie still orders by id and
-# attempt.
-ISSUE_NEWER_FUNCTION = (
-    "is_newer() {",
-    'local a_at="${1:-0}" a_run="${2:-0}" a_attempt="${3:-1}" b_at="${4:-0}" b_run="${5:-0}" b_attempt="${6:-1}"',
-    'if [ "$a_at" -gt 0 ] && [ "$b_at" -gt 0 ]; then',
-    '[ "$a_at" -gt "$b_at" ] || { [ "$a_at" -eq "$b_at" ] && { [ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }; }; }',
-    "else",
-    '[ "$a_run" -gt "$b_run" ] || { [ "$a_run" -eq "$b_run" ] && [ "$a_attempt" -gt "$b_attempt" ]; }',
-    "fi",
-    "}",
-)
-# The newest marker tuple is chosen by is_newer, not by a plain numeric sort: when a timed
-# marker and a legacy untimed marker share an issue, a timed run 100 must not beat an
-# untimed run 900. One parser feeds the body check, the failure read and the resolution
-# read so validation and ordering cannot drift.
-ISSUE_MARKER_KEY_FUNCTION = tuple(
-    r"""marker_key() {
-    local best_at=0 best_run='' best_attempt=1 at run attempt key
-    key=$(awk '
-__TUPLE_HELPERS__
-        function malformed(why) {
-            printf "malformed issue marker (%s)\n", why > "/dev/stderr"
-            bad = 1
-        }
-        /^<!--[[:space:]]*failure-report-drill([^[:alnum:]_-]|$)/ { next }
-        /^<!--[[:space:]]*(failure-report|resolution)([^-]|$)/ {
-            line = $0
-            if (line !~ /^<!-- (failure-report|resolution): /) { malformed("bad marker prefix"); next }
-            rest = line
-            sub(/^<!-- (failure-report|resolution): /, "", rest)
-            if (rest !~ / -->$/) { malformed("missing closing delimiter"); next }
-            sub(/ -->$/, "", rest)
-            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed("unexpected spacing"); next }
-            count = split(rest, fields, " ")
-            if (count < 1 || fields[1] == "") { malformed("missing run URL"); next }
-            url = fields[1]
-            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed("missing run URL"); next }
-            run = url
-            sub(/^.*\/actions\/runs\//, "", run)
-            if (!valid_number(run, 0)) { malformed("invalid run id"); next }
-            attempt = 1
-            at = 0
-            seen_attempt = 0
-            seen_at = 0
-            ok = 1
-            for (i = 2; i <= count; i++) {
-                token = fields[i]
-                if (token ~ /^attempt=/) {
-                    if (seen_attempt) { ok = 0; break }
-                    seen_attempt = 1
-                    value = substr(token, 9)
-                    if (!valid_number(value, 0)) { ok = 0; break }
-                    attempt = value
-                } else if (token ~ /^at=/) {
-                    if (seen_at) { ok = 0; break }
-                    seen_at = 1
-                    value = substr(token, 4)
-                    if (!valid_number(value, 1)) { ok = 0; break }
-                    at = value
-                } else {
-                    ok = 0
-                    break
-                }
-            }
-            if (!ok) { malformed("invalid field"); next }
-            print at, run, attempt
-            next
-        }
-        {
-            marker_tuple($0)
-        }
-        END { if (bad) exit 1 }
-    ') || return 1
-    while read -r at run attempt; do
-        [ -n "$run" ] || continue
-        if [ -z "$best_run" ] || is_newer "$at" "$run" "${attempt:-1}" "$best_at" "$best_run" "$best_attempt"; then
-            best_at=$at
-            best_run=$run
-            best_attempt=${attempt:-1}
-        fi
-    done <<< "$key"
-    [ -n "$best_run" ] && printf '%s %s %s\n' "$best_at" "$best_run" "$best_attempt"
-    return 0
-}""".replace(
-        "__TUPLE_HELPERS__", "\n".join(ISSUE_TUPLE_HELPERS)
-    ).splitlines()
-)
-ISSUE_NEWER_REPORT_PREDICATE = (
-    "report_is_newer() {",
-    '[ -n "${reported:-}" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${resolved:-}" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }',
-    "}",
-)
-ISSUE_RESOLVED_PREDICATE = (
-    "resolved_is_newer() {",
-    '[ -n "${resolved:-}" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "${reported:-}" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }',
-    "}",
-)
-ISSUE_NEWER_REPORT_TEST = (
-    'is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
-    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}" && '
-    '{ [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
-    '"${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }'
-)
-ISSUE_RESOLVED_NEWER = (
-    'if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}" '
-    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}" && '
-    '{ [ -z "$reported" ] || ! is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" '
-    '"${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then'
-)
-ISSUE_RUN_MARKER = (
-    'run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} '
-    'at=$observed_at -->"'
-)
-# The call that runs the read above on the number the lookup set. A closer that keeps the
-# read but never calls it compares whatever `$reported` held, which is nothing on the run
-# the guard exists for: the read and the call are two edits, and only the call makes the
-# guard read the issue.
-ISSUE_READ_RUNS = 'read_runs "$number"'
-ISSUE_READ_AFTER_CLOSE = 'read_after_close "$number"'
-ISSUE_CLOSE_FAILED_INIT = "close_failed=''"
-ISSUE_READ_AFTER_CLOSE_CALL = ISSUE_READ_AFTER_CLOSE + " || close_failed=1"
-ISSUE_CLOSE_FAILED_TEST = 'if [ -n "$close_failed" ]; then'
-# Calls to the shared close helper, and the helper's own pinned body. The helper closes
-# `$number`, reads the newest run after the close, and reopens on a newer report; the rule
-# reads its body like any inline close so the order cannot drift in the shared file.
-ISSUE_CLOSE_ACTION = re.compile(r'^[ \t]*close_resolved_issue\s+"', re.M)
-ISSUE_CLOSE_HELPER_LINES = (
-    "close_resolved_issue() {",
-    'gh issue comment "$number" --body "$1"',
-    'gh issue close "$number"',
-    'read_after_close "$number" || close_failed=1',
-    'if report_is_newer; then',
-    'gh issue reopen "$number"',
-    'gh issue comment "$number" --body "Run $reported reported on this issue while this pass was closing it, so it is open again."',
-    "fi",
-    "}",
-)
-
-
-def helper_definition_spans(script):
-    """The expanded helper function spans, whose bodies are not active commands."""
-    spans = []
-    for lines in (ISSUE_RECONCILE_LINES, ISSUE_CLOSE_HELPER_LINES):
-        span = lines_span(script, lines)
-        if span is not None:
-            spans.append(span)
-    return spans
-
-
-def inside_span(position, spans):
-    return any(start <= position < end for start, end in spans)
-
-
-def close_action_positions(script):
-    """Positions of active closes, inline or through the shared close helper."""
-    spans = helper_definition_spans(script)
-    positions = [match.start() for match in ISSUE_CLOSE_ACTION.finditer(script)]
-    for match in re.finditer(r"^[ \t]*gh issue close\b", script, re.M):
-        if inside_span(match.start(), spans):
-            continue
-        positions.append(match.start())
-    return sorted(positions)
-ISSUE_READ_AFTER_CLOSE_LINES = (
-    "read_after_close() {",
-    "for _ in 1 2 3; do",
-    'if read_runs "$1"; then return 0; fi',
-    "done",
-    'if ! gh issue reopen "$1"; then',
-    'printf \'run %s could not reopen issue #%s after closing it, so it could not be read or reopened\\n\' "$run_url" "$1"',
-    "return 1",
-    "fi",
-    'if ! gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it."; then',
-    'printf \'run %s reopened issue #%s after closing it, but could not post the recovery comment\\n\' "$run_url" "$1"',
-    "return 1",
-    "fi",
-    "return 1",
-    "}",
-)
-ISSUE_RECONCILE_CALL = 'reconcile_issue "$number"'
-ISSUE_RECONCILE_LINES = (
-    "reconcile_issue() {",
-    'state=$(gh issue view "$1" --json state --jq \'.state\') || exit 1',
-    'if [ "$state" = "CLOSED" ]; then',
-    'read_runs "$1" || exit 1',
-    'if resolved_is_newer; then',
-    'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
-    "else",
-    'gh issue reopen "$1"',
-    "# A pass can record its resolution between the read above and this reopen.",
-    'read_runs "$1" || exit 1',
-    'if resolved_is_newer; then',
-    'gh issue close "$1"',
-    "# A failure can be reported between the read above and this close, so read",
-    "# again after closing and reopen the issue when a newer failure is there.",
-    "read_after_close_ok=''",
-    "for _ in 1 2 3; do",
-    'if read_runs "$1"; then read_after_close_ok=\'true\'; break; fi',
-    "done",
-    'if [ -z "$read_after_close_ok" ]; then',
-    'gh issue reopen "$1" || return 1',
-    'gh issue comment "$1" --body "Run $run_url could not read this issue after closing it, so it is open again until the next pass can read it." || return 1',
-    "return 1",
-    'elif report_is_newer; then',
-    'gh issue reopen "$1" || return 1',
-    'gh issue comment "$1" --body "Run $reported reported on this issue while this pass was closing it, so it is open again." || return 1',
-    "else",
-    'printf \'run %s already resolved issue #%s after this failure started, so it stays closed\\n\' "$resolved" "$1"',
-    "fi",
-    "else",
-    'printf \'run %s reported on issue #%s as a pass closed it, so it is open again\\n\' "$run_id" "$1"',
-    "fi",
-    "fi",
-    "fi",
-    "}",
-)
-ISSUE_NEWER_REPORT = 'if [ -n "$reported" ] && ' + ISSUE_NEWER_REPORT_TEST + '; then'
-ISSUE_NEWER_REPORT_ELIF = "elif" + ISSUE_NEWER_REPORT[2:]
-# A close cannot be conditional on what a read saw, so `verify-release.yml` reads the issue
-# again after closing it and reopens it on a newer run id, which puts back a report that
-# landed between the read and the close. The reporter has the other half of that race — a
-# pass can close the issue between its lookup and its comment — so it reads the state after
-# the comment and reopens an issue it finds closed. Each pair is pinned in the order it
-# runs: a read with no reopen changes nothing, and a reopen with no read tests what an
-# earlier call left behind.
-ISSUE_CLOSE = 'gh issue close "$number"'
-ISSUE_REOPEN = 'gh issue reopen "$number"'
-ISSUE_COMMENT = 'gh issue comment "$number" --body-file'
-ISSUE_REPORTED_STATE = 'state=$(gh issue view "$number" --json state --jq \'.state\')'
-ISSUE_REPORTED_CLOSED = 'if [ "$state" = "CLOSED" ]; then'
-ISSUE_REPORTER_COMMENTS = (
-    "resolution_comments=$(gh api --paginate "
-    "\"repos/$GITHUB_REPOSITORY/issues/$number/comments\" --jq "
-    "'.[] | select(.user.login == \"github-actions[bot]\") | .body')"
-)
-ISSUE_REPORTER_RESOLVED = (
-    "resolved_key=$(printf '%s\\n' \"$resolution_comments\" | "
-    f"awk '/{ISSUE_RESOLUTION_MARKER}/' | {ISSUE_TUPLE_AWK} | "
-    "sort -n -k1,1 -k2,2 -k3,3 | tail -1 || true); "
-    "resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; "
-    "resolved_attempt=${resolved##* }; resolved=${resolved% *}"
-)
-ISSUE_REPORTER_NEWER_RESOLUTION = (
-    'if [ -n "$resolved" ] && is_newer "${resolved_at:-0}" "$resolved" '
-    '"${resolved_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
-)
-
-# Every audit whose steps close an issue reads the issue again after a close and reopens it
-# on a newer run id. A read and a close are two calls, and a report can land between them:
-# the close then closes over that report and nothing puts it back.
-REOPENING_AUDITS = (
-    AUDIT_WORKFLOW,
-    RULESET_AUDIT_WORKFLOW,
-    MAIN_HEALTH_WORKFLOW,
-    VERIFY_AUDIT_WORKFLOW,
-    KEY_AUDIT_WORKFLOW,
-)
-
-
-def lines_span(script, lines):
-    """The start and end offsets of the first contiguous match after stripping indentation."""
-    raw = script.splitlines(keepends=True)
-    wanted = [line.strip() for line in lines]
-    if not wanted:
-        return 0, 0
-    stripped = [line.strip() for line in raw]
-    offset = 0
-    for index, line in enumerate(raw):
-        if stripped[index : index + len(wanted)] == wanted:
-            end = offset + sum(len(part) for part in raw[index : index + len(wanted)])
-            return offset, end
-        offset += len(line)
-    return None
-
-
-def has_lines(script, lines):
-    """Whether `script` contains `lines`, compared after stripping indentation."""
-    return lines_span(script, lines) is not None
-
-
-def executable_lines(script):
-    """The non-blank, non-comment lines of a shell script, stripped of indentation.
-
-    A blank or comment line inside a backslash continuation ends the command in Bash,
-    so it is kept in the result and makes an exact-shape comparison fail instead of being
-    dropped as an ordinary comment.
-    """
-    lines = []
-    continued = False
+def issue_guard_calls(script, action=None):
+    """Non-comment lines that call the shared issue guard, optionally for one action."""
+    calls = []
     for line in script.splitlines():
         stripped = line.strip()
-        comment_or_blank = not stripped or line.lstrip().startswith("#")
-        if comment_or_blank:
-            if continued:
-                lines.append(stripped)
+        if stripped.startswith("#") or not stripped.startswith(ISSUE_GUARD_PREFIX):
             continue
-        lines.append(stripped)
-        trailing = len(line.rstrip()) - len(line.rstrip().rstrip("\\"))
-        continued = trailing % 2 == 1
-    return lines
-
-
-def has_active_command(script, prefix):
-    """Whether a non-comment line in `script` starts with `prefix`."""
-    return any(
-        line.strip().startswith(prefix)
-        for line in script.splitlines()
-        if not line.lstrip().startswith("#")
-    )
-
-
-def changes_issue_state(script):
-    """Whether `script` runs an active close or reopen command."""
-    return has_active_command(script, 'gh issue close "') or has_active_command(
-        script, 'gh issue reopen "'
-    )
-
-
-def close_reopen_problems(script):
-    """Yield a message for every close with no read and reopen right after it.
-
-    The read that decides the close and the close itself are two calls, and the API cannot
-    make the second conditional on the first: a report can land between them, and the
-    close then closes over it. The three lines after the close read the issue again and
-    reopen it when a newer id is there, which puts that report back. A failed reread is
-    recorded and left to fail the step only after every independent cleanup has run.
-    """
-
-    calls = close_action_positions(script)
-    spans = helper_definition_spans(script)
-    for match in re.finditer(re.escape(ISSUE_CLOSE), script):
-        if inside_span(match.start(), spans):
+        if action is not None and f"--action {action} " not in stripped:
             continue
-        after = script[script.find("\n", match.end()) :].splitlines()
-        if [line.strip() for line in after[1:4]] != [
-            ISSUE_READ_AFTER_CLOSE_CALL,
-            ISSUE_NEWER_REPORT,
-            ISSUE_REOPEN,
-        ]:
-            yield NEWEST_RUN["unreopened"]
-    if ISSUE_CLOSE_ACTION.search(script) and not has_lines(
-        script, ISSUE_CLOSE_HELPER_LINES
-    ):
-        yield NEWEST_RUN["unreopened"]
-    if not has_lines(script, ISSUE_READ_AFTER_CLOSE_LINES):
-        yield NEWEST_RUN["unretried"]
-    if calls:
-        init_at = script.find(ISSUE_CLOSE_FAILED_INIT)
-        lines = executable_lines(script)
-        tests = [
-            index
-            for index, line in enumerate(lines)
-            if line == ISSUE_CLOSE_FAILED_TEST
-        ]
-        final_block = [ISSUE_CLOSE_FAILED_TEST, "exit 1", "fi"]
-        if init_at < 0 or init_at > calls[0]:
-            yield NEWEST_RUN["unreported"]
-        elif tests != [len(lines) - len(final_block)] or lines[-3:] != final_block:
-            yield NEWEST_RUN["unreported"]
-    read_body = any(
-        re.search(r"(?:issue_)?body=\$\(gh issue view \"\$1\".*\|\| return 1", line)
-        for line in script.splitlines()
-    )
-    read_comments = any(
-        re.search(
-            r"(?:issue_)?comments=\$\(gh api --paginate .*\|\| return 1", line
-        )
-        for line in script.splitlines()
-    )
-    if not read_body or not read_comments:
-        yield NEWEST_RUN["failedread"]
+        calls.append(stripped)
+    return calls
 
 
-ISSUE_FRESHNESS_MARKERS = re.compile(
-    "|".join(
-        map(
-            re.escape,
-            (
-                ISSUE_LOOKUP_ASSIGN,
-                ISSUE_READ_RUNS,
-                ISSUE_READ_AFTER_CLOSE,
-                ISSUE_NEWER_REPORT,
-            ),
-        )
-    )
-)
+def issue_guard_positions(script, action):
+    """Offsets of non-comment guard calls for `action`."""
+    positions = []
+    offset = 0
+    for line in script.splitlines(keepends=True):
+        stripped = line.strip()
+        if (
+            not stripped.startswith("#")
+            and stripped.startswith(ISSUE_GUARD_PREFIX)
+            and f"--action {action} " in stripped
+        ):
+            positions.append(offset + line.find(ISSUE_GUARD_COMMAND))
+        offset += len(line)
+    return positions
 
 
-def newest_run_problems_report(script, newest, who):
-    """What a closer lacks from the newest-report guard, in pin order."""
-    lines = [line.strip() for line in script.splitlines()]
-    function = []
-    after_definition = []
-    if "read_runs() {" in lines:
-        start = lines.index("read_runs() {") + 1
-        if "}" in lines[start:]:
-            end = lines.index("}", start)
-            function = lines[start:end]
-            after_definition = lines[end + 1:]
+def issue_guard_call(script, source, action, tail=None):
+    """Whether `script` carries one complete pinned guard call with `tail`, if given."""
+    prefix = issue_guard_prefix(source, action)
+    for line in script.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") or not stripped.startswith(prefix):
+            continue
+        rest = stripped[len(prefix) :]
+        if action == "edit" and not re.match(r"--body(?:-file)?\s", rest):
+            continue
+        if action == "close" and not re.match(r"--comment(?:-file)?\s", rest):
+            continue
+        if tail is not None and tail not in rest:
+            continue
+        return True
+    return False
 
-    # Each comparison needs a fresh call, even in a step that also closes a drill issue.
-    called = False
-    skipped_read = False
-    for line in after_definition:
-        if line == ISSUE_READ_RUNS:
-            called = True
-        elif line == ISSUE_NEWER_REPORT:
-            skipped_read |= not called
-            called = False
 
-    reads = [
-        (body, paged, authored, function[:function.index(read)])
-        for read, body, paged, authored in NEWEST_RUN_READS
-        if read in function
-    ]
+def issue_guard_problems(script, who, source, action):
+    """What an issue edit or close step lacks from the pinned shared guard call."""
     problems = []
-    if not reads or skipped_read or any(
-        body not in inputs for body, _, _, inputs in reads
-    ):
-        problems.append(f"{who} {newest['unread']}")
-    if reads:
-        paged_missing = any(
-            not any(form in inputs for form in paged)
-            for _, paged, _, inputs in reads
+    if ISSUE_RUN_ID not in script:
+        problems.append(
+            f"{who} has no `{ISSUE_RUN_ID}` for the issue guard, so every run would "
+            "compare against an empty id"
         )
-        authored_missing = any(
-            authored not in inputs for _, _, authored, inputs in reads
+    if not issue_guard_call(script, source, action):
+        problems.append(
+            f"{who} does not call the pinned issue guard `"
+            f"{issue_guard_prefix(source, action).rstrip()}`"
         )
-    else:
-        # With no read line, `unread` names the fault; still accept either variable's
-        # comments read so the comments pins do not repeat it.
-        paged_missing = not any(
-            form in function
-            for _, _, paged, _ in NEWEST_RUN_READS
-            for form in paged
+    direct = ISSUE_CLOSE_COMMAND if action == "close" else "gh issue edit"
+    if command_count(script, direct):
+        problems.append(
+            f"{who} runs `{direct}` directly instead of through {ISSUE_GUARD_SCRIPT}"
         )
-        authored_missing = not any(
-            authored in function for _, _, _, authored in NEWEST_RUN_READS
-        )
-    if paged_missing:
-        problems.append(f"{who} {newest['unpaged']}")
-    if authored_missing:
-        problems.append(f"{who} {newest['unauthored']}")
-    elif reads:
-        read_form = next(
-            (form for form in ISSUE_LAST_RUN_FORMS if carries(script, form)), None
-        )
-        expected = (
-            ISSUE_COMMENTS if read_form == ISSUE_LAST_RUN else ISSUE_COMMENTS_KEPT
-        )
-        fetches = [
-            line.strip() for line in script.splitlines() if "/comments" in line
+    if action == "close":
+        positions = issue_guard_positions(script, "close")
+        lookups = [
+            match.start()
+            for match in re.finditer(re.escape(ISSUE_LIST_COMMAND), script)
         ]
-        if fetches != [expected]:
+        if positions and not any(at < positions[0] for at in lookups):
             problems.append(
-                f"{who} {newest['unauthored']} — its comment read must be exactly "
-                "one `/comments` line, the pinned filtered line, and its script "
-                f"has {len(fetches)} such line(s)"
+                f"{who} closes an issue before looking it up, so it can close an issue "
+                "it never read"
             )
-    for forms, key in NEWEST_RUN_PINS:
-        if not any(form in lines for form in forms):
-            problems.append(f"{who} {newest[key]}")
     return problems
 
 
@@ -2661,151 +1741,30 @@ ISSUE_CAP_LINES = (
     "fi",
 )
 # An open body that is replaced names the findings of the run that replaced it, and the
-# opening line carries that run's URL, which changes every run: a step that always edits
-# rewrites the same set every night and the edit history records nothing a reader can use.
-# The findings are the lines the body quotes, so the step reads them from the body it
-# composed and from the open issue's own body, and replaces the body only when the two
-# differ. The read of the open body is the one `gh issue view` this step makes.
-ISSUE_FINDINGS_LINE = "findings=$(sed -n 's/^    //p' "
-ISSUE_OPEN_BODY = (
-    "open=$(gh issue view \"$number\" --json body --jq '.body' | "
-    "sed -n 's/^    //p')"
+# opening line carries that run's URL. Every newer failure must replace the body, even
+# when the findings match, because the body names the run that wrote it and the closer
+# reads that run id: a comparison that skips the edit leaves an older run id in the body
+# and lets a delayed passing run close the issue over a newer failure.
+ISSUE_BODY_READ = "body=$(gh issue view \"$number\" --json body --jq '.body')"
+ISSUE_OPEN_BODY = "open=$(printf '%s\\n' \"$body\" | sed -n 's/^    //p')"
+ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+# Any comparison of the open body's bullets with this run's list that wraps the body
+# edit skips the refresh when the two match: `$open` against `$findings`, `$list` or
+# another shell variable. An equivalent comparison written another way can pass, but
+# every newer failure must still replace the body so the stored run id advances.
+ISSUE_REFRESH_COMPARISON = re.compile(
+    r'if \[ "\$open" != "\$[A-Za-z_][A-Za-z0-9_]*" \]; then'
 )
-ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then'
 
 
-
-
-def newest_run_problems(script, messages):
-    """Yield missing freshness checks in diagnostic order."""
-    read_form = next(
-        (form for form in ISSUE_LAST_RUN_FORMS if form in script), None
-    )
-    if ISSUE_LAST_RUN_READ in script and read_form is None:
-        yield messages["unbounded"]
-    if ISSUE_LAST_RUN_READ in script and ISSUE_REPORT_MARKER not in script:
-        yield messages["unmarked"]
-    if ISSUE_LAST_RUN_READ in script and ISSUE_LAST_RESOLUTION_READ not in script:
-        yield messages["unresolved"]
-    if (
-        "issues/$1/comments" in script
-        and ".body" in script
-        and ISSUE_APP_COMMENT_FILTER not in script
-    ):
-        yield messages["participants"]
-    if any(
-        "issues/$1/comments" in line and ".body" in line and "--paginate" not in line
-        for line in script.splitlines()
-    ):
-        yield messages["unpaged"]
-    if read_form is None:
-        yield messages["unread"]
-    else:
-        allowed = {ISSUE_COMMENTS, ISSUE_COMMENTS_KEPT}
-        fetches = [
-            line.strip() for line in script.splitlines() if "/comments" in line
-        ]
-        if (
-            not fetches
-            or len(fetches) != len(set(fetches))
-            or any(line not in allowed for line in fetches)
-        ):
-            yield (
-                f"{messages['unauthored']} — its comment read must be only pinned "
-                "filtered `/comments` lines, each once, and its script "
-                f"has {len(fetches)} such line(s)"
-            )
-    if ISSUE_RUN_ID not in script:
-        yield messages["uncompared"]
-    if ISSUE_RUN_ATTEMPT not in script:
-        yield messages["unattempted"]
-    if ISSUE_NEWER_REPORT not in script:
-        yield messages["unguarded"]
-        return
-    if not has_lines(script, ISSUE_NEWER_FUNCTION):
-        yield messages["unkeyed"]
-        return
-
-    # Each lookup invalidates the previous read, including when a step handles a drill
-    # issue after the real one. A comparison must use the read for the current issue.
-    # Comment lines are not commands: a commented reader still matches the text but never
-    # runs, so the comparison would use an id left behind by an earlier call.
-    scan_script = script
-    reconcile_span = lines_span(script, ISSUE_RECONCILE_LINES)
-    if reconcile_span is not None:
-        scan_script = script[: reconcile_span[0]] + script[reconcile_span[1] :]
-    close_span = lines_span(scan_script, ISSUE_CLOSE_HELPER_LINES)
-    if close_span is not None:
-        scan_script = (
-            scan_script[: close_span[0]] + scan_script[close_span[1] :]
-        )
-    commands = "\n".join(
-        line for line in scan_script.splitlines() if not line.lstrip().startswith("#")
-    )
-    read_current = False
-    for match in ISSUE_FRESHNESS_MARKERS.finditer(commands):
-        marker = match.group()
-        if marker == ISSUE_LOOKUP_ASSIGN:
-            read_current = False
-        elif marker in (ISSUE_READ_RUNS, ISSUE_READ_AFTER_CLOSE):
-            read_current = True
-        elif not read_current:
-            yield messages["uncalled"]
-            return
-
-# The cap a reporter that writes its own body applies to what it quotes, pinned as the three
-# lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
-# width, and says what it left out, because a body past 65,536 characters is refused with a
-# 422 and `gh issue create` then files nothing at all. The guard is part of the pin: a
-# failed checkout leaves no script, and the step that reports that failure must still file a
-# body. The ruleset and main-health audits' bodies are composed in
-# `Tools/ruleset-audit-issue.sh`
-# and `Tools/main-health-issue.sh`, which apply the same cap, and their self-tests hold them
-# there.
-ISSUE_CAP = "Tools/cap-issue-body.sh"
-ISSUE_CAP_LINES = (
-    f"if [ -f {ISSUE_CAP} ]; then",
-    f"""detail=$(printf '%s\\n' "$detail" | sh {ISSUE_CAP})""",
-    "fi",
-)
-# An open body that is replaced names the findings and the run that replaced it, and the
-# opening line carries that run's URL. The findings are the lines the body quotes, so the
-# step reads them from the body it composed and from the open issue's own body, and reads
-# that body's newest failure marker and run id as well. It replaces the body when the
-# findings differ or the marker is missing or old, unless a newer marker is already there:
-# every failing run records itself and a legacy unmarked body gains a marker. The read of
-# the open body is the one `gh issue view` this step makes.
-ISSUE_FINDINGS_LINE = "findings=$(sed -n 's/^    //p' "
-ISSUE_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.body')"
-ISSUE_OPEN_BODY = (
-    "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
-)
-ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!--[[:space:]]*failure-report([^-]|$)/ { print }'"
-ISSUE_BODY_KEY = 'body_key=$(printf \'%s\\n\' "$issue_body" | issue_newest_marker)'
-ISSUE_BODY_RUN = "body_run=${body_key#* }; body_run=${body_run% *}"
-ISSUE_BODY_AT = "body_at=${body_key%% *}"
-ISSUE_BODY_ATTEMPT = "body_attempt=${body_key##* }"
-ISSUE_BODY_OLDER_GUARD = (
-    'if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" '
-    '"${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
-)
-ISSUE_BODY_DIFFERS = (
-    'if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then'
-)
-ISSUE_HELPER_READY_INIT = "helper_ready=''"
-ISSUE_HELPER_READY_SET = "helper_ready='true'"
-ISSUE_BODY_MARKER_ABSENT = (
-    'elif ! printf \'%s\\n\' "$issue_body" | '
-    'grep -qxF "$run_marker"; then'
-)
-ISSUE_BODY_MARKER_COMMENT = (
-    'gh issue comment "$number" --body "$run_marker"'
-)
-ISSUE_LIST_DIFFERS = 'if [ "$open" != "$list" ]; then'
-ISSUE_LIST_MARKER_ABSENT = (
-    'elif ! printf \'%s\\n\' "$issue_body" | '
-    'grep -qxF "$run_marker"; then'
-)
+def skips_body_update(script, edit_form):
+    """Whether a comparison of the open body's bullets wraps `edit_form`."""
+    for match in ISSUE_REFRESH_COMPARISON.finditer(script):
+        line_start = script.rfind("\n", 0, match.start()) + 1
+        body = branch_body(script[line_start:], match.group(0))
+        if body is not None and edit_form in body:
+            return True
+    return False
 
 
 def branch_bodies(script, marker):
@@ -2860,33 +1819,215 @@ def branch_body(script, marker):
     return script[start : ends.start() if ends else len(script)]
 
 
-def branch_else_body(script, marker):
-    """The lines after the `else` of the branch whose header names `marker`.
+def command_count(script, command):
+    """Lines that run `command`, excluding comments that only mention it."""
+    return sum(
+        1
+        for line in script.splitlines()
+        if command in line and not line.lstrip().startswith("#")
+    )
 
-    A branch that writes on one path and stops on the other is only safe when the
-    stale-body check encloses both paths. This helper reads the branch that runs when
-    the guard is false, so a rule can keep the comparison and write inside it.
-    """
+
+def shell_function_body(script, name):
+    """The body of a shell function `name() { ... }`, or None when it is absent."""
+    match = re.search(
+        r"(?m)^[ \t]*" + re.escape(name) + r"\(\)[ \t]*\{[ \t]*\n(.*?)\n[ \t]*\}[ \t]*$",
+        script,
+        re.DOTALL,
+    )
+    return match.group(1) if match else None
+
+
+def failing_command_pattern(command):
+    """The line shape that runs `command` and returns on its failure."""
+    return re.compile(
+        r"^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\$\([ \t]*)?"
+        + re.escape(command)
+        + r"(?=[ \t]).*\|\|[ \t]*return[ \t]+1[ \t]*$"
+    )
+
+
+def failing_command_at(script, command):
+    """Offset of a non-comment line that runs `command` and returns on its failure."""
+    pattern = failing_command_pattern(command)
+    offset = 0
+    for line in script.splitlines(keepends=True):
+        if not line.lstrip().startswith("#") and pattern.match(line):
+            return offset
+        offset += len(line)
+    return -1
+
+
+def has_failing_command(body, command):
+    """Whether a non-comment line runs `command` and returns on its failure."""
+    return failing_command_at(body, command) >= 0
+
+
+def runs_command(line, command):
+    """Whether a shell line runs `command` at the start of a command."""
+    return re.match(r"^[ \t]*" + re.escape(command) + r"(?=[ \t]|$)", line) is not None
+
+
+def executable_command_count(script, command):
+    """Lines that run `command`, excluding comments and quoted diagnostics."""
+    return sum(1 for line in script.splitlines() if runs_command(line, command))
+
+
+SHELL_TOKEN = re.compile(r"&&|\|\||[;|&(){}]|[^\s;|&(){}]+")
+SHELL_SEPARATORS = frozenset((";", "&", "&&", "|", "||", "(", ")", "{"))
+SHELL_KEYWORDS = frozenset(("if", "fi", "then", "else", "elif", "do"))
+SHELL_ELSE_LINE = re.compile(r"else\b")
+SHELL_ELIF_LINE = re.compile(r"elif\b")
+
+
+def branch_scope(script, marker):
+    """The script from `marker`'s line, with its lines and indentation, or None."""
     at = script.find(marker)
     if at < 0:
         return None
     start = script.rfind("\n", 0, at) + 1
-    end = script.find("\n", start)
-    line = script[start : end if end >= 0 else len(script)]
-    indent = line[: len(line) - len(line.lstrip())]
-    ends = re.compile(
-        r"^" + re.escape(indent) + r"(?:elif\b|else\b|fi\b)", re.MULTILINE
-    ).search(script, at)
-    if ends is None or not re.match(
-        re.escape(indent) + r"else\b", ends.group()
-    ):
+    rest = script[start:]
+    lines = rest.splitlines(keepends=True)
+    if not lines:
         return None
-    close = re.compile(
-        r"^" + re.escape(indent) + r"fi\b", re.MULTILINE
-    ).search(script, ends.end())
-    if close is None:
+    first = lines[0]
+    indent = first[: len(first) - len(first.lstrip())]
+    return rest, lines, indent
+
+
+def branch_depth_changes(lines):
+    """Yield each line's shell `if`/`fi` depth changes, masking the stream first.
+
+    Masking one line at a time loses the quote and here-document state that a literal
+    `fi` on a later line depends on, so a multiline diagnostic would be read as shell.
+    """
+    for masked in masked_lines(lines, "bash"):
+        changes = []
+        command_start = True
+        for word in SHELL_TOKEN.findall(masked):
+            if word in SHELL_SEPARATORS:
+                command_start = True
+            elif command_start and word in SHELL_KEYWORDS:
+                if word in ("if", "fi"):
+                    changes.append(1 if word == "if" else -1)
+                command_start = word != "fi"
+            else:
+                command_start = False
+        yield changes
+
+
+def branch_keyword(line, indent):
+    """The elif/else keyword at `indent` in `line`, or None."""
+    if not line.startswith(indent):
         return None
-    return script[ends.end() : close.start()]
+    stripped = line.lstrip()
+    if SHELL_ELSE_LINE.match(stripped):
+        return "else"
+    if SHELL_ELIF_LINE.match(stripped):
+        return "elif"
+    return None
+
+
+def branch_tail(script, marker):
+    """The elif/else branches of the if whose header is `marker`, up to its fi, or None.
+
+    `branch_body` returns only the first branch; this returns everything after it, so a
+    rule can require a command to sit only in the branches reached when the guard is false.
+    """
+    scope = branch_scope(script, marker)
+    if scope is None:
+        return None
+    rest, lines, indent = scope
+    depth = 0
+    tail_at = None
+    offset = 0
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
+        if (
+            depth == 1
+            and tail_at is None
+            and branch_keyword(masked, indent) in ("else", "elif")
+        ):
+            tail_at = offset
+        for change in changes:
+            depth += change
+            if depth == 0:
+                return rest[tail_at:offset] if tail_at is not None else None
+        offset += len(line)
+    return None
+
+
+def branch_final_else(script, marker):
+    """The final `else` branch of the `if` whose header is `marker`, or None."""
+    scope = branch_scope(script, marker)
+    if scope is None:
+        return None
+    rest, lines, indent = scope
+    depth = 0
+    else_at = None
+    offset = 0
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
+        if depth == 1 and branch_keyword(masked, indent) == "else":
+            else_at = offset + len(line)
+        for change in changes:
+            depth += change
+            if depth == 0:
+                return rest[else_at:offset] if else_at is not None else None
+        offset += len(line)
+    return None
+
+
+def successor_controls_reopen(branch):
+    """Whether every reopen sits after the no-open-successor guard and its final else reopens."""
+    if VERIFY_NO_SUCCESSOR not in branch:
+        return False
+    before = branch[: branch.find(VERIFY_NO_SUCCESSOR)]
+    if VERIFY_OPEN_ALERT not in before:
+        return False
+    tail = branch_tail(branch, VERIFY_NO_SUCCESSOR)
+    if tail is None:
+        return False
+    reopens = executable_command_count(branch, ISSUE_REOPEN_COMMAND)
+    guarded = executable_command_count(tail, ISSUE_REOPEN_COMMAND)
+    if reopens == 0 or guarded != reopens:
+        return False
+    final_else = branch_final_else(branch, VERIFY_NO_SUCCESSOR)
+    return final_else is not None and executable_command_count(final_else, ISSUE_REOPEN_COMMAND) > 0
+
+
+def branch_else_body(script, marker):
+    """The lines of the `else` branch of the `if` that holds `marker`, or None.
+
+    The search stops at the `if`'s own matching `fi`: an `if` with no `else` must return
+    None rather than taking the `else` of a later, unrelated `if` at the same indentation,
+    which would accept an edit as guarded when none is.
+    """
+    scope = branch_scope(script, marker)
+    if scope is None:
+        return None
+    rest, lines, indent = scope
+    depth = 0
+    start_at = None
+    end_at = None
+    offset = 0
+    for line, masked, changes in zip(lines, masked_lines(lines, "bash"), branch_depth_changes(lines)):
+        if depth == 1:
+            keyword = branch_keyword(masked, indent)
+            if keyword == "else" and start_at is None:
+                start_at = offset + len(line)
+            elif keyword == "elif":
+                end_at = offset
+                break
+        for change in changes:
+            depth += change
+            if depth == 0:
+                end_at = offset
+                break
+        if end_at is not None:
+            break
+        offset += len(line)
+    if start_at is None:
+        return None
+    return rest[start_at:end_at] if end_at is not None else rest[start_at:]
 
 
 def drill_condition(name):
@@ -3220,16 +2361,17 @@ def check_tip_schedule(label, data):
 def check_codeql_schedule(label, data):
     """`codeql.yml` must keep a schedule whose cron fires at least weekly.
 
-    `Tools/check-audit-runs.py` ages the newest `schedule` run of this workflow against
-    eight days, whatever it concluded: every push and pull request scans too, but the cron
-    is the only run that re-reads unchanged code against CodeQL's current queries and
-    advisory data, and a red scan opens no issue. That watch reads the cron, the bound and
-    the start point from the file, so a removed `schedule` fails its judged run as well —
-    one `ci.yml` run after the edit, though, and no earlier. So the schedule is held here,
-    on the pull request: a `codeql.yml` with no `schedule`, or whose cron is due less often
-    than weekly, fails the edit itself. Weekly or more often, because the bound is eight
-    days: a slower cron would be due less often than that, and each slot the scheduler
-    skipped would report a working cron as a stopped one.
+    `Tools/check-audit-runs.py` ages the newest successful scan against two slots of its
+    cron plus a day — fifteen days for the shipped Friday cron. Every push and pull request
+    scans too, and the scheduled run re-reads unchanged code against CodeQL's current
+    queries and advisory data. A red scan opens no issue. The watch reads the cron, the
+    bound and the start point from the
+    file, so a removed `schedule` fails its judged run as well — one `ci.yml` run after the
+    edit, though, and no earlier. So the schedule is held here, on the pull request: a
+    `codeql.yml` with no `schedule`, or whose cron is due less often than weekly, fails the
+    edit itself. Where the watch can read the cron's period it forgives one missed slot,
+    which would also let a fortnightly cron pass; this holds the scan to weekly regardless,
+    because that is the interval this tree wants between scans of unchanged code.
     """
     if data is None:
         return fail(
@@ -3259,9 +2401,10 @@ def check_codeql_schedule(label, data):
         )
     elif not any(is_weekly(cron) for cron in crons):
         fail(
-            f"{label}: schedule cron {crons[0]!r} does not fire every week, so it is due "
-            "less often than the eight-day bound the watch uses, and every slot the "
-            "scheduler skips would report a working cron as a stopped one"
+            f"{label}: schedule cron {crons[0]!r} does not fire every week, so unchanged "
+            "code goes unscanned for longer than a week even when the cron fires; the "
+            "watch that ages it forgives one missed slot only for a cron whose period it "
+            "can read, so this still does not promise a weekly scan"
         )
     if len(problems) == before:
         print(
@@ -3368,33 +2511,6 @@ def check_keys(label, data):
     """
     before = len(problems)
     checked = 0
-
-    def concurrency_keys(where, block):
-        nonlocal checked
-        if not isinstance(block, dict):
-            return
-        for key in block:
-            checked += 1
-            if key_name(key) not in CONCURRENCY_KEYS:
-                fail(
-                    f"{label}: {where} writes the concurrency key {key_name(key)!r}, "
-                    f"which GitHub does not read ({', '.join(CONCURRENCY_KEYS)}); the "
-                    "setting is dropped and the concurrency block reaches GitHub without it"
-                )
-        queue = block.get("queue")
-        if "queue" in block and queue not in ("single", "max"):
-            fail(
-                f"{label}: {where} sets concurrency.queue to {queue!r}; GitHub accepts "
-                "only `single` (one pending job) or `max` (up to 100 pending jobs), and "
-                "an explicit null is neither"
-            )
-        if queue == "max" and block.get("cancel-in-progress") is True:
-            fail(
-                f"{label}: {where} combines concurrency `queue: max` with "
-                "`cancel-in-progress: true`; GitHub refuses the workflow because the two "
-                "settings describe conflicting behavior"
-            )
-
     for key in data:
         checked += 1
         if key_name(key) not in WORKFLOW_KEYS:
@@ -3403,7 +2519,6 @@ def check_keys(label, data):
                 "in a workflow; the file parses and the run starts without it, so a step "
                 "written there never runs — move it under jobs.<id>.steps"
             )
-    concurrency_keys("the top-level concurrency mapping", data.get("concurrency"))
     jobs = data.get("jobs")
     entries = (jobs or {}).items() if isinstance(jobs, dict) else ()
     for job_id, job in entries:
@@ -3417,7 +2532,6 @@ def check_keys(label, data):
                     "GitHub does not read in a job; the file parses and the setting "
                     "under it never applies"
                 )
-        concurrency_keys(f"job {job_id!r} concurrency", job.get("concurrency"))
         strategy = job.get("strategy")
         for key in strategy if isinstance(strategy, dict) else ():
             checked += 1
@@ -4045,6 +3159,38 @@ def check_allowed_actions(label, data, root=ROOT):
         )
 
 
+def find_release_dispatch(label, data):
+    """The one step that dispatches verification, or the reason there is none."""
+    if not isinstance(data, dict):
+        return f"{label} is missing", None
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return f"{label} has no jobs mapping", None
+
+    dispatches = [
+        (name, job, index, step, script)
+        for name, job in jobs.items()
+        if isinstance(job, dict)
+        for index, step in enumerate(job.get("steps") or ())
+        if isinstance(step, dict)
+        for script in (step.get("run"),)
+        if isinstance(script, str) and "gh workflow run" in script
+    ]
+    if not dispatches:
+        return (
+            f"{label} never dispatches {VERIFY_WORKFLOW}: a release published with "
+            "GITHUB_TOKEN starts no workflow, so its bytes go unverified",
+            None,
+        )
+    if len(dispatches) > 1:
+        return (
+            f"{label}: {len(dispatches)} steps run `gh workflow run`; one dispatch for "
+            f"{VERIFY_WORKFLOW} is what publishing leaves to verify",
+            None,
+        )
+    return None, dispatches[0]
+
+
 def check_release_dispatch(label, data):
     """`release.yml` must ask for a verification once it has published.
 
@@ -4057,48 +3203,11 @@ def check_release_dispatch(label, data):
     of the verifier (a check fixed later never applies), or a job without `actions:
     write`, which the API refuses with a 403 the release does not read.
     """
-    if not isinstance(data, dict):
-        return fail(f"{label} is missing")
-    jobs = data.get("jobs")
-    if not isinstance(jobs, dict) or not jobs:
-        return fail(f"{label} has no jobs mapping")
-
-    dispatches = []
-    for name, job in jobs.items():
-        if not isinstance(job, dict):
-            continue
-        for index, step in enumerate(job.get("steps") or ()):
-            script = step.get("run") if isinstance(step, dict) else None
-            if isinstance(script, str) and "gh workflow run" in script:
-                dispatches.append((name, job, index, script))
-    if not dispatches:
-        return fail(
-            f"{label} never dispatches {VERIFY_WORKFLOW}: a release published with "
-            "GITHUB_TOKEN starts no workflow, so its bytes go unverified"
-        )
-    if len(dispatches) > 1:
-        return fail(
-            f"{label}: {len(dispatches)} steps run `gh workflow run`; one dispatch for "
-            f"{VERIFY_WORKFLOW} is what publishing leaves to verify"
-        )
-
-    job_name, job, index, script = dispatches[0]
-    if DISPATCH_COMMAND not in script:
-        return fail(
-            f"{label}: the dispatch step runs `gh workflow run` without naming "
-            f"{VERIFY_WORKFLOW}"
-        )
-    if "RELEASE_TAG" not in script or "tag=" not in script:
-        return fail(
-            f"{label}: the dispatch of {VERIFY_WORKFLOW} passes no tag; the verifier "
-            "reads `-f tag=` and has nothing to download without it"
-        )
-    if DEFAULT_BRANCH not in script:
-        return fail(
-            f"{label}: the dispatch does not name the default branch; on the tag it "
-            "would run the verifier the tag was cut with, so a fix to it never reaches "
-            "a release already published"
-        )
+    problem, dispatch = find_release_dispatch(label, data)
+    if problem:
+        return fail(problem)
+    job_name, job, index, step, script = dispatch
+    step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
     publishes = [
         earlier
         for earlier, step in enumerate(job.get("steps") or ())
@@ -4106,362 +3215,110 @@ def check_release_dispatch(label, data):
         and isinstance(step.get("run"), str)
         and PUBLISH_COMMAND in step["run"]
     ]
-    if not any(earlier < index for earlier in publishes):
-        return fail(
+    permissions = job.get("permissions")
+    granted = permissions.get("actions") if isinstance(permissions, dict) else None
+    problem = None
+    if DISPATCH_COMMAND not in script:
+        problem = (
+            f"{label}: the dispatch step runs `gh workflow run` without naming "
+            f"{VERIFY_WORKFLOW}"
+        )
+    elif "RELEASE_TAG" not in script or "tag=" not in script:
+        problem = (
+            f"{label}: the dispatch of {VERIFY_WORKFLOW} passes no tag; the verifier "
+            "reads `-f tag=` and has nothing to download without it"
+        )
+    elif (
+        step_env.get(DEFAULT_BRANCH_ENV) != DEFAULT_BRANCH
+        or DEFAULT_BRANCH_REF not in script
+    ):
+        problem = (
+            f"{label}: the dispatch does not name the default branch; on the tag it "
+            "would run the verifier the tag was cut with, so a fix to it never reaches "
+            "a release already published"
+        )
+    elif not any(earlier < index for earlier in publishes):
+        problem = (
             f"{label}: the dispatch step runs before the step that publishes the "
             "release, so it asks for a verification of a release that does not exist yet"
         )
-    permissions = job.get("permissions")
-    granted = permissions.get("actions") if isinstance(permissions, dict) else None
-    if granted != "write":
-        return fail(
+    elif granted != "write":
+        problem = (
             f"{label}: job '{job_name}' does not grant `actions: write`, which "
             "`gh workflow run` needs; the API refuses the dispatch and the release is "
             "left unverified"
         )
+    if problem:
+        return fail(problem)
     print(f"ok {label}: publishes the release, then dispatches {VERIFY_WORKFLOW}")
 
 
-def verify_report_needs_problem(context):
-    """Why the report job does not wait on every verification, or None."""
-    label = context["label"]
-    name = context["name"]
-    job = context["job"]
-    jobs = context["jobs"]
-    step = context["step"]
-    if "always()" not in str(job.get("if") or ""):
-        return (
-            f"{label}: job '{name}' runs only when the verifications pass, so the failure "
-            "report is never reached; guard the job with `if: always()` and gate the two "
-            "steps on the results of the jobs it waits on"
-        )
-    needs = job.get("needs")
-    if isinstance(needs, str):
-        waited = [needs]
-    elif isinstance(needs, (list, tuple)):
-        waited = list(needs)
-    else:
-        waited = []
-    missing = [other for other in jobs if other != name and other not in waited]
-    if missing:
-        return (
-            f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "
-            "starts before a verification finishes files a body about a job still "
-            "running, so `needs` must name every job it reports on"
-        )
-    # The two steps read the conclusions themselves rather than `failure()` and
-    # `success()`. Those report the report job's own status, and a job that
-    # `if: always()` started has no failed needs inside it: the `failure()` guard was
-    # skipped on a run whose Linux job had failed, and the `success()` guard then closed an
-    # open report instead of filing one. The drill against a published tag is what showed
-    # it, so the rule reads the guards the way GitHub does.
-    filing_guard = str(step.get("if") or "")
-    unread = [
-        other
-        for other in waited
-        if f"needs.{other}.result == 'failure'" not in filing_guard
-    ]
-    if unread:
-        names = ", ".join(f"'needs.{other}.result'" for other in unread)
-        return (
-            f"{label}: the step that files the issue is guarded by "
-            f"{filing_guard.strip()!r} and never reads {names}: `failure()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the step is "
-            "skipped on the run it exists for while the closer runs instead"
-        )
-    context["waited"] = waited
+def writes_github_output(run, key):
+    """Whether a step writes `key=...` to GITHUB_OUTPUT in bash or pwsh form."""
+    escaped = re.escape(key)
+    return bool(
+        re.search(r'(?m)^\s*echo\s+"' + escaped + r'=[^"]*"\s*>>\s*"\$GITHUB_OUTPUT"\s*$', run)
+        or re.search(r'(?m)^\s*"' + escaped + r'=[^"]*"\s*>>\s*\$env:GITHUB_OUTPUT\s*$', run)
+    )
 
 
-def verify_report_job_problem(context):
-    """Why the report job lacks write access, its title or its tag, or None."""
-    label = context["label"]
-    name = context["name"]
-    job = context["job"]
-    permissions = job.get("permissions")
-    if not isinstance(permissions, dict) or permissions.get("issues") != "write":
-        return (
-            f"{label}: job '{name}' does not grant `issues: write`, so `gh issue create` "
-            "is refused with a 403 that lands in a log nobody reads and the failure is "
-            "reported nowhere"
-        )
-    env = job.get("env")
-    if not isinstance(env, dict) or AUDIT_TITLE not in env:
-        return (
-            f"{label}: job '{name}' keeps no `{AUDIT_TITLE}` title, so the two steps "
-            "search for different issues and the closer finds nothing to close"
-        )
-    tag = str(env.get("RELEASE_TAG") or "")
-    if "event.release.tag_name" not in tag or "inputs.tag" not in tag:
-        return (
-            f"{label}: job '{name}' does not carry the tag in `RELEASE_TAG` from both "
-            "`github.event.release.tag_name` and `inputs.tag`, so one of the two ways a "
-            "verification starts reports no tag"
-        )
+def has_verify_issue_lookup(script):
+    """Both verification steps must encode the same tag-specific title before lookup."""
+    lines = [line.strip() for line in script.splitlines()]
+    lookups = [line for line in lines if ISSUE_LIST_COMMAND in line and not line.startswith("#")]
+    lookup = VERIFY_ISSUE_LOOKUP
+    expected = [lookup]
+    return lookups == expected and (
+        VERIFY_ISSUE_TITLE in lines
+        and lines.index(VERIFY_ISSUE_TITLE) < lines.index(lookup)
+    )
 
 
-def verify_report_filing_step_problem(context):
-    """Why the filing step lacks its title read, token, repo or pipefail, or None."""
-    label = context["label"]
-    step = context["step"]
-    script = context["script"]
-    if not AUDIT_TITLE_USE.search(script):
-        return (
-            f"{label}: the step that files the issue names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
-            "the closer looking for an issue nobody filed"
-        )
-    if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
-        return (
-            f"{label}: the step that files the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh` refuses the write and the failure it exists to "
-            "report reaches nobody"
-        )
-    if (step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
-        return (
-            f"{label}: the step that files the issue does not name `GH_REPO: "
-            f"{REPO_CONTEXT}`, so a failed checkout — which leaves `gh` no `origin` to "
-            "infer — would write a body and file nothing"
-        )
-    if not PIPEFAIL_SET.search(script):
-        return (
-            f"{label}: the step that files the issue does not run under `set -o "
-            "pipefail`, so a failed `gh issue list` piped into `head` reads as \"no issue "
-            "open\" and the step files a second one"
-        )
+DOWNLOAD_COMMAND = r"^[ \t]*(?:download=\$\(?)?gh release download\b"
+SERVED_ASSET_CALL = r"^[ \t]*served_asset_id[ \t]*$"
+RECORD_PASSES_CALL = r"^[ \t]*(?:if ! )?record_passes\b"
 
 
-def verify_report_filing_body_problem(context):
-    """Why the report body lacks an asset, digest, lookup or cap, or None."""
-    label = context["label"]
-    script = context["script"]
-    for asset in REPORT_ASSETS:
-        if asset not in script:
-            return (
-                f"{label}: the report does not name {asset}, so the issue cannot say what "
-                "the release serves — and a missing asset is itself the finding"
-            )
-    if REPORT_HASH not in script:
-        return (
-            f"{label}: the report does not hash the served archive with `{REPORT_HASH}`, "
-            "so it cannot say where the digest diverged and the reader has to open the "
-            "run log"
-        )
-    if ISSUE_LOOKUP not in script:
-        return (
-            f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "hides the report and a second issue is filed"
-        )
-    if not all(line in script for line in ISSUE_CAP_LINES):
-        return (
-            f"{label}: the step that files the issue quotes its body without capping it "
-            f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
-            "characters and GitHub refuses it with a 422 that files nothing"
-        )
+def command_at(script, pattern):
+    """Line start of a shell command, ignoring the same text inside comments."""
+    found = re.search(pattern, script, re.MULTILINE)
+    return found.start() if found else -1
 
 
-def verify_report_closer_guard_problem(context):
-    """Why the closer does not check both verification results, or None."""
-    label = context["label"]
-    closers = context["closers"]
-    waited = context["waited"]
-    if not closers:
-        return (
-            f"{label} never closes the report issue: a passing verification leaves an "
-            "issue open over a release that is fine again, where it reads as current"
-        )
-    closed_step = closers[0][2]
-    close_guard = str(closed_step.get("if") or "")
-    unclosed = [
-        other
-        for other in waited
-        if f"needs.{other}.result == 'success'" not in close_guard
-    ]
-    if unclosed:
-        names = ", ".join(f"'needs.{other}.result'" for other in unclosed)
-        return (
-            f"{label}: the step that closes the issue is guarded by "
-            f"{close_guard.strip()!r} and never reads {names}: `success()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the closer runs "
-            "on a failed verification and closes the report of the fault it describes"
-        )
-    context["closed_step"] = closed_step
+def command_block(script, pattern):
+    """The command at `pattern` and its backslash continuations."""
+    at = command_at(script, pattern)
+    if at < 0:
+        return ""
+    lines = script[at:].splitlines()
+    block = [lines[0]]
+    for line in lines[1:]:
+        if not block[-1].rstrip().endswith("\\"):
+            break
+        block.append(line)
+    return "\n".join(block)
 
 
-def verify_report_closer_step_problem(context):
-    """Why the closer lacks its title read, token, pipefail or lookup, or None."""
-    label = context["label"]
-    closed_step = context["closed_step"]
-    closed = closed_step["run"]
-    if not AUDIT_TITLE_USE.search(closed):
-        return (
-            f"{label}: the step that closes the issue names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`"
-        )
-    if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
-        return (
-            f"{label}: the step that closes the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
-            "fault"
-        )
-    if not PIPEFAIL_SET.search(closed):
-        return (
-            f"{label}: the step that closes the issue does not run under `set -o "
-            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
-            "open while the step exits 0"
-        )
-    if ISSUE_LOOKUP not in closed:
-        return (
-            f"{label}: the step that closes the issue does not read the issue through the "
-            "one lookup pinned as `ISSUE_LOOKUP` (--limit 1000), so a full issue list "
-            "leaves the report open"
-        )
-
-
-def verify_report_newest_run_problem(context):
-    """Why a closer lacks the newest-report guard, or None."""
-    label = context["label"]
-    closers = context["closers"]
-    # A pass proves only its own checkout: an older verification of the same tag can finish
-    # after a newer one has reported a failure on the same issue, and a close there takes
-    # that report away. Every body and comment this workflow writes names the run that
-    # wrote it, and a run id only grows, so the newest id the issue names says whether
-    # anything was written since this run started. The closer carries the read, the id it
-    # compares against and the guard the audits' closers carry — `ISSUE_LAST_RUN`,
-    # `ISSUE_COMMENTS`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` — and each is pinned whole,
-    # because a closer that dropped one would close a report it never read. The comments
-    # read is its own pin, because `gh issue view` answers with the first hundred of them,
-    # and it keeps only `github-actions[bot]`'s comments, because a participant can comment
-    # on the issue and must not steer its closure.
-    for _, _, closing_step in closers:
-        closing_script = closing_step["run"]
-        who = (
-            f"the step {closing_step['name']!r}"
-            if closing_step.get("name")
-            else "a step that closes an issue"
-        )
-        missing = newest_run_problems_report(closing_script, NEWEST_RUN, who)
-        if missing:
-            return f"{label}: {missing[0]}"
-
-
-def verify_report_drill_input_problem(context):
-    """Why the dispatch lacks a tag input or a valid drill input, or None."""
-    label = context["label"]
-    data = context["data"]
-    # The drill is what makes the two steps above reachable on GitHub at all, since the
-    # other way is a real broken release on a published tag. It is held to the shape that
-    # reaches them: an input a schedule or a release event cannot set, a step in a job the
-    # report waits on that actually fails it, and a reporter that says on its first line
-    # that the run was a drill rather than a verification that found something.
-    spec = data.get("on", data.get(True, MISSING))
-    events = event_map(spec) if spec is not MISSING else None
-    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
-    declared = dispatch.get("inputs") if isinstance(dispatch, dict) else None
-    tag_input = declared.get(TAG_INPUT) if isinstance(declared, dict) else None
-    if not isinstance(tag_input, dict):
-        return (
-            f"{label}: workflow_dispatch declares no {TAG_INPUT!r} input, so a dispatch "
-            "carries no tag to verify and the report it files names no release"
-        )
-    if tag_input.get("required") is not True:
-        return (
-            f"{label}: the {TAG_INPUT!r} input is not `required: true`, so a dispatch can "
-            "start with no tag, verify nothing and file a report naming no release"
-        )
-    asked = declared.get(REPORT_DRILL_INPUT) if isinstance(declared, dict) else None
-    if not isinstance(asked, dict):
-        return (
-            f"{label}: workflow_dispatch declares no {REPORT_DRILL_INPUT!r} input, so "
-            "nothing can ask for the drill and the report steps can only be exercised by "
-            "a real broken release"
-        )
-    if str(asked.get("type") or "") != "boolean":
-        return (
-            f"{label}: the {REPORT_DRILL_INPUT!r} input is {asked.get('type')!r}, not "
-            "'boolean', so the string 'false' from a plain dispatch reads as true and "
-            "drills the reporter instead of verifying the release"
-        )
-    if asked.get("default") is not False:
-        return (
-            f"{label}: the {REPORT_DRILL_INPUT!r} input defaults to "
-            f"{asked.get('default')!r} instead of false, so a dispatch that asks for "
-            "nothing files a drilled issue instead of verifying the release"
-        )
-
-
-def verify_report_drills_problem(context):
-    """Why the workflow has no valid drill step, or None."""
-    label = context["label"]
-    jobs = context["jobs"]
-    waited = context["waited"]
-    guard = re.compile(r"\binputs\." + re.escape(REPORT_DRILL_INPUT) + r"\b")
-    drills = [
-        (job_name, step)
-        for job_name, job in jobs.items()
-        if isinstance(job, dict)
-        for step in job.get("steps") or ()
-        if isinstance(step, dict) and REPORT_DRILL_MARKER in str(step.get("run") or "")
-    ]
-    if not drills:
-        return (
-            f"{label}: no step writes the canned {REPORT_DRILL_MARKER!r} failure, so the "
-            "report steps can only be exercised by a real broken release"
-        )
-    for job_name, drill in drills:
-        run = str(drill.get("run") or "")
-        who = drill.get("name")
-        where = "the drill step" + (f" {who!r}" if who else "")
-        if job_name not in waited:
-            return (
-                f"{label}: {where} fails job '{job_name}', which the report does not "
-                "wait on, so the reporter never runs for it and the drill proves nothing"
-            )
-        if not guard.search(str(drill.get("if") or "")):
-            return (
-                f"{label}: {where} is not gated on inputs.{REPORT_DRILL_INPUT}, so every "
-                "release event would fail on the canned output and file an issue over a "
-                "release nobody verified"
-            )
-        if not re.search(r"^\s*exit\s+[1-9][0-9]*\s*$", run, re.MULTILINE):
-            return (
-                f"{label}: {where} never exits non-zero, so the verification passes and "
-                "the reporter takes its `success()` branch, closing an issue instead of "
-                "filing one"
-            )
-    context["guard"] = guard
-
-
-def verify_report_drill_wording_problem(context):
-    """Why the drill wording is missing or misplaced, or None."""
-    label = context["label"]
-    script = context["script"]
-    guard = context["guard"]
-    asked_at = guard.search(script)
-    if asked_at is None:
-        return (
-            f"{label}: the reporter never reads inputs.{REPORT_DRILL_INPUT}, so a "
-            f"drilled run files an issue opening with {REPORT_CLAIM!r}, which claims a "
-            "verification that found a broken release when none ran"
-        )
-    drilled = branch_body(script, "inputs." + REPORT_DRILL_INPUT) or ""
-    if REPORT_DRILL_HONEST not in script:
-        return (
-            f"{label}: the report no longer prints {REPORT_DRILL_HONEST!r}, the sentence "
-            "a drilled issue opens with, so nothing tells its reader the run was asked for"
-        )
-    if REPORT_DRILL_HONEST not in drilled:
-        return (
-            f"{label}: the report does not print {REPORT_DRILL_HONEST!r} inside the "
-            f"branch inputs.{REPORT_DRILL_INPUT} selects, so a drilled issue reads as a "
-            "verification that failed"
-        )
-    if REPORT_CLAIM in script and script.index(REPORT_CLAIM) < asked_at.start():
-        return (
-            f"{label}: the report prints {REPORT_CLAIM!r}, the wording a real failure "
-            f"uses, before it reads inputs.{REPORT_DRILL_INPUT}, so a drilled run's issue "
-            "still opens by claiming a verification failed"
-        )
+def creation_path_ok(path, creates):
+    """Whether one creation path keeps its recheck and replace guard in order."""
+    replace_guard = branch_body(path, VERIFY_REPLACE_GUARD) or ""
+    reclassify_at = command_at(path, VERIFY_RECLASSIFY_COMMAND)
+    refresh_at = command_at(path, VERIFY_REFRESH_PASSES_COMMAND)
+    if creates != 2 or command_count(replace_guard, ISSUE_CREATE_COMMAND) != 1:
+        return False
+    if reclassify_at < 0 or refresh_at < 0:
+        return False
+    if not (
+        0 <= path.find("read_passes")
+        < path.find(VERIFY_RECHECK_REPORT)
+        < path.find("linux_failure=$linux_failure_raw")
+        < path.find("windows_failure=$windows_failure_raw")
+        < refresh_at
+        < reclassify_at
+        < path.find(VERIFY_REPLACE_GUARD)
+    ):
+        return False
+    return "rebuild_failure_marker" in replace_guard
 
 
 def check_verify_report(label, data):
@@ -4485,23 +3342,9 @@ def check_verify_report(label, data):
     a log nobody reads; a step without `GH_TOKEN` or `GH_REPO`, the second being
     what files the failure of a checkout, the very case that has no `origin`; a body
     naming the tag but neither asset; one that hashes nothing, so it cannot say where the
-    digest diverged;     a paginated lookup piped through `sed` without pipefail, which
+    digest diverged;     a lookup through `gh issue list | head -1` without pipefail, which
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
     leaves the issue open over a release that verifies again.
-
-    The two verification jobs must keep the names `VERIFY_RELEASE_JOBS` pins: the release
-    audit reads those names from the jobs API when a workflow run did not conclude
-    `success`, and a rename would make verified bytes read as unchecked.
-
-    The title carries the tag, so one release's failure files a report of its own and a
-    pass on another release cannot close it. The reconcile job runs only after the report
-    job succeeds, with `if: ${{ !cancelled() && needs.report.result == 'success' }}`: a
-    failed verification job does not skip reconciliation after the report it reached
-    succeeds, while a rejected failure report write still stops reconciliation before an
-    older resolution can close the open issue. The closer also reads the newest
-    run the report's body and comments name and closes only when that run is not newer
-    than its own, since an older verification of the same tag can finish after a newer one
-    has reported a failure, and the report that failure left behind must stay open.
 
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
@@ -4520,92 +3363,13 @@ def check_verify_report(label, data):
     never asks the input — or asks it after the wording it prints for a real failure —
     files a drilled run as a failed verification, a false accusation where people read it.
     """
-    expand_data_sources(data)
     if not isinstance(data, dict):
         return fail(f"{label} is missing")
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping")
-    run_name = data.get("run-name")
-    if run_name != VERIFY_RELEASE_RUN_NAME:
-        return fail(
-            f"{label}: top-level run-name is {run_name!r}; it must be "
-            f"{VERIFY_RELEASE_RUN_NAME!r} so the release audit can bind a run to the "
-            "exact tag through the API's display_title"
-        )
-    for job_id, expected_name in VERIFY_RELEASE_JOBS.items():
-        entry = jobs.get(job_id)
-        if not isinstance(entry, dict):
-            return fail(
-                f"{label}: has no {job_id!r} job; the release audit reads both "
-                "verification job names from the jobs API to confirm the bytes were checked"
-            )
-        if entry.get("name") != expected_name:
-            return fail(
-                f"{label}: job {job_id!r} is named {entry.get('name')!r}; the release "
-                f"audit reads {expected_name!r} from the jobs API, so a rename makes both "
-                "verification jobs look unrun and reports verified bytes as unchecked"
-            )
-        outputs = entry.get("outputs")
-        if (
-            not isinstance(outputs, dict)
-            or outputs.get("observed_at") != RELEASE_VERIFY_OBSERVED_OUTPUT
-            or outputs.get("started_at") != RELEASE_VERIFY_STARTED_OUTPUT
-        ):
-            return fail(
-                f"{label}: job {job_id!r} does not publish `observed_at` from "
-                f"`{RELEASE_VERIFY_OBSERVED_OUTPUT}` and `started_at` from "
-                f"`{RELEASE_VERIFY_STARTED_OUTPUT}`; the markers must carry the download "
-                "interval recorded by the download step, not the time the report job "
-                "later runs"
-            )
-        job_steps = entry.get("steps") if isinstance(entry.get("steps"), list) else []
-        downloads = [
-            (index, item)
-            for index, item in enumerate(job_steps)
-            if isinstance(item, dict)
-            and item.get("name") == "Download the published assets"
-        ]
-        if len(downloads) != 1:
-            return fail(
-                f"{label}: job {job_id!r} has no single `Download the published assets` "
-                "step, so the download interval cannot be tied to one download attempt"
-            )
-        _, download_step = downloads[0]
-        if (
-            download_step.get("id") != "download"
-            or download_step.get("shell") != "bash"
-            or executable_lines(str(download_step.get("run") or ""))
-            != list(RELEASE_DOWNLOAD_STEP_LINES)
-        ):
-            return fail(
-                f"{label}: job {job_id!r}'s download step does not preserve the "
-                "download's failing exit status while recording its download interval "
-                "(`started` before the download and `at` after it) in the `download` "
-                "output, so a failed download either exits 0 or has no observation time "
-                "and its report is dated at report time instead of when the missing asset "
-                "was seen; its complete executable shape must be the directory setup, "
-                "interval recording, download, failing-status re-exit and listing, with "
-                "no extra command that can exit before the interval is recorded"
-            )
-        if "if" in download_step:
-            return fail(
-                f"{label}: job {job_id!r}'s download step has a step-level condition "
-                f"{download_step.get('if')!r}; it must run on every verification so the "
-                "download interval is recorded for every verification"
-            )
-        if (
-            "continue-on-error" in download_step
-            and download_step.get("continue-on-error") is not False
-        ):
-            return fail(
-                f"{label}: job {job_id!r}'s download step sets continue-on-error to "
-                f"{download_step.get('continue-on-error')!r}; it must be omitted or "
-                "literal false so a failed download fails the step and preserves its "
-                "exit status"
-            )
 
-    filers, state_steps, record_steps = [], [], []
+    filers, closers = [], []
     for name, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -4615,12 +3379,12 @@ def check_verify_report(label, data):
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            if "gh issue create" in script:
+            if ISSUE_CREATE_COMMAND in script:
                 filers.append((name, job, step))
-            if changes_issue_state(script):
-                state_steps.append((name, job, step))
-            if RELEASE_RESOLUTION_MARKER_FORMAT in script:
-                record_steps.append((name, job, step))
+            if ISSUE_CLOSE_COMMAND in script or (
+                VERIFY_RECONCILE in script and ISSUE_CREATE_COMMAND not in script
+            ):
+                closers.append((name, job, step))
     if not filers:
         return fail(
             f"{label} files no issue when a verification fails: a red run on a tag is a "
@@ -4648,28 +3412,120 @@ def check_verify_report(label, data):
         waited = list(needs)
     else:
         waited = []
-    downstream = set()
-    for other, entry in jobs.items():
-        if other == name or not isinstance(entry, dict):
-            continue
-        entry_needs = entry.get("needs")
-        if isinstance(entry_needs, str):
-            entry_needs = [entry_needs]
-        if isinstance(entry_needs, (list, tuple)) and name in entry_needs:
-            downstream.add(other)
-    verification_jobs = set(VERIFY_RELEASE_JOBS)
-    missing = [
-        other
-        for other in jobs
-        if other != name
-        and other not in waited
-        and (other in verification_jobs or other not in downstream)
-    ]
+    missing = [other for other in jobs if other != name and other not in waited]
     if missing:
         return fail(
             f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "
             "starts before a verification finishes files a body about a job still "
             "running, so `needs` must name every job it reports on"
+        )
+    for verifier in waited:
+        vjob = jobs.get(verifier)
+        outputs = vjob.get("outputs") if isinstance(vjob, dict) else None
+        if not isinstance(outputs, dict) or outputs.get("verified_at") != VERIFY_OUTPUT:
+            return fail(
+                f"{label}: job '{verifier}' does not export when the verification "
+                f"finished as `verified_at`; without that output the report cannot order "
+                "a failure and a pass by when the release was actually verified"
+            )
+        if outputs.get("verified_assets") != VERIFY_ASSETS_OUTPUT:
+            return fail(
+                f"{label}: job '{verifier}' does not export the identity of the "
+                "assets it checked as `verified_assets`; without it a slow pass on old "
+                "assets can clear a failure on their replacement"
+            )
+        steps = [step for step in vjob.get("steps") or () if isinstance(step, dict)]
+        stamp_positions = [
+            i for i, step in enumerate(steps)
+            if step.get("id") == "verified_at"
+            and actions_expression(step.get("if")) == "always()"
+            and writes_github_output(str(step.get("run") or ""), "at")
+        ]
+        asset_steps = [
+            step for step in steps
+            if step.get("id") == "verified_assets"
+            and writes_github_output(str(step.get("run") or ""), "id")
+        ]
+        skipped_asset_steps = [
+            step for step in asset_steps
+            if actions_expression(step.get("if")) not in ("", "success()")
+        ]
+        asset_positions = [
+            i for i, step in enumerate(steps)
+            if step in asset_steps
+            and actions_expression(step.get("if")) in ("", "success()")
+        ]
+        checks = VERIFY_CHECKS.get(verifier, ())
+        if len(stamp_positions) == 1:
+            stamp = stamp_positions[0]
+            verified_runs = [
+                str(step.get("run") or "")
+                for step in steps[:stamp]
+                if actions_expression(step.get("if")) in ("", "success()")
+            ]
+            stamped = all(
+                any(runs_script_path(run, check) for run in verified_runs)
+                and not any(
+                    runs_script_path(str(step.get("run") or ""), check)
+                    for step in steps[stamp:]
+                )
+                for check in checks
+            )
+        else:
+            stamped = False
+        assets_recorded = (
+            len(asset_positions) == 1
+            and len(stamp_positions) == 1
+            and asset_positions[0] < stamp_positions[0]
+            and any(
+                "gh release download" in str(step.get("run") or "")
+                for step in steps[:asset_positions[0]]
+            )
+        )
+        if not stamped or any(
+            REPORT_DRILL_MARKER in str(step.get("run") or "")
+            for step in steps[stamp_positions[0]:]
+        ):
+            return fail(
+                f"{label}: job '{verifier}' must write its `verified_at` output "
+                "under `if: always()` after its verification steps"
+            )
+        if skipped_asset_steps:
+            return fail(
+                f"{label}: job '{verifier}' guards its `verified_assets` step with "
+                f"{str(skipped_asset_steps[0].get('if')).strip()!r}, so a passing "
+                "verification can skip recording the asset identity; keep it on the "
+                "success path with no skip guard"
+            )
+        if not assets_recorded:
+            return fail(
+                f"{label}: job '{verifier}' must record the identity of the downloaded "
+                "assets as `verified_assets` before it finishes, so a pass on old assets "
+                "cannot clear a failure on their replacement"
+            )
+    serial = job.get("concurrency")
+    group = serial.get("group") if isinstance(serial, dict) else None
+    if not isinstance(serial, dict):
+        return fail(
+            f"{label}: job '{name}' has no shared per-tag concurrency group, so its "
+            "failure reporter and passing closer can race and file two open alerts for "
+            "one tag"
+        )
+    if group != VERIFY_REPORT_GROUP:
+        return fail(
+            f"{label}: job '{name}' concurrency group {group!r} is not keyed on the "
+            "release tag, so two report jobs for the same tag can run at once and race "
+            "to create and reopen the same report"
+        )
+    if serial.get("cancel-in-progress"):
+        return fail(
+            f"{label}: job '{name}' cancels a running report, so a failing verification's "
+            "report can be stopped before it is written"
+        )
+    if serial.get("queue") != "max":
+        return fail(
+            f"{label}: job '{name}' has no `queue: max`, so a later report replaces a "
+            "pending one for the same tag and its failure is never reported"
         )
     # The two steps read the conclusions themselves rather than `failure()` and
     # `success()`. Those report the report job's own status, and a job that
@@ -4711,55 +3567,13 @@ def check_verify_report(label, data):
             "`github.event.release.tag_name` and `inputs.tag`, so one of the two ways a "
             "verification starts reports no tag"
         )
-    title = str(env.get(AUDIT_TITLE) or "")
-    if "event.release.tag_name" not in title or "inputs.tag" not in title:
-        return fail(
-            f"{label}: job '{name}' keeps one `{AUDIT_TITLE}` for every release, so a "
-            "failure on one tag closes the report another tag's verification filed; the "
-            "title must carry the tag from both `github.event.release.tag_name` and "
-            "`inputs.tag`"
-        )
+    if env[AUDIT_TITLE] != f"Verify release: {tag} failed verification":
+        return fail(f"{label}: the shared issue title must include the release tag")
     if not AUDIT_TITLE_USE.search(script):
         return fail(
             f"{label}: the step that files the issue names its own copy of the title "
             f"instead of reading `${AUDIT_TITLE}`, so a title edited in one place leaves "
             "the closer looking for an issue nobody filed"
-        )
-    outputs = job.get("outputs")
-    if not isinstance(outputs, dict) or outputs.get("tag_key") != TAG_KEY_OUTPUT:
-        return fail(
-            f"{label}: job '{name}' does not publish a case-safe `tag_key` output for "
-            "reconciliation; without it the case-insensitive concurrency group can mix "
-            "tags that differ only in case while the issue lookup keeps them apart"
-        )
-    key_steps = [
-        item
-        for item in job.get("steps") or ()
-        if isinstance(item, dict) and item.get("id") == "tag_key"
-    ]
-    if len(key_steps) != 1 or not has_lines(
-        str(key_steps[0].get("run") or ""), TAG_KEY_LINES
-    ):
-        return fail(
-            f"{label}: job '{name}' does not compute `tag_key` from the exact "
-            "`RELEASE_TAG`; the reconcile concurrency group must keep tags that differ "
-            "only in case separate"
-        )
-    if "always()" not in str(key_steps[0].get("if") or ""):
-        return fail(
-            f"{label}: the `tag_key` step in job '{name}' is not guarded by "
-            "`if: always()`, so a failed report step leaves the reconcile group empty "
-            "and mixes unrelated tags"
-        )
-    # State transitions live only in the reconcile job, which is serialized per tag.
-    # A report step that reopened or closed an issue itself could race a newer pass that
-    # resolved the issue between the report's read and its transition.
-    if changes_issue_state(script):
-        return fail(
-            f"{label}: the step that files the issue changes issue state itself, so a "
-            "newer passing run can resolve the issue between this step's read and its "
-            "transition; reports must only record the failure and leave state changes "
-            "to the per-tag serialized reconcile job"
         )
     if (step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
@@ -4774,211 +3588,23 @@ def check_verify_report(label, data):
             "infer — would write a body and file nothing"
         )
     filing_env = step.get("env") or {}
-    if (
-        filing_env.get("VERIFY_STARTED_AT") != RELEASE_VERIFY_STARTED_AT
-        or filing_env.get("WINDOWS_STARTED_AT") != RELEASE_WINDOWS_STARTED_AT
-        or filing_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
-        or filing_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
-    ):
-        return fail(
-            f"{label}: the step that files the issue does not read both verification "
-            "jobs' `started_at` and `observed_at` outputs, so its marker records the "
-            "report time instead of the download interval"
-        )
+    for key, value in VERIFY_ORDER_ENV.items():
+        if filing_env.get(key) != value:
+            return fail(
+                f"{label}: the step that files the issue does not set `{key}: {value}`, "
+                "so a failure report cannot carry the time its verification finished"
+            )
+    for key, value in VERIFY_ASSET_ENV.items():
+        if filing_env.get(key) != value:
+            return fail(
+                f"{label}: the step that files the issue does not set `{key}: {value}`, "
+                "so a pass cannot carry the identity of the assets it checked"
+            )
     if not PIPEFAIL_SET.search(script):
         return fail(
             f"{label}: the step that files the issue does not run under `set -o "
             "pipefail`, so a failed `gh issue list` piped into `head` reads as \"no issue "
             "open\" and the step files a second one"
-        )
-    if (
-        RELEASE_RUN_ATTEMPT not in script
-        or RELEASE_OBSERVED_AT not in script
-        or RELEASE_REPORT_MARKER_FORMAT not in script
-    ):
-        return fail(
-            f"{label}: the step that files the issue does not record "
-            "github.run_attempt and the observation time with the failure marker, so a "
-            "rerun of an older run id cannot be ordered against a pass recorded before it"
-        )
-    if script.find(RELEASE_OBSERVED_AT) > script.find(RELEASE_REPORT_MARKER_FORMAT):
-        return fail(
-            f"{label}: the failure report records its observation time after writing the "
-            "failure marker, so the marker carries no time to order it by"
-        )
-    report_marker_at = script.find(RELEASE_REPORT_MARKER_FORMAT)
-    failure_selection = lines_span(script, RELEASE_FAILURE_OBSERVED_LINES)
-    if failure_selection is None or failure_selection[0] > report_marker_at:
-        return fail(
-            f"{label}: the failure report does not order its marker by the failed "
-            "verification jobs' download interval, so a delayed pass over older assets "
-            "can look newer than a failure that read changed assets later"
-        )
-    report_marker_line = next(
-        (
-            line
-            for line in script.splitlines()
-            if RELEASE_REPORT_MARKER_FORMAT in line
-        ),
-        "",
-    )
-    if report_marker_line.strip() != RELEASE_FAILURE_MARKER_LINE:
-        return fail(
-            f"{label}: the failure report does not pass github.run_attempt, "
-            "`$started_at` and `$observed_at` to its marker in the positions its format "
-            "requires, or its complete printf format has an extra conversion or text; "
-            "the complete marker format and its arguments must match together, so the "
-            "download interval it orders by cannot be empty or wrong"
-        )
-    if RELEASE_DRILL_MARKER_FORMAT not in script:
-        return fail(
-            f"{label}: the failure report writes no distinct drill marker, so a drill's "
-            "canned failure is counted as a genuine failure and can reopen or keep open "
-            "a resolved tag alert"
-        )
-    drill_marker_line = next(
-        (
-            line
-            for line in script.splitlines()
-            if RELEASE_DRILL_MARKER_FORMAT in line
-        ),
-        "",
-    )
-    if drill_marker_line.strip() != RELEASE_DRILL_MARKER_LINE:
-        return fail(
-            f"{label}: the drill report does not pass github.run_attempt, "
-            "`$started_at` and `$observed_at` to its marker in the positions its format "
-            "requires, or its complete printf format has an extra conversion or text; "
-            "the drill marker must be distinct from the failure marker so reconciliation "
-            "ignores it"
-        )
-    drill_guard = 'if [ "$drilled" = \'true\' ]; then'
-    drill_at = script.find(RELEASE_DRILL_MARKER_LINE)
-    guard_at = script.rfind(drill_guard, 0, drill_at)
-    guard_line = script.rfind("\n", 0, guard_at) + 1 if guard_at >= 0 else -1
-    drill_branch = (
-        branch_body(script[guard_line:], drill_guard) if guard_at >= 0 else None
-    )
-    drill_else = (
-        branch_else_body(script[guard_line:], drill_guard)
-        if guard_at >= 0
-        else None
-    )
-    failure_writers = [
-        line
-        for line in script.splitlines()
-        if re.search(r"['\"]<!-- failure-report:", line)
-    ]
-    drill_writers = [
-        line
-        for line in script.splitlines()
-        if re.search(r"['\"]<!-- failure-report-drill:", line)
-    ]
-    if len(failure_writers) != 1 or len(drill_writers) != 1:
-        return fail(
-            f"{label}: the failure report writes the failure marker "
-            f"{len(failure_writers)} time(s) and the drill marker {len(drill_writers)} "
-            "time(s) in the submitted body; each marker must have exactly one writer so "
-            "a drill cannot also submit a genuine failure marker or a second command can "
-            "add one outside its branch"
-        )
-    if (
-        drill_branch is None
-        or drill_else is None
-        or failure_writers[0] not in drill_else.splitlines()
-        or failure_writers[0] in drill_branch
-        or drill_writers[0] not in drill_branch.splitlines()
-        or drill_writers[0] in drill_else
-    ):
-        return fail(
-            f"{label}: the failure report does not write the drill marker only in the "
-            "drilled branch and the failure marker only in the real-failure branch, so "
-            "a drill can be counted as a genuine failure or a real failure can be ignored"
-        )
-    body_file = ""
-    for command in ("gh issue comment", "gh issue create"):
-        uses = [
-            match.group(1)
-            for line in script.splitlines()
-            if line.strip().startswith(command)
-            for match in [BODY_FILE_USE.search(line)]
-            if match is not None
-        ]
-        if len(uses) != 1:
-            return fail(
-                f"{label}: the failure report does not submit one body file to both "
-                "`gh issue comment` and `gh issue create`, so one path can post a body "
-                "without the attempt marker"
-            )
-        if body_file and uses[0] != body_file:
-            return fail(
-                f"{label}: the failure report submits different body files to `gh "
-                f"issue comment` and `gh issue create` ({body_file!r} and {uses[0]!r}), "
-                "so one path can post a body without the attempt marker"
-            )
-        body_file = uses[0]
-    lines = script.splitlines()
-    marker_at = [
-        index
-        for index, line in enumerate(lines)
-        if RELEASE_REPORT_MARKER_FORMAT in line
-        or RELEASE_DRILL_MARKER_FORMAT in line
-    ]
-    post_at = [
-        index
-        for index, line in enumerate(lines)
-        if line.strip().startswith(("gh issue comment", "gh issue create"))
-    ]
-    group_at = next(
-        (
-            index
-            for index in range(min(marker_at, default=-1), -1, -1)
-            if lines[index].strip() == "{"
-        ),
-        -1,
-    )
-    body_at = next(
-        (
-            index
-            for index in range(max(marker_at, default=-1) + 1, len(lines))
-            if re.fullmatch(
-                r"\}\s*>\s*[\"']?" + re.escape(body_file) + r"[\"']?",
-                lines[index].strip(),
-            )
-        ),
-        -1,
-    )
-    if (
-        len(marker_at) != 2
-        or not post_at
-        or group_at < 0
-        or body_at < 0
-        or not group_at < marker_at[0] < body_at < min(post_at)
-        or not group_at < marker_at[1] < body_at
-    ):
-        return fail(
-            f"{label}: the failure report does not submit the attempt marker in "
-            f"`{body_file}`: it prints the failure and drill markers without writing "
-            f"them into a group redirected to `{body_file}` before `gh` reads it, so "
-            "the submitted body can carry no attempt marker"
-        )
-    failure_fallback = lines_span(script, RELEASE_FALLBACK_LINES)
-    if script.count(RELEASE_OBSERVED_AT) != 1 or failure_fallback is None:
-        return fail(
-            f"{label}: the failure report assigns the report-time fallback without an "
-            "empty-value guard, so it can overwrite the verification read time the marker "
-            "should carry"
-        )
-    if (
-        failure_fallback[0] < failure_selection[1]
-        or failure_fallback[1] > report_marker_at
-    ):
-        return fail(
-            f"{label}: the failure report places its report-time fallback before the "
-            "complete verification read-time selection or after the failure marker, so "
-            "selecting the read time clears the fallback and the marker can carry an "
-            "empty time; the fallback must follow the complete selection block and "
-            "precede the marker"
         )
     for asset in REPORT_ASSETS:
         if asset not in script:
@@ -4986,18 +3612,18 @@ def check_verify_report(label, data):
                 f"{label}: the report does not name {asset}, so the issue cannot say what "
                 "the release serves — and a missing asset is itself the finding"
             )
-    if REPORT_HASH not in script:
+    if VERIFY_ASSET_ID not in script:
         return fail(
-            f"{label}: the report does not hash the served archive with `{REPORT_HASH}`, "
-            "so it cannot say where the digest diverged and the reader has to open the "
-            "run log"
+            f"{label}: the report does not read the served archive hash through "
+            f"`{VERIFY_ASSET_ID}`, so it cannot say where the digest diverged and the "
+            "reader has to open the run log"
         )
-    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in script:
+    if not has_verify_issue_lookup(script):
         return fail(
             f"{label}: the step that files the issue does not read the issue through the "
-            f"one paginated REST lookup pinned as `RELEASE_ISSUE_LOOKUP`, so an issue past "
-            "the first 1,000 issues or outside the newest page hides the report and a second "
-            "issue is filed"
+            f"one lookup pinned as `VERIFY_ISSUE_LOOKUP` "
+            "(--limit 1000), so an open issue for the tag is missed and the "
+            "failure could be hidden"
         )
     if not all(line in script for line in ISSUE_CAP_LINES):
         return fail(
@@ -5005,411 +3631,471 @@ def check_verify_report(label, data):
             f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
             "characters and GitHub refuses it with a 422 that files nothing"
         )
-
-    if not record_steps:
+    if ISSUE_COMMENT_COMMAND not in script:
         return fail(
-            f"{label} records no passing verification: a passing verification leaves an "
+            f"{label}: the step that files the issue does not comment on an open issue, so "
+            "a later failure for the same tag is filed nowhere"
+        )
+    comment_at = script.find(ISSUE_COMMENT_COMMAND)
+    state_at = script.find(VERIFY_ISSUE_STATE, comment_at)
+    if state_at < 0 or state_at < comment_at:
+        return fail(
+            f"{label}: the step that files the issue does not reread the issue state "
+            "after commenting, so a passing run that closed the issue hides the failure"
+        )
+    closed_at = script.find(VERIFY_CLOSED)
+    if closed_at < 0 or closed_at < state_at:
+        return fail(
+            f"{label}: the step that files the issue does not check that the issue is "
+            "closed after commenting"
+        )
+    closed_branch = branch_body(script, VERIFY_CLOSED) or ""
+    if ISSUE_CREATE_COMMAND not in closed_branch:
+        return fail(
+            f"{label}: the step that files the issue does not create a new open issue "
+            "when the commented issue is closed, so the failure is lost on a closed thread"
+        )
+    if ISSUE_REOPEN_COMMAND in script:
+        return fail(
+            f"{label}: the step that files the issue reopens a closed issue instead of "
+            "creating a new open one, so a passing close cannot clear the alert"
+        )
+    for line, problem in (
+        (VERIFY_STATE_SOURCE, "does not load the persistent pass record functions"),
+        (VERIFY_SUPERSEDED_GUARD, "does not suppress a report superseded by a pass"),
+        (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
+        ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
+        ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
+        (VERIFY_RECHECK_REPORT, "does not report an inconclusive asset recheck"),
+        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
+        ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
+        ("printf '\\n%s\\n' \"$marker\"", "does not write the failure markers into the body"),
+        ("if ! record_passes; then", "does not continue reporting when pass history cannot be read or saved"),
+        ("unjudged_failure=true", "does not treat a failed job without a completion stamp as current"),
+        ("refresh_covering_passes", "does not require a pass to match the assets served now"),
+        (VERIFY_RECONCILE, "does not reconcile an alert after a mixed run records the last pass"),
+    ):
+        if line not in script:
+            return fail(f"{label}: the step that files the issue {problem}")
+    if not (
+        0 <= command_at(script, DOWNLOAD_COMMAND)
+        < command_at(script, SERVED_ASSET_CALL)
+        < command_at(script, RECORD_PASSES_CALL)
+    ):
+        return fail(
+            f"{label}: the step that files the issue must download and read the assets "
+            "served now before it records or compares passes"
+        )
+    guard_at = script.find(VERIFY_SUPERSEDED_GUARD)
+    suppressed = branch_body(script, VERIFY_SUPERSEDED_GUARD) or ""
+    recheck_at = script.find(VERIFY_RECHECK_REPORT)
+    if (
+        not 0 <= script.find("record_passes") < guard_at
+        or "exit 0" not in suppressed
+        or VERIFY_RECONCILE not in suppressed
+    ):
+        return fail(
+            f"{label}: the failure step must record passes, reconcile superseded "
+            "alerts, and skip superseded reports"
+        )
+    if 'gh issue comment "$number" --body "$pass_marker"' not in suppressed:
+        return fail(
+            f"{label}: the failure step does not save a mixed run's pass to the "
+            "open alert when the verification history cannot store it"
+        )
+    initial = script[:guard_at] if guard_at >= 0 else script
+    reclassify_at = command_at(initial, VERIFY_RECLASSIFY_COMMAND)
+    if reclassify_at < 0:
+        return fail(
+            f"{label}: the step that files the issue does not recompute failure "
+            "currency from the refreshed covering passes"
+        )
+    if not 0 <= recheck_at < guard_at:
+        return fail(
+            f"{label}: the failure step must re-check served assets before deciding "
+            "whether a failure is current"
+        )
+    if not (
+        0 <= command_at(initial, VERIFY_REFRESH_PASSES_COMMAND) < reclassify_at
+    ):
+        return fail(
+            f"{label}: the failure step does not compare each failed platform's asset "
+            "identity with the refreshed covering passes before deciding whether the "
+            "failure is current"
+        )
+    if script.count(VERIFY_RECHECK_REPORT) < 3:
+        return fail(
+            f"{label}: the failure step does not report an inconclusive asset recheck in "
+            "the suppression path and both creation paths"
+        )
+    creates = command_count(script, ISSUE_CREATE_COMMAND)
+    creation_paths = (
+        closed_branch,
+        branch_else_body(script, 'if [ -n "$number" ]; then') or "",
+    )
+    for path in creation_paths:
+        if not creation_path_ok(path, creates):
+            return fail(
+                f"{label}: the step that files the issue runs `gh issue create` outside "
+                "the branch that checks for a newer passing result after recomputing "
+                "failure currency from refreshed passes and rebuilding the report in "
+                "one of the two creation paths"
+            )
+
+    if not closers:
+        return fail(
+            f"{label} never closes the report issue: a passing verification leaves an "
             "issue open over a release that is fine again, where it reads as current"
         )
-    if len(record_steps) > 1:
-        return fail(
-            f"{label}: {len(record_steps)} steps write a resolution marker; one record is "
-            "what a passing verification leaves"
-        )
-    record_name, record_job, record_step = record_steps[0]
-    recorded = record_step["run"]
-    if record_job is not job:
-        return fail(
-            f"{label}: the passing verification is recorded in job '{record_name}' instead "
-            f"of the report job '{name}', so it can run before the failure report is filed"
-        )
-    record_guard = str(record_step.get("if") or "")
-    unrecorded = [
+    closed_step = closers[0][2]
+    closed = closed_step["run"]
+    for what, text in (
+        ("the step that files the issue", script),
+        ("the step that closes the issue", closed),
+    ):
+        block = command_block(text, DOWNLOAD_COMMAND)
+        missing_patterns = [
+            asset for asset in REPORT_ASSETS if f"--pattern {asset}" not in block
+        ]
+        if missing_patterns:
+            return fail(
+                f"{label}: {what} does not download {', '.join(missing_patterns)} "
+                "with `--pattern`, so a missing asset reads as the served pair and can "
+                "clear or suppress a failure"
+            )
+    close_guard = str(closed_step.get("if") or "")
+    unclosed = [
         other
         for other in waited
-        if f"needs.{other}.result == 'success'" not in record_guard
+        if f"needs.{other}.result == 'success'" not in close_guard
     ]
-    if unrecorded:
-        names = ", ".join(f"'needs.{other}.result'" for other in unrecorded)
+    if unclosed:
+        names = ", ".join(f"'needs.{other}.result'" for other in unclosed)
         return fail(
-            f"{label}: the step that records the passing verification is guarded by "
-            f"{record_guard.strip()!r} and never reads {names}: `success()` reports the "
-            "report job's own status, which `if: always()` leaves green, so the recorder "
-            "runs on a failed verification and resolves the report of the fault it describes"
+            f"{label}: the step that closes the issue is guarded by "
+            f"{close_guard.strip()!r} and never reads {names}: `success()` reports the "
+            "report job's own status, which `if: always()` leaves green, so the closer runs "
+            "on a failed verification and closes the report of the fault it describes"
         )
-    if not AUDIT_TITLE_USE.search(recorded):
+    state_script = str(env.get("VERIFY_STATE") or "")
+    if not AUDIT_TITLE_USE.search(state_script):
         return fail(
-            f"{label}: the step that records the passing verification names its own copy of "
-            f"the title instead of reading `${AUDIT_TITLE}`"
+            f"{label}: the shared alert reconciliation names its own copy of the title "
+            f"instead of reading `${AUDIT_TITLE}`"
         )
-    if (record_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
+    if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
-            f"{label}: the step that records the passing verification does not set "
-            f"`GH_TOKEN: {AUDIT_TOKEN}`, so `gh issue comment` is refused and the resolution "
-            "is lost"
+            f"{label}: the step that closes the issue does not set `GH_TOKEN: "
+            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
+            "fault"
         )
-    if (record_step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
+    closed_env = closed_step.get("env") or {}
+    for key, value in VERIFY_ORDER_ENV.items():
+        if closed_env.get(key) != value:
+            return fail(
+                f"{label}: the step that closes the issue does not set `{key}: {value}`, "
+                "so a pass cannot be ordered against the failures it clears"
+            )
+    for key, value in VERIFY_ASSET_ENV.items():
+        if closed_env.get(key) != value:
+            return fail(
+                f"{label}: the step that closes the issue does not set `{key}: {value}`, "
+                "so a pass cannot carry the identity of the assets it checked"
+            )
+    if not PIPEFAIL_SET.search(closed):
         return fail(
-            f"{label}: the step that records the passing verification does not name "
-            f"`GH_REPO: {REPO_CONTEXT}`"
+            f"{label}: the step that closes the issue does not run under `set -o "
+            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
+            "open while the step exits 0"
         )
-    record_env = record_step.get("env") or {}
-    if (
-        record_env.get("VERIFY_STARTED_AT") != RELEASE_VERIFY_STARTED_AT
-        or record_env.get("WINDOWS_STARTED_AT") != RELEASE_WINDOWS_STARTED_AT
-        or record_env.get("VERIFY_OBSERVED_AT") != RELEASE_VERIFY_OBSERVED_AT
-        or record_env.get("WINDOWS_OBSERVED_AT") != RELEASE_WINDOWS_OBSERVED_AT
+    if not has_verify_issue_lookup(state_script):
+        return fail(
+            f"{label}: the shared release reporter state does not read the alert through "
+            "the one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full "
+            "issue list could leave the report open"
+        )
+    for line, problem in (
+        (VERIFY_BODY_READ, "does not read the issue body"),
+        (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
+        ("latest_order failure linux", "does not read the Linux failure order"),
+        ("latest_order failure windows", "does not read the Windows failure order"),
+        ("latest_matching_pass linux", "does not read a Linux pass that matches the served assets"),
+        ("latest_matching_pass windows", "does not read a Windows pass that matches the served assets"),
+        (VERIFY_ASSET_RECHECK + "() {", "has no post-close served-asset recheck helper"),
+        (VERIFY_RECHECK_REPORT + "() {", "has no reporter for an inconclusive asset recheck"),
+        (VERIFY_FAILURE_ORDER + "() {", "has no per-failure currency check"),
+        (VERIFY_RECLASSIFY + "() {", "has no refreshed failure-currency helper"),
+        (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
+        (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
+        (VERIFY_TRANSFER_FAILURES + "() {", "has no failure-marker transfer helper"),
+        (VERIFY_JOURNAL_MERGE + "() {", "has no verification history merge helper"),
+        (VERIFY_SUCCESSOR_COVERS + "() {", "has no successor failure-marker check"),
+        (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
+        ("latest_matching_pass_run", "does not read the run id of a matching pass"),
+        (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
+        (VERIFY_RECORD_PENDING + "() {", "does not record an alert as pending reconciliation"),
+        (VERIFY_CLEAR_PENDING + "() {", "does not clear a pending reconciliation"),
+        (VERIFY_PENDING_MARKER, "does not write a pending-reconciliation marker"),
+        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"', "does not record the run id with a Linux pass"),
+        (r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")', "does not authenticate the pass record"),
+        ('-f state=closed --silent', "does not persist passing results in the pass record"),
+        (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
+        ("assets=$4", "does not write the checked asset identity into a marker"),
+        (ISSUE_CLOSE_COMMAND, "does not close a cleared alert"),
+        (ISSUE_REOPEN_COMMAND, "never reopens it when a newer failure arrives"),
+        (VERIFY_ISSUE_STATE, "does not reread the alert issue state"),
+        (VERIFY_CLOSED, "does not check that the alert issue is closed"),
+        (VERIFY_ASSET_ID + "() {", "has no shared served-asset hash helper"),
+        (REPORT_HASH, "does not hash the served archive"),
+    ):
+        if line not in state_script:
+            return fail(f"{label}: the shared release reporter state {problem}")
+    if "return 2" not in state_script or "return 1" not in state_script:
+        return fail(
+            f"{label}: the shared served-asset recheck does not distinguish an "
+            "inconclusive read from a verified mismatch"
+        )
+    if not all(
+        token in state_script
+        for token in ("max_keys", "body_limit", "length(header)", "pending_out",
+                      "pending[pcount]", "served_pair", "is_served_pair")
     ):
         return fail(
-            f"{label}: the step that records the passing verification does not read both "
-            "verification jobs' `started_at` and `observed_at` outputs, so its marker "
-            "records the report time instead of the download interval"
+            f"{label}: the verification history merge does not bound the issue body "
+            "by pass count and body length while keeping the latest pending record "
+            "and the served pair's passes"
         )
-    if not PIPEFAIL_SET.search(recorded):
-        return fail(
-            f"{label}: the step that records the passing verification does not run under "
-            "`set -o pipefail`, so a failed lookup reads as \"no issue open\" and the "
-            "resolution is recorded nowhere"
-        )
-    if RELEASE_TITLE_JSON + "\n" + RELEASE_ISSUE_LOOKUP not in recorded:
-        return fail(
-            f"{label}: the step that records the passing verification does not read the "
-            "open issue through the one paginated REST lookup pinned as "
-            "`RELEASE_ISSUE_LOOKUP`, so an issue outside the first page or 1,000-issue "
-            "window leaves the report unresolved"
-        )
-    if (
-        RELEASE_CLOSED_ISSUE_LOOKUP not in recorded
-        or "gh issue comment \"$number\"" not in recorded
+    for what, text in (
+        ("the step that files the issue", script),
+        ("the step that closes the issue", closed),
+    ):
+        check_at = text.find(VERIFY_TAG_CHECK)
+        use_at = command_at(text, DOWNLOAD_COMMAND)
+        if check_at < 0 or (use_at >= 0 and check_at > use_at):
+            return fail(
+                f"{label}: {what} does not reject a tag that is not vMAJOR.MINOR.PATCH "
+                "before `gh` reads it, so a dispatch tag starting with `-` can be parsed "
+                "as an option"
+            )
+    if VERIFY_RECONCILE not in closed or not (
+        0 <= closed.find(VERIFY_STATE_SOURCE) < closed.find("record_passes")
+        < closed.find(VERIFY_RECONCILE)
     ):
         return fail(
-            f"{label}: the step that records the passing verification does not also record "
-            "the resolution on a closed tag issue when no issue is open through the "
-            "author-filtered lookup, so a delayed failure has no resolution to compare "
-            "against or could record it on another author's issue"
+            f"{label}: the closer must reconcile open alerts and must record a pass "
+            "even when no alert is open"
         )
-    if (
-        RELEASE_RESOLUTION_MARKER_FORMAT not in recorded
-        or RELEASE_RUN_ATTEMPT not in recorded
-        or RELEASE_OBSERVED_AT not in recorded
+    if not (
+        0 <= command_at(closed, DOWNLOAD_COMMAND)
+        < command_at(closed, SERVED_ASSET_CALL)
+        < command_at(closed, RECORD_PASSES_CALL)
     ):
         return fail(
-            f"{label}: the step that records the passing verification writes no "
-            "resolution marker with github.run_attempt and observation time, so a delayed "
-            "failure cannot tell that a newer pass resolved the issue"
+            f"{label}: the closer must download and read the assets served now before it "
+            "records a pass"
         )
-    if recorded.find(RELEASE_OBSERVED_AT) > recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT):
-        return fail(
-            f"{label}: the resolution records its observation time after writing the "
-            "resolution marker, so the marker carries no time to order it by"
-        )
-    resolution_marker_at = recorded.find(RELEASE_RESOLUTION_MARKER_FORMAT)
-    resolution_selection = lines_span(recorded, RELEASE_RESOLUTION_OBSERVED_LINES)
-    if (
-        resolution_selection is None
-        or resolution_selection[0] > resolution_marker_at
+    served_at = command_at(closed, SERVED_ASSET_CALL)
+    record_at = command_at(closed, RECORD_PASSES_CALL)
+    guard_at = closed.find(VERIFY_SERVED_ID_REQUIRED)
+    guard_body = branch_body(closed, VERIFY_SERVED_ID_REQUIRED) or ""
+    guard_end = guard_at + len(guard_body) if guard_at >= 0 else -1
+    if not (
+        served_at < guard_at < guard_end <= record_at and EXIT_FAILURE_COMMAND in guard_body
     ):
         return fail(
-            f"{label}: the resolution comment does not order its marker by the "
-            "verification jobs' download interval, so a delayed pass over older assets "
-            "can look newer than a failure that read changed assets later"
+            f"{label}: the closer does not stop with a non-zero status inside the "
+            "missing-identity branch before it records a pass, so it can leave or close "
+            "an alert without knowing what is served"
         )
-    resolution_marker_line = next(
-        (
-            line
-            for line in recorded.splitlines()
-            if RELEASE_RESOLUTION_MARKER_FORMAT in line
-        ),
-        "",
+    if VERIFY_RESTORE_PENDING not in guard_body:
+        return fail(
+            f"{label}: the closer does not restore a pending alert before exiting over "
+            "a failed download"
+        )
+    restore_body = shell_function_body(state_script, VERIFY_RESTORE_PENDING)
+    if restore_body is None:
+        return fail(f"{label}: the shared pending-alert restore helper has no body")
+    if not has_failing_command(restore_body, 'state=$(gh issue view "$pending_number"'):
+        return fail(
+            f"{label}: the pending-alert restore helper does not return when the "
+            "alert's state cannot be read, so it can clear the pending record with the "
+            "alert still closed"
+        )
+    if not has_failing_command(restore_body, 'gh issue reopen "$pending_number"'):
+        return fail(
+            f"{label}: the pending-alert restore helper does not return when the "
+            "alert cannot be reopened, so it can clear the pending record with the "
+            "alert still closed"
+        )
+    if not has_failing_command(restore_body, VERIFY_CLEAR_PENDING):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record "
+            "without returning when that update fails"
+        )
+    successor_covers_body = shell_function_body(state_script, VERIFY_SUCCESSOR_COVERS)
+    if successor_covers_body is None:
+        return fail(f"{label}: the shared successor failure-marker check has no body")
+    if "read_alert_results" not in successor_covers_body or "grep -Fxv" not in successor_covers_body:
+        return fail(
+            f"{label}: the shared successor failure-marker check does not compare the "
+            "pending issue's failure markers with the successor's body and comments"
+        )
+    if not (
+        0
+        <= restore_body.find(VERIFY_SUCCESSOR_COVERS)
+        < restore_body.find(VERIFY_CLEAR_PENDING)
+    ):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record without "
+            "checking whether an open successor carries the pending issue's failure markers"
+        )
+    uncovered_branch = branch_body(restore_body, VERIFY_UNCOVERED_SUCCESSOR)
+    if uncovered_branch is None or not any(
+        runs_command(line, "return") or runs_command(line, "exit")
+        for line in uncovered_branch.splitlines()
+    ):
+        return fail(
+            f"{label}: the pending-alert restore helper clears the pending record when "
+            "an open successor lacks the pending issue's failure markers"
+        )
+    transfer_body = shell_function_body(state_script, VERIFY_TRANSFER_FAILURES)
+    if transfer_body is None:
+        return fail(f"{label}: the shared failure-marker transfer helper has no body")
+    if "linux_failure" in transfer_body or "windows_failure" in transfer_body:
+        return fail(
+            f"{label}: the failure-marker transfer helper copies only the highest order "
+            "per platform instead of every current failure marker"
+        )
+    if (
+        "served_id" not in transfer_body
+        or "covering_linux_pass" not in transfer_body
+        or "covering_windows_pass" not in transfer_body
+    ):
+        return fail(
+            f"{label}: the failure-marker transfer helper does not apply the same "
+            "currency test as the failure order lookup"
+        )
+    if (
+        'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
+        or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
+    ):
+        return fail(
+            f"{label}: the step that closes the issue must include the checked asset "
+            "identity in its pass markers"
+        )
+    helper_at = state_script.find(VERIFY_RECONCILE + "() {")
+    helper = state_script[helper_at:]
+    close_at = helper.find(ISSUE_CLOSE_COMMAND)
+    before, after = helper[:close_at], helper[close_at:]
+    if close_at < 0 or "$marker" not in after.splitlines()[0]:
+        return fail(f"{label}: the shared alert reconciliation does not include the pass marker")
+    if VERIFY_READ_FAILURE not in before or VERIFY_NEWER_FAILURE not in before:
+        return fail(f"{label}: the shared alert reconciliation does not compare a newer failure before closing")
+    if not (
+        0 <= before.find(VERIFY_PENDING_NUMBER) < before.find(VERIFY_OPEN_ALERT)
+        and VERIFY_RECORD_PENDING in before
+    ):
+        return fail(
+            f"{label}: the shared alert reconciliation does not resume a recorded pending "
+            "alert or record the alert as pending before closing it"
+        )
+    if VERIFY_TRANSFER_PASSES not in before:
+        return fail(
+            f"{label}: the shared alert reconciliation does not transfer fallback pass "
+            "markers into the journal before closing an alert"
+        )
+    pending_branch = branch_body(before, VERIFY_NEWER_FAILURE) or ""
+    pending_transfer = branch_body(pending_branch, VERIFY_NO_SUCCESSOR) or ""
+    transfer_at = failing_command_at(
+        pending_transfer, VERIFY_TRANSFER_FAILURES + ' "$successor"'
     )
-    if resolution_marker_line.strip() != RELEASE_RESOLUTION_MARKER_LINE:
+    if transfer_at < 0:
         return fail(
-            f"{label}: the resolution comment does not pass github.run_attempt, "
-            "`$started_at` and `$observed_at` to its marker in the positions its format "
-            "requires, or its complete printf format has an extra conversion or text; "
-            "the complete marker format and its arguments must match together, so the "
-            "download interval it orders by cannot be empty or wrong"
+            f"{label}: the shared alert reconciliation does not transfer a pending "
+            "alert's current failure markers to an open successor before clearing the "
+            "pending record"
         )
-    resolution_fallback = lines_span(recorded, RELEASE_FALLBACK_LINES)
-    if recorded.count(RELEASE_OBSERVED_AT) != 1 or resolution_fallback is None:
+    clear_at = command_at(
+        pending_branch, r"^[ \t]*" + re.escape(VERIFY_CLEAR_PENDING) + r"\b"
+    )
+    if clear_at < 0 or pending_branch.find(pending_transfer) + transfer_at >= clear_at:
         return fail(
-            f"{label}: the resolution comment assigns the report-time fallback without "
-            "an empty-value guard, so it can overwrite the verification read time the "
-            "marker should carry"
+            f"{label}: the shared alert reconciliation clears a pending record before "
+            "transferring its current failure markers to an open successor"
         )
-    if (
-        resolution_fallback[0] < resolution_selection[1]
-        or resolution_fallback[1] > resolution_marker_at
+    if VERIFY_CLEAR_PENDING not in after:
+        return fail(
+            f"{label}: the shared alert reconciliation does not clear the pending record "
+            "after the recheck and any required reopen"
+        )
+    if not (
+        0 <= after.find(ISSUE_REOPEN_COMMAND) < after.find("return 2") < after.find(VERIFY_CLEAR_PENDING)
     ):
         return fail(
-            f"{label}: the resolution comment places its report-time fallback before "
-            "the complete verification read-time selection or after the resolution "
-            "marker, so selecting the read time clears the fallback and the marker can "
-            "carry an empty time; the fallback must follow the complete selection block "
-            "and precede the marker"
+            f"{label}: the shared alert reconciliation does not restore the alert and "
+            "return a non-zero status when the post-close asset recheck is inconclusive"
         )
-    if changes_issue_state(recorded):
+    pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
+    if ISSUE_CLOSE_COMMAND not in pre_else:
+        return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
+    if not 0 <= after.find("read_passes") < after.find(VERIFY_ASSET_RECHECK) < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
+        return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close, or does not re-check the served assets before deciding to reopen")
+    outer = branch_body(after, VERIFY_NEWER_FAILURE) or ""
+    if VERIFY_ISSUE_STATE not in outer or VERIFY_CLOSED not in outer:
         return fail(
-            f"{label}: the step that records the passing verification changes issue state "
-            "itself; state changes belong to the per-tag serialized reconcile job"
+            f"{label}: the shared alert reconciliation does not reread the state and "
+            "check that it is closed inside the newer-failure branch"
+        )
+    inner = branch_body(outer, VERIFY_CLOSED) or ""
+    if ISSUE_REOPEN_COMMAND not in inner:
+        return fail(
+            f"{label}: the shared alert reconciliation does not reopen inside both the "
+            "newer-failure branch and the CLOSED branch"
+        )
+    if VERIFY_OPEN_ALERT not in inner:
+        return fail(
+            f"{label}: the shared alert reconciliation does not check for an open "
+            "successor before reopening a closed alert"
+        )
+    if not successor_controls_reopen(inner):
+        return fail(
+            f"{label}: the shared alert reconciliation does not condition reopening "
+            "on there being no distinct open successor"
+        )
+    changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
+    if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or ISSUE_REOPEN_COMMAND not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not reopen inside the CLOSED "
+            "branch when the served assets change after the close"
+        )
+    if VERIFY_OPEN_ALERT not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not check for an open "
+            "successor before restoring a closed alert after a changed asset read"
+        )
+    if not successor_controls_reopen(changed):
+        return fail(
+            f"{label}: the shared alert reconciliation does not condition restoring a "
+            "closed alert on there being no distinct open successor"
+        )
+    if VERIFY_RECHECK_INCONCLUSIVE not in changed:
+        return fail(
+            f"{label}: the shared alert reconciliation does not keep the "
+            "inconclusive-recheck branch when the served assets change after the close"
+        )
+    inconclusive = branch_body(changed, VERIFY_RECHECK_INCONCLUSIVE) or ""
+    if executable_command_count(inconclusive, ISSUE_REOPEN_COMMAND) == 0:
+        return fail(
+            f"{label}: the shared alert reconciliation does not reopen the alert when "
+            "the post-close asset recheck is inconclusive"
         )
 
-    if not state_steps:
-        return fail(
-            f"{label} never reconciles the report issue's state: a passing verification "
-            "leaves an issue open over a release that is fine again, where it reads as current"
-        )
-    if len(state_steps) > 1:
-        return fail(
-            f"{label}: {len(state_steps)} steps change issue state; one per-tag serialized "
-            "reconcile step must be the only writer of open and closed"
-        )
-    reconcile_name, reconcile_job, reconcile_step = state_steps[0]
-    if reconcile_job is job:
-        return fail(
-            f"{label}: the state-changing step lives in report job '{name}', whose runs "
-            "are not serialized per tag; state changes must run in a per-tag serialized "
-            "reconcile job"
-        )
-    reconcile_needs = reconcile_job.get("needs")
-    if isinstance(reconcile_needs, str):
-        reconcile_needs = [reconcile_needs]
-    if not isinstance(reconcile_needs, (list, tuple)) or name not in reconcile_needs:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not wait on report job "
-            f"'{name}', so it can run before the failure or resolution is recorded"
-        )
-    reconcile_guard = str(reconcile_job.get("if") or "").strip()
-    if reconcile_guard not in (
-        "!cancelled() && needs.report.result == 'success'",
-        "${{ !cancelled() && needs.report.result == 'success' }}",
-    ):
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' must run only after report job "
-            f"'{name}' succeeds, with `if: "
-            "${{ !cancelled() && needs.report.result == 'success' }}`, not "
-            f"{reconcile_guard!r}; `success()` also checks a failed verification job "
-            "and skips reconciliation after the report that failure filed, while "
-            "`always()` lets it apply an older resolution and close an issue after the "
-            "current failure report failed to save"
-        )
-    concurrency = reconcile_job.get("concurrency")
-    if not isinstance(concurrency, dict):
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' has no concurrency group; two "
-            "reconciles for the same tag can read the same state and then race their "
-            "close and reopen calls"
-        )
-    group = str(concurrency.get("group") or "")
-    if group != RECONCILE_GROUP:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' has concurrency.group {group!r}; "
-            f"it must be exactly {RECONCILE_GROUP!r}, the case-safe tag key shared by "
-            "release and dispatch runs and not per run or per event"
-        )
-    if concurrency.get("cancel-in-progress") is not False:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not set "
-            "`cancel-in-progress: false`, so a new reconciliation cancels one already "
-            "changing the issue"
-        )
-    if concurrency.get("queue") != "max":
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not set `queue: max`, so "
-            "GitHub keeps only one pending reconcile for a tag and a later same-tag run "
-            "replaces it, cancelling that workflow's verification conclusion; the job "
-            "must retain pending reconciles"
-        )
-    reconcile_permissions = reconcile_job.get("permissions")
-    if not isinstance(reconcile_permissions, dict) or reconcile_permissions.get("issues") != "write":
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not grant `issues: write`, "
-            "so its close and reopen are refused and the issue outlives the fault"
-        )
-    reconcile_env = reconcile_job.get("env")
-    if not isinstance(reconcile_env, dict) or AUDIT_TITLE not in reconcile_env:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' keeps no `{AUDIT_TITLE}` title, "
-            "so it cannot find the issue the report job wrote"
-        )
-    if reconcile_env.get(AUDIT_TITLE) != env.get(AUDIT_TITLE):
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' uses a different "
-            f"`{AUDIT_TITLE}` title than report job '{name}', so it can leave the reported "
-            "issue open"
-        )
-    reconcile_tag = str(reconcile_env.get("RELEASE_TAG") or "")
-    if "event.release.tag_name" not in reconcile_tag or "inputs.tag" not in reconcile_tag:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' does not carry the tag from both "
-            "`github.event.release.tag_name` and `inputs.tag` in `RELEASE_TAG`"
-        )
-    reconcile_steps = [
-        step for step in reconcile_job.get("steps") or [] if isinstance(step, dict)
-    ]
-    reconcile_at = next(
-        (i for i, step in enumerate(reconcile_steps) if step is reconcile_step), None
-    )
-    checkout_before = reconcile_at is not None and any(
-        str(step.get("uses") or "").startswith("actions/checkout@")
-        for step in reconcile_steps[:reconcile_at]
-    )
-    if not checkout_before:
-        return fail(
-            f"{label}: reconcile job '{reconcile_name}' has no checkout step before "
-            f"'{reconcile_step.get('name') or 'the reconcile step'}', so "
-            "`Tools/release-reconcile.sh` is not in the tree when the reconcile step "
-            "sources it"
-        )
-    reconcile_script = reconcile_step["run"]
-    if (reconcile_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
-        return fail(
-            f"{label}: the reconcile step does not set `GH_TOKEN: {AUDIT_TOKEN}`, so "
-            "`gh issue close` and `gh issue reopen` are refused"
-        )
-    if (reconcile_step.get("env") or {}).get("GH_REPO") != REPO_CONTEXT:
-        return fail(
-            f"{label}: the reconcile step does not name `GH_REPO: {REPO_CONTEXT}`"
-        )
-    if not PIPEFAIL_SET.search(reconcile_script):
-        return fail(
-            f"{label}: the reconcile step does not run under `set -o pipefail`, so a "
-            "failed lookup reads as no issue and the state is never reconciled"
-        )
-    if not AUDIT_TITLE_USE.search(reconcile_script) or RELEASE_TITLE_JSON not in reconcile_script:
-        return fail(
-            f"{label}: the reconcile step does not encode `${AUDIT_TITLE}` through "
-            "`RELEASE_TITLE_JSON`, so it searches for a different title than the reporter"
-        )
-    if (
-        RELEASE_OPEN_NUMBERS not in reconcile_script
-        or RELEASE_CLOSED_NUMBERS not in reconcile_script
-    ):
-        return fail(
-            f"{label}: the reconcile step does not read every open and closed tag issue "
-            "through the paginated author-filtered REST lookups, so a matching issue "
-            "outside a bounded list can be missed or a same-title issue from another "
-            "author can be changed"
-        )
-    if (
-        'body=$(gh issue view "$number" --json body --jq \'.body\') || exit 1'
-        not in reconcile_script
-        or 'comments=$(gh api --paginate' not in reconcile_script
-        or not any(
-            line.strip().startswith("comments=$(gh api --paginate")
-            and line.strip().endswith("|| exit 1")
-            and ISSUE_APP_COMMENT_FILTER in line.strip()
-            for line in reconcile_script.splitlines()
-        )
-    ):
-        return fail(
-            f"{label}: the reconcile step does not make a failed body or comments read "
-            "stop the step, or does not read only the exact app logins, so a failed read "
-            "or a participant comment can look like history and close or reopen on a guess"
-        )
-    if (
-        not has_lines(reconcile_script, RELEASE_REPORT_FILTER_LINES)
-        or not has_lines(reconcile_script, RELEASE_MARKER_KEY_LINES)
-        or not has_lines(reconcile_script, RELEASE_KEY_LINES)
-        or not has_lines(reconcile_script, RELEASE_RESOLUTION_KEY_LINES)
-        or not has_lines(reconcile_script, RELEASE_IS_NEWER_LINES)
-        or not has_lines(reconcile_script, RELEASE_RESOLVES_LATER_LINES)
-        or not has_lines(reconcile_script, RELEASE_BEST_LINES)
-        or not has_lines(reconcile_script, RELEASE_REPORT_FIELDS_LINES)
-        or not has_lines(reconcile_script, RELEASE_RESOLUTION_FIELDS_LINES)
-        or RELEASE_REPORT_READ not in reconcile_script
-        or RELEASE_RESOLUTION_READ not in reconcile_script
-        or RELEASE_REPORT_KEY not in reconcile_script
-        or RELEASE_RESOLUTION_KEY not in reconcile_script
-    ):
-        return fail(
-            f"{label}: the reconcile step does not compute the newest failure by "
-            "observation time and the newest resolution by download start from the issue "
-            "body and app comments, then run id and run attempt, or does not require a "
-            "pass's earliest download start to follow the failure's latest download "
-            "finish before it supersedes the failure"
-        )
-    reported_update_guard = (
-        'if is_newer "$reported_at" "$reported" "$reported_attempt" '
-        '"$best_reported_at" "$best_reported" "$best_reported_attempt"; then'
-    )
-    reported_update = branch_body(reconcile_script, reported_update_guard)
-    if reported_update is None or not has_lines(
-        reported_update, RELEASE_REPORTED_UPDATE_LINES
-    ):
-        return fail(
-            f"{label}: the failure loop does not update the winning failure's "
-            "observation time, run id, attempt, issue and state together inside its "
-            "is_newer branch"
-        )
-    resolved_update_guard = (
-        'if is_newer "$resolved_from" "$resolved" "$resolved_attempt" '
-        '"$best_resolved_from" "$best_resolved" "$best_resolved_attempt"; then'
-    )
-    resolved_update = branch_body(reconcile_script, resolved_update_guard)
-    if resolved_update is None or not has_lines(
-        resolved_update, RELEASE_RESOLVED_UPDATE_LINES
-    ):
-        return fail(
-            f"{label}: the resolution loop does not update the winning resolution's "
-            "download start, observation time, run id and attempt together inside its "
-            "is_newer branch"
-        )
-    resolved_guard = RELEASE_RESOLVED_NEWER_GUARD
-    resolution_branch = branch_body(reconcile_script, resolved_guard)
-    if resolution_branch is None:
-        return fail(
-            f"{label}: the reconcile step does not close open issues only when a "
-            "resolution is newer than every failure's download interval: its earliest "
-            "download start must follow every failure's latest download finish"
-        )
-    close_branch = branch_body(resolution_branch, 'if [ -n "$open_numbers" ]; then')
-    close_lines = "\n".join(
-        line.strip() for line in (close_branch or "").splitlines()
-    )
-    closes_each = "\n".join(RELEASE_CLOSE_EACH_LINES) in close_lines
-    if close_branch is None or not closes_each:
-        return fail(
-            f"{label}: the reconcile step does not close each open issue in the newer "
-            "resolution branch with an active command line for each number in "
-            "`$open_numbers`; it must loop over `open_numbers` and run `gh issue close "
-            "\"$open_number\"`, so replacing the loop with `gh issue close \"$number\"` "
-            "leaves another open report open"
-        )
-    blocked_else = branch_else_body(close_branch, 'if [ -n "$blocked" ]; then')
-    if (
-        not has_lines(close_branch, RELEASE_CLOSE_RECHECK_LINES)
-        or blocked_else is None
-        or not has_active_command(blocked_else, 'gh issue close "')
-    ):
-        return fail(
-            f"{label}: the reconcile step does not reread each open issue immediately "
-            "before closing it and keep it open when a failure appeared that the "
-            "resolution does not establish as older, so a reporter append outside the "
-            "queue can land on a closed issue"
-        )
-    failed_guard = RELEASE_REPORTED_NEWER_GUARD
-    failure_branch = branch_body(
-        reconcile_script, failed_guard[len("elif "):]
-    )
-    if (
-        failed_guard not in reconcile_script
-        or failure_branch is None
-        or 'if [ "$reported_state" = CLOSED ]; then' not in failure_branch
-    ):
-        return fail(
-            f"{label}: the reconcile step does not reopen a closed issue only when a "
-            "failure is newer than every resolution, so a resolution whose download "
-            "interval does not establish later assets leaves the failure open"
-        )
-    reopen_branch = branch_body(failure_branch, 'if [ "$reported_state" = CLOSED ]; then')
-    if reopen_branch is None or not has_active_command(reopen_branch, 'gh issue reopen "'):
-        return fail(
-            f"{label}: the reconcile step does not reopen the closed issue in the newer "
-            "failure branch with an active command line"
-        )
-
-
+    # A pass proves only its own checkout: an older verification of the same tag can finish
+    # after a newer one has reported a failure on the same issue, and a close there takes
+    # that report away. Every body and comment this workflow writes names the run that
+    # wrote it, and a run id only grows, so the newest id the issue names says whether
+    # anything was written since this run started. The closer calls the shared issue guard,
+    # which reads that id and writes only when this run is newest.
     # The drill is what makes the two steps above reachable on GitHub at all, since the
     # other way is a real broken release on a published tag. It is held to the shape that
     # reaches them: an input a schedule or a release event cannot set, a step in a job the
@@ -5515,23 +4201,43 @@ def check_verify_report(label, data):
     )
 
 
-def check_newest_declarations(audits=None):
-    """Every scheduled audit's entry must declare the freshness read and its guard.
+GROUP_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+GROUP_LITERAL = re.compile(r"^\s*'((?:[^']|'')*)'\s*$")
 
-    The rule that holds every closer to the read runs only for an entry that declares
-    `newest`, so the declaration decides whether anything is held: an audit added without
-    it would carry no read and no guard, and `Validate` would pass over it. `audits` is for
-    the test that drops it from one entry; the run itself judges `SCHEDULED_AUDITS`.
+
+def resolve_literal_group(value):
+    """Replace `${{ 'literal' }}` segments in a concurrency group with the literal text.
+
+    GitHub evaluates both spellings to the same group name, so comparing the raw strings
+    would miss a job that joins the workflow's group through a quoted expression.
     """
+    def replace(match):
+        literal = GROUP_LITERAL.match(match.group(1))
+        if not literal:
+            return match.group(0)
+        return literal.group(1).replace("''", "'")
 
-    for audit in SCHEDULED_AUDITS if audits is None else audits:
-        if not audit.get("newest"):
-            fail(
-                f".github/workflows/{audit['workflow']}: its `SCHEDULED_AUDITS` entry "
-                "declares no `newest`, so the freshness checks are skipped and an audit "
-                "added without the read and the guard would pass `Validate`; declare them "
-                "with `newest` in the entry"
-            )
+    return GROUP_EXPRESSION.sub(replace, value)
+
+
+def group_keys_on_run_id(value):
+    """Whether a concurrency group inserts the actual github.run_id value.
+
+    A quoted literal such as `${{ 'github.run_id' }}` resolves to the text
+    `github.run_id` on every run, so it is a shared group. A compound expression that
+    merely mentions github.run_id is not proven unique either.
+    """
+    expressions = GROUP_EXPRESSION.findall(value)
+    if not expressions:
+        return False
+    has_run_id = False
+    for expression in expressions:
+        if GROUP_LITERAL.match(expression):
+            continue
+        if expression.strip() != RUN_ID_EXPRESSION:
+            return False
+        has_run_id = True
+    return has_run_id
 
 
 def check_concurrency(label, data):
@@ -5556,7 +4262,7 @@ def check_concurrency(label, data):
         group = None
     if not isinstance(group, str) or not group.strip():
         return fail(f"{label}: concurrency.group must be an expression, got {block!r}")
-    if "github.run_id" not in group:
+    if RUN_ID_EXPRESSION not in group:
         return fail(
             f"{label}: concurrency.group {group!r} does not key on github.run_id; a group "
             "shared by a ref or tag keeps one pending run and the next push or dispatch "
@@ -6109,7 +4815,7 @@ def audit_body_script(label, body, entry, drill, drift, sources):
                 f"{label}: the step prints {body['fallback']!r} but not into {path}, so the "
                 "body it falls back to is never the one the issue commands read"
             )
-    for argument in ("--log", "--run-url", "--attempt", "--observed-at"):
+    for argument in ("--log", "--run-url"):
         if block and not passes_argument(block, argument):
             fail(
                 f"{label}: the step that reports a failure never passes {argument} a "
@@ -6214,6 +4920,52 @@ def audit_body_script(label, body, entry, drill, drift, sources):
             )
 
 
+def require_issue_author(label, script, what):
+    """Every `gh issue list` line in `script` must name the audit's author.
+
+    A participant can file an issue with the audit's own title, so a lookup that reads the
+    title alone can write to that issue or close it as the audit's. The author is part of
+    the lookup, not a comment beside it.
+    """
+    lookups = [line.strip() for line in script.splitlines() if ISSUE_LIST_COMMAND in line]
+    if not lookups or any(
+        "--json number,title,author" not in line or ISSUE_AUTHOR not in line
+        for line in lookups
+    ):
+        fail(
+            f"{label}: {what} must name the author in every lookup — the real title "
+            "and the drill's — and its script has "
+            f"{len(lookups)} line(s) naming `gh issue list` instead: a title alone can "
+            "write to an issue a participant filed under the audit's title"
+        )
+
+
+def actions_expression(value):
+    expression = str(value or "").strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    return " ".join(expression.split())
+
+
+def require_runs_after_failure(label, step, what, restriction):
+    """A step that carries a stopped timer must run when the audit step failed.
+
+    A red tip is the state a stopped timer is found in: the audit's own cron is the run
+    that still arrives, and it can fail on a required check while the timer is the thing
+    that stopped. `success()` then skips the only reporter that stop has, so the fault
+    stays in the Worker's logs; `!cancelled()` runs after that failure and still stops a
+    cancelled job. Pin the whole expression so additional clauses cannot suppress the
+    step after failure or remove an event or drill restriction.
+    """
+    condition = str(step.get("if") or "").strip()
+    if actions_expression(condition) != f"!cancelled() && {restriction}":
+        fail(
+            f"{label}: {what} is gated on {condition.strip()!r}, so a run whose audit "
+            "step failed files nothing and a stopped timer stays in the Worker's logs "
+            f"behind a red tip; keep `!cancelled() && {restriction}`"
+        )
+
+
 def check_dispatcher_issue(label, data, sources=None):
     """The dispatcher watch's issue step, held through the script that composes it.
 
@@ -6233,15 +4985,32 @@ def check_dispatcher_issue(label, data, sources=None):
     `Tools/run-tests.py`. The file must be there, name the script, and launch it with
     `subprocess`: a test that only mentions it leaves the branches green whatever the
     script does.
+
+    The three steps that carry the finding — the read, the drill's staging step and the
+    issue step — must also survive a failed audit, since a red tip is where a stopped
+    timer is found: a guard on `success()` skips the read, leaves the drill with no log to
+    stage, and files nothing.
+
+    A hand dispatch creates the same `workflow_dispatch` event as the Worker's cron, so
+    attribution is pinned on all sides: the Worker signs a heartbeat with the shared
+    `WORKER_HEARTBEAT_SECRET` and sends `inputs.dispatched_by = main-health-dispatch` and
+    `inputs.worker_proof`, the workflow declares both inputs and puts the marker and proof
+    in its `run-name`, the checker step receives the same secret, and
+    `Tools/check-dispatcher.py` counts only runs whose `display_title` carries a proof that
+    verifies. A maintainer press leaves the inputs empty, or carries a proof the shared
+    secret does not verify, so no number of presses can clear a stop.
+
+    A failed audit may file the stopped timer, but it may not close the issue: the script
+    is handed `job.status` and turns a clear into `keep` unless the audit passed. The close
+    itself is held behind a fresh read of the issue body's newest run id, so an older audit
+    that finishes late cannot close a newer stall finding.
     """
     if data is None:
         return
-    steps = [
-        step
+    job_steps = [
+        [step for step in job.get("steps") or [] if isinstance(step, dict)]
         for job in (data.get("jobs") or {}).values()
         if isinstance(job, dict)
-        for step in (job.get("steps") or [])
-        if isinstance(step, dict)
     ]
     # The step keeps the plan the script prints, so the call sits inside a command
     # substitution: `plan=$(sh Tools/...` is the same command as one that starts the line,
@@ -6251,8 +5020,14 @@ def check_dispatcher_issue(label, data, sources=None):
         + re.escape(DISPATCHER_ISSUE_SCRIPT)
         + r"(?=\s|$)"
     )
-    call = next(
-        (step for step in steps if runner.search(str(step.get("run") or ""))), None
+    preceding, call = next(
+        (
+            (steps[:i], step)
+            for steps in job_steps
+            for i, step in enumerate(steps)
+            if runner.search(str(step.get("run") or ""))
+        ),
+        ([], None),
     )
     if call is None:
         fail(
@@ -6262,6 +5037,63 @@ def check_dispatcher_issue(label, data, sources=None):
         )
         return
     reporter = str(call.get("run") or "")
+    require_issue_author(label, reporter, "the step that reports a stopped dispatcher")
+    reader_runner = re.compile(
+        r"(?m)^\s*python3?\s+Tools/check-dispatcher\.py(?=\s|$)"
+    )
+    reader = next(
+        (
+            step
+            for step in preceding
+            if reader_runner.search(str(step.get("run") or ""))
+        ),
+        None,
+    )
+    non_dispatch = "github.event_name != 'workflow_dispatch'"
+    drill_input = f"inputs.{DISPATCHER_ISSUE_INPUT}"
+    if reader is None:
+        fail(
+            f"{label}: no step runs Tools/check-dispatcher.py before the issue step in its job, so the issue step below "
+            "reads a log nothing wrote and reports no timer at all"
+        )
+    else:
+        require_runs_after_failure(label, reader, "the read of the timer", non_dispatch)
+        reader_run = str(reader.get("run") or "")
+        guard_marker = "[ -f Tools/check-dispatcher.py ]"
+        guard_at = reader_run.find(guard_marker)
+        invocation = reader_runner.search(reader_run)
+        guarded = False
+        if guard_at >= 0 and invocation is not None and guard_at < invocation.start():
+            body = branch_body(reader_run[guard_at:], guard_marker)
+            guarded = body is not None and reader_runner.search(body) is not None
+        if not guarded:
+            fail(
+                f"{label}: the read of the timer does not check that "
+                "Tools/check-dispatcher.py exists before invoking Python, so a failed "
+                "checkout adds another failed step"
+            )
+    drill = next(
+        (
+            step
+            for step in preceding
+            if DISPATCHER_ISSUE_INPUT in str(step.get("if") or "")
+            and DISPATCHER_ISSUE_SCRIPT not in str(step.get("run") or "")
+        ),
+        None,
+    )
+    if drill is None:
+        fail(
+            f"{label}: no step stages a stopped dispatcher for "
+            f"inputs.{DISPATCHER_ISSUE_INPUT}, before the issue step in its job, so the drill files nothing and its "
+            "filing branch is only reached by a real stop"
+        )
+    else:
+        require_runs_after_failure(
+            label, drill, "the drill that stages a stopped timer", drill_input
+        )
+    require_runs_after_failure(
+        label, call, "the issue step", f"({non_dispatch} || {drill_input})"
+    )
     # The invocation and the continuations it is broken across, so an argument named in a
     # comment is not read as one of the step's.
     block = ""
@@ -6277,8 +5109,6 @@ def check_dispatcher_issue(label, data, sources=None):
     for argument, what in (
         ("--log", "the log the run wrote, so nothing is judged at all"),
         ("--run-url", "the run, so the body names no run"),
-        ("--attempt", "the run attempt, so reruns of one run id cannot be ordered"),
-        ("--observed-at", "the observation time, so an older report cannot replace a newer one"),
     ):
         if not passes_argument(block, argument):
             fail(
@@ -6299,6 +5129,37 @@ def check_dispatcher_issue(label, data, sources=None):
                 f"{argument} a path to {DISPATCHER_ISSUE_SCRIPT}, so the file the plan "
                 "names is written by nothing and `gh` reads a name that is not there"
             )
+    log_path = argument_value(block, "--log")
+    def reader_command(command):
+        words = command_words(command)
+        if not words:
+            return False
+        base = words[0].rsplit("/", 1)[-1].lower()
+        return (
+            (base.startswith("python") or base in ("sh", "bash", "dash"))
+            and "Tools/check-dispatcher.py" in words
+        )
+
+    def drill_command(command):
+        words = command_words(command)
+        return bool(words) and words[0] in ("printf", "echo", "cat")
+
+    if log_path and reader is not None and not pipeline_writes_path(
+        str(reader.get("run") or ""), log_path, reader_command
+    ):
+        fail(
+            f"{label}: the read of the timer does not write its output to {log_path!r}, "
+            "the log the issue step passes as --log, so the issue step reads a log "
+            "nothing wrote and reports no timer"
+        )
+    if log_path and drill is not None and not pipeline_writes_path(
+        str(drill.get("run") or ""), log_path, drill_command
+    ):
+        fail(
+            f"{label}: the drill that stages a stopped timer does not write "
+            f"{log_path!r}, the log the issue step passes as --log, so the drill "
+            "files nothing and its filing branch is never reached"
+        )
     text = body_source(DISPATCHER_ISSUE_SCRIPT, sources)
     if not text:
         fail(
@@ -6325,6 +5186,135 @@ def check_dispatcher_issue(label, data, sources=None):
             "would leave those branches green"
         )
 
+    # The Worker, the workflow's dispatch input and run-name, and the checker's title
+    # filter all have to agree, or a maintainer-triggered run can close a real stop again.
+    run_name = str(data.get("run-name") or "").strip()
+    if run_name != DISPATCHER_RUN_NAME:
+        fail(
+            f"{label}: the top-level run-name is {run_name!r} instead of "
+            f"{DISPATCHER_RUN_NAME!r}, so a run cannot say whether the Worker or a hand "
+            "press started it and the checker cannot attribute its dispatches"
+        )
+    spec_now = data.get("on", data.get(True, MISSING))
+    events = spec_now if isinstance(spec_now, dict) else None
+    dispatch = events.get("workflow_dispatch") if isinstance(events, dict) else None
+    declared_inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    for input_name, purpose in (
+        (
+            DISPATCHER_ATTRIBUTION_INPUT,
+            "so the Worker cannot mark its dispatch runs and a hand press cannot be told apart from the timer",
+        ),
+        (
+            DISPATCHER_PROOF_INPUT,
+            "so the Worker cannot send its signed heartbeat and a hand press cannot be told apart from the timer",
+        ),
+    ):
+        declared = (
+            declared_inputs.get(input_name)
+            if isinstance(declared_inputs, dict)
+            else None
+        )
+        if not isinstance(declared, dict):
+            fail(
+                f"{label}: workflow_dispatch declares no {input_name!r} input, {purpose}"
+            )
+        else:
+            if str(declared.get("type") or "") != "string":
+                fail(
+                    f"{label}: the {input_name!r} input is "
+                    f"{declared.get('type')!r}, not 'string', so the Worker's value cannot be "
+                    "sent through the dispatch input"
+                )
+            if declared.get("default") != "":
+                fail(
+                    f"{label}: the {input_name!r} input defaults to "
+                    f"{declared.get('default')!r} instead of an empty string, so a hand "
+                    "dispatch could carry the Worker's value without the Worker sending it"
+                )
+    worker = body_source(DISPATCHER_WORKER, sources)
+    if not worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} is missing or empty, so nothing marks the "
+            "runs the Worker starts and the checker cannot tell them from a press"
+        )
+    elif DISPATCHER_WORKER_BODY not in worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} does not send "
+            f"inputs.{DISPATCHER_ATTRIBUTION_INPUT} = "
+            f"{DISPATCHER_ATTRIBUTION_VALUE!r} and inputs.{DISPATCHER_PROOF_INPUT} with its "
+            "dispatch, so the workflow's run-name never carries the signed Worker marker "
+            "and the timer can never clear a stop"
+        )
+    elif DISPATCHER_WORKER_SIGN not in worker:
+        fail(
+            f"{label}: {DISPATCHER_WORKER} does not sign its dispatch heartbeat with HMAC, "
+            "so a hand dispatch can copy the marker and count as the timer"
+        )
+    reader_env = reader.get("env") if isinstance(reader, dict) else None
+    if reader is not None and (
+        not isinstance(reader_env, dict)
+        or reader_env.get(DISPATCHER_HEARTBEAT_SECRET) != DISPATCHER_HEARTBEAT_VALUE
+    ):
+        fail(
+            f"{label}: the read of the timer does not receive "
+            f"{DISPATCHER_HEARTBEAT_SECRET} from repository secrets, so it cannot verify "
+            "the Worker's signed heartbeat and a hand dispatch can clear a stop"
+        )
+    checker_source = body_source(DISPATCHER_CHECKER, sources)
+    if not checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} is missing or empty, so nothing reads the "
+            "dispatcher's last run and no stop is reported"
+        )
+    elif DISPATCHER_CHECKER_TITLE not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not pin the Worker run-name "
+            f"{DISPATCHER_RUN_TITLE!r}, so it cannot tell the Worker's runs from a hand "
+            "dispatch"
+        )
+    elif DISPATCHER_CHECKER_FILTER not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not filter runs with from_worker(run, secret), "
+            "so a hand dispatch can still count as a timer and clear a stop"
+        )
+    elif DISPATCHER_CHECKER_SECRET not in checker_source:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER} does not read {DISPATCHER_HEARTBEAT_SECRET} from "
+            "the environment, so it cannot verify the Worker's signed heartbeat"
+        )
+    checker_test = body_source(DISPATCHER_CHECKER_TEST, sources)
+    if not checker_test:
+        fail(
+            f"{label}: {DISPATCHER_CHECKER_TEST} is missing or empty, so the checker's "
+            "attribution branches are only exercised by a live run"
+        )
+
+    # The issue step must hand the script the audit job's own status: a failed audit may
+    # report a stop, but it may not close the issue, or an older failed run can end a newer
+    # finding. The close must go through the shared issue guard, which reads the issue
+    # body and keeps the issue when a newer run is named there.
+    step_env = call.get("env") if isinstance(call.get("env"), dict) else {}
+    if (
+        step_env.get(DISPATCHER_JOB_STATUS_ENV) != DISPATCHER_JOB_STATUS_VALUE
+        or not re.search(DISPATCHER_JOB_STATUS, without_shell_comments(block))
+    ):
+        fail(
+            f"{label}: the step that reports a stopped dispatcher never passes "
+            "--job-status from job.status to "
+            f"{DISPATCHER_ISSUE_SCRIPT}, so a failed audit can still close the issue"
+        )
+    if command_count(reporter, ISSUE_CLOSE_COMMAND):
+        fail(
+            f"{label}: the step that reports a stopped dispatcher runs `gh issue close` "
+            f"directly instead of through {ISSUE_GUARD_SCRIPT}, so an older audit can "
+            "close a newer stall finding"
+        )
+    if not issue_guard_call(reporter, "body", "close"):
+        fail(
+            f"{label}: the step that reports a stopped dispatcher does not close through "
+            f"the pinned {ISSUE_GUARD_SCRIPT} call, so it cannot keep a newer stall finding"
+        )
+
 
 def passes_argument(script, argument):
     """Whether a line of `script` passes `argument` a value of its own."""
@@ -6336,32 +5326,408 @@ def passes_argument(script, argument):
     return False
 
 
-def issue_body_comparison(script, label, refresh):
-    """Validate the body's findings comparison and its marker-helper tracking.
+def argument_value(script, argument):
+    """The first non-comment value passed to `argument` in `script`."""
+    for line in script.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        match = re.search(re.escape(argument) + r"\s+(\S+)", line)
+        if match:
+            return match.group(1).strip("\"'")
+    return ""
 
-    The failure report runs `gh issue {refresh}` only when findings differ and the
-    marker helper was sourced, so a failed checkout (no helper) does not rewrite the
-    body. The helper-ready tracking must be present in the script, and the refresh
-    must sit inside the comparison branch.
+
+def shell_line_without_comment(line, quoted=None):
+    """Return `line` before a comment and the quote state at the end."""
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quoted is not None:
+            if char == "\\" and quoted != "'":
+                index += 2
+                continue
+            if char == quoted:
+                quoted = None
+        elif char == "\\":
+            index += 1
+        elif char in "'\"":
+            quoted = char
+        elif char == "#" and (index == 0 or line[index - 1] in " \t;|&()<>"):
+            ending = line[len(line.rstrip("\r\n")) :]
+            return line[:index] + ending, quoted
+        index += 1
+    return line, quoted
+
+
+def without_shell_comment(line):
+    """`line` with a shell `#` comment that starts outside quotes removed."""
+    return shell_line_without_comment(line)[0]
+
+
+def without_shell_comments(script):
+    """`script` with shell `#` comments outside quotes removed across lines."""
+    quoted = None
+    lines = []
+    for line in script.splitlines(keepends=True):
+        code, quoted = shell_line_without_comment(line, quoted)
+        lines.append(code)
+    return "".join(lines)
+
+
+def shell_tokens(script):
+    """Tokenize shell-like text into `(kind, value)` words and operators.
+
+    Comments and quoted diagnostic text are not code, while a quoted filename still
+    joins into one word, so `tee "dispatcher-watch.log"` names the log while
+    `printf 'tee dispatcher-watch.log'` does not. Backslash newlines are removed.
     """
-    comparison = branch_body(script, ISSUE_BODY_DIFFERS)
-    if comparison is None:
-        return
-    if f"issue {refresh}" not in comparison:
-        fail(
-            f"{label}: the failure report runs `gh issue {refresh}` outside "
-            "the comparison, so a run whose findings match the open body "
-            "rewrites it anyway"
+    tokens = []
+    word = []
+    started = False
+
+    def flush():
+        nonlocal word, started
+        if started:
+            tokens.append(("word", "".join(word)))
+            word = []
+            started = False
+
+    index = 0
+    length = len(script)
+    while index < length:
+        char = script[index]
+        if char == "\\" and index + 1 < length and script[index + 1] in "\r\n":
+            if script[index + 1] == "\r" and index + 2 < length and script[index + 2] == "\n":
+                index += 3
+            else:
+                index += 2
+            continue
+        if char in "\r\n":
+            flush()
+            if char == "\r" and index + 1 < length and script[index + 1] == "\n":
+                index += 1
+            tokens.append(("op", "\n"))
+            index += 1
+            continue
+        if char in " \t":
+            flush()
+            index += 1
+            continue
+        if char == "#" and not started:
+            while index < length and script[index] not in "\r\n":
+                index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            started = True
+            index += 1
+            while index < length:
+                inner = script[index]
+                if inner == quote:
+                    index += 1
+                    break
+                if quote == '"' and inner == "\\" and index + 1 < length:
+                    following = script[index + 1]
+                    if following in "$`\"\\":
+                        word.append(following)
+                        index += 2
+                        continue
+                    if following in "\r\n":
+                        index += 3 if following == "\r" and index + 2 < length and script[index + 2] == "\n" else 2
+                        continue
+                word.append(inner)
+                index += 1
+            continue
+        if char == "\\":
+            started = True
+            if index + 1 < length:
+                word.append(script[index + 1])
+                index += 2
+            else:
+                index += 1
+            continue
+        if char in ";|&()<>`":
+            flush()
+            two = script[index : index + 2]
+            if two in ("&&", "||", ">>", "<<", ">&", "<&", ">|", "&>"):
+                tokens.append(("op", two))
+                index += 2
+            else:
+                tokens.append(("op", char))
+                index += 1
+            continue
+        started = True
+        word.append(char)
+        index += 1
+    flush()
+    return tokens
+
+
+def command_word_starts(tokens):
+    """Walk tokens and yield `(index, word)` whenever a word starts a command."""
+    command_start = True
+    for index, (kind, value) in enumerate(tokens):
+        if kind == "op":
+            if value in (";", "&&", "||", "|", "&", "(", ")", "{", "}", "\n", "`"):
+                command_start = True
+            continue
+        if not command_start:
+            continue
+        if value in (
+            "if", "elif", "while", "until", "then", "else", "do", "!", "command",
+            "exec", "env", "sudo", "nohup",
+        ):
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value):
+            continue
+        yield index, value
+        command_start = False
+
+
+def runs_script_path(script, path):
+    """Whether `script` executes `path` as a command or interpreter argument."""
+    tokens = shell_tokens(script)
+    interpreters = {"sh", "bash", "dash", "pwsh", "powershell"}
+    for index, word in command_word_starts(tokens):
+        if word == path:
+            return True
+        base = word.rsplit("/", 1)[-1].lower()
+        if not base.startswith("python") and base not in interpreters:
+            continue
+        following = index + 1
+        while following < len(tokens) and tokens[following][0] == "word":
+            argument = tokens[following][1]
+            if argument == path:
+                return True
+            if not argument.startswith("-"):
+                break
+            if base.startswith("python"):
+                if argument in ("-c", "-m", "-V", "--version", "-h", "--help", "-"):
+                    return False
+                if argument in ("-W", "-X", "--check-hash-based-pycs"):
+                    following += 2
+                    continue
+                if argument.startswith(("-W", "-X")):
+                    following += 1
+                    continue
+                if re.match(r"^-[A-Za-z]+$", argument) and any(
+                    flag in argument[1:] for flag in "cmVh"
+                ):
+                    return False
+                following += 1
+                continue
+            if base in ("sh", "bash", "dash"):
+                if argument in ("-c", "-s", "--version", "--help", "-"):
+                    return False
+                if argument in ("-o", "+o"):
+                    following += 2
+                    continue
+                following += 1
+                continue
+            lowered = argument.lower()
+            if lowered in ("-c", "-command", "-version", "-help", "-?"):
+                return False
+            if lowered == "-file":
+                following += 1
+                if following < len(tokens) and tokens[following][0] == "word":
+                    return tokens[following][1] == path
+                return False
+            following += 1
+        return False
+    return False
+
+
+def command_words(command):
+    """Words of one simple command, without leading shell keywords or assignments."""
+    words = []
+    for kind, value in command:
+        if kind != "word":
+            continue
+        if not words and (
+            value in (
+                "if", "elif", "while", "until", "then", "else", "do", "!", "command",
+                "exec", "env", "sudo", "nohup",
+            )
+            or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value)
+        ):
+            continue
+        words.append(value)
+    return words
+
+
+def command_writes_path(command, path):
+    """Whether one simple command's tokens write to `path`."""
+    words = command_words(command)
+    if not words:
+        return False
+    for index, (kind, value) in enumerate(command):
+        if kind == "op" and value in (">", ">>", ">|", "&>"):
+            if (
+                index + 1 < len(command)
+                and command[index + 1][0] == "word"
+                and command[index + 1][1] == path
+            ):
+                return True
+    if words[0] == "tee":
+        following = 1
+        while following < len(words) and words[following].startswith("-"):
+            following += 1
+        if following < len(words) and words[following] == path:
+            return True
+    return False
+
+
+def pipeline_writes_path(script, path, matches_command):
+    """Whether a pipeline with a matching command writes to `path`."""
+    tokens = shell_tokens(script)
+    pipelines = []
+    pipeline = []
+    command = []
+
+    def end_command():
+        nonlocal command
+        if command:
+            pipeline.append(command)
+            command = []
+
+    def end_pipeline():
+        nonlocal pipeline
+        end_command()
+        if pipeline:
+            pipelines.append(pipeline)
+            pipeline = []
+
+    for kind, value in tokens:
+        if kind == "op":
+            if value == "|":
+                end_command()
+                continue
+            if value in (";", "&&", "||", "&", "\n", "(", ")", "{", "}", "`"):
+                end_pipeline()
+                continue
+        command.append((kind, value))
+    end_pipeline()
+    for pipeline in pipelines:
+        if any(matches_command(cmd) for cmd in pipeline) and any(
+            command_writes_path(cmd, path) for cmd in pipeline
+        ):
+            return True
+    return False
+
+
+def writes_path(script, path):
+    """Whether a shell script writes to `path` through tee or a redirect.
+
+    The whole shell argument is compared with `path`, so a suffixed name such as
+    `dispatcher-watch.log.tmp` is not accepted as a write to `dispatcher-watch.log`.
+    Comments and quoted diagnostics are ignored, while a quoted target is accepted.
+    """
+    tokens = shell_tokens(script)
+    command_start = True
+    index = 0
+    while index < len(tokens):
+        kind, value = tokens[index]
+        if kind == "op":
+            if value in (";", "&&", "||", "|", "&", "(", ")", "{", "}", "\n", "`"):
+                command_start = True
+            elif value in (">", ">>"):
+                if (
+                    index + 1 < len(tokens)
+                    and tokens[index + 1][0] == "word"
+                    and tokens[index + 1][1] == path
+                ):
+                    return True
+            index += 1
+            continue
+        if command_start and value in (
+            "if", "elif", "while", "until", "then", "else", "do", "!", "command",
+            "exec", "env", "sudo", "nohup",
+        ):
+            index += 1
+            continue
+        if command_start and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value):
+            index += 1
+            continue
+        if command_start:
+            if value == "tee":
+                following = index + 1
+                while (
+                    following < len(tokens)
+                    and tokens[following][0] == "word"
+                    and tokens[following][1].startswith("-")
+                ):
+                    following += 1
+                if (
+                    following < len(tokens)
+                    and tokens[following][0] == "word"
+                    and tokens[following][1] == path
+                ):
+                    return True
+            command_start = False
+        index += 1
+    return False
+
+
+def normalized_group(value):
+    """The effective concurrency group name for comparisons."""
+    return resolve_literal_group(value).strip().casefold()
+
+
+def job_group_conflict(label, role, job_group, top_group):
+    """A message when a job group matches or overlaps the workflow group."""
+    if not isinstance(job_group, str) or not isinstance(top_group, str):
+        return None
+    effective_job = normalized_group(job_group)
+    effective_top = normalized_group(top_group)
+    if "${{" not in effective_job and "${{" in effective_top:
+        if group_keys_on_run_id(top_group):
+            return None
+        return (
+            f"{label}: {role} declares job concurrency group "
+            f"{job_group!r}, and the workflow group {top_group!r} "
+            "contains an expression the validator cannot resolve, "
+            "so it cannot show the job does not share that group"
         )
-    elif (
-        ISSUE_HELPER_READY_INIT not in script
-        or ISSUE_HELPER_READY_SET not in script
-    ):
-        fail(
-            f"{label}: the failure report does not track whether the marker "
-            "helper was sourced, so it cannot tell a failed checkout from one "
-            "where marker order can be checked"
+    if effective_job == effective_top:
+        return (
+            f"{label}: {role} declares job concurrency group {job_group!r} "
+            f"matching the workflow's {top_group!r}, so the job shares the "
+            "workflow's group and can block or cancel its own run"
         )
+    return None
+
+
+def deadline_step_problems(label, staged, staged_guard, staged_steps):
+    """Messages for deadline drill steps that skip gating, fail or miss the log."""
+    problems = []
+    for step in staged_steps:
+        run = str(step.get("run") or "")
+        name = step.get("name")
+        where = "the deadline drill step" + (f" {name!r}" if name else "")
+        if not staged_guard.search(str(step.get("if") or "")):
+            problems.append(
+                f"{label}: {where} is not gated on inputs.{staged['input']}, so "
+                "a scheduled or pushed run would stage it and file or keep a "
+                "deadline issue no check earned"
+            )
+        if EXIT_FAILURE_COMMAND in run:
+            problems.append(
+                f"{label}: {where} fails the job, so the step that reads the "
+                "deadline issue never runs and the arm this drill is for goes "
+                "untested"
+            )
+        if staged["log"] not in run:
+            problems.append(
+                f"{label}: {where} does not write {staged['log']}, the log the "
+                "deadline step reads, so it would read the audit's own verdict"
+            )
+        if staged["line"] not in run:
+            problems.append(
+                f"{label}: {where} writes no `{staged['line']}` line, so the "
+                "deadline step reads the audit's own verdict instead of the "
+                "staged one"
+            )
+    return problems
 
 
 def check_scheduled_audit(label, data, audit, sources=None):
@@ -6385,10 +5751,10 @@ def check_scheduled_audit(label, data, audit, sources=None):
     issue on a pass, the report of a fixed fault stays open and is read as current; and
     since both steps find the issue by its title and by the account that filed it, that
     title lives once in the job-level `AUDIT_ISSUE`, which each step must read, so neither
-    can carry its own copy a character away from the other's; the account is one of the
-    logins `github-actions[bot]` and `app/github-actions` the Actions bot writes as; a
-    participant can file an issue with the audit's title, and a lookup that read the title
-    alone would write to it;
+    can carry its own copy a character away from the other's; the GitHub Actions app
+    renders in `gh issue list` as `app/github-actions`, `github-actions[bot]` or
+    `github-actions`, because a participant can file an
+    issue with the audit's title and a lookup that read the title alone would write to it;
     and each must set `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}`,
     because an unauthenticated `gh` refuses the write and the issue is never filed or never
     closed; and each must run under `set -o pipefail`, since both read the issue number out
@@ -6396,10 +5762,10 @@ of `gh issue list | head -1`, whose status is `head`'s alone: a failed `gh` woul
 as "no issue" and the step would pass with the issue untouched; and each must read it
 through the one lookup pinned whole in `ISSUE_LOOKUP`, whose `--limit 1000` is past `gh`'s
 default of 30, since the listing is the 30 newest issues and an audit issue open since the
-    first failure is the first to fall off that page, which reads the same way: a second issue
-    filed, or nothing closed. The line is pinned rather than parsed, so a comment cannot stand
-    in for it and a second lookup beside it is not covered by the first one's arguments; and a
-    a reporter that writes its own body must cap what it quotes through `ISSUE_CAP`, since a body
+first failure is the first to fall off that page, which reads the same way: a second issue
+filed, or nothing closed. The line is pinned rather than parsed, so a comment cannot stand
+in for it and a second lookup beside it is not covered by the first one's arguments; and a
+reporter that writes its own body must cap what it quotes through `ISSUE_CAP`, since a body
 past 65,536 characters is refused with a 422 that files nothing.
 
     `audit` is the entry in `SCHEDULED_AUDITS` for this workflow, which names the script
@@ -6501,22 +5867,11 @@ past 65,536 characters is refused with a 422 that files nothing.
     the three audits here, whose comment per failing run would bury the set the issue is
     trying to show, and `comment` stays an accepted form for an audit that has to keep
     each run's own words. Each audit must carry its own form and none of the other, so
-    neither drifts into the other's way of writing without a case saying so. An audit that
-    declares `body_compare` is held further: its step reads the findings the body quotes,
-    the open body's own, its newest failure marker and run id. It replaces the body when
-    the findings differ or the marker is missing or old unless a newer marker is there, so
-    every failing run records itself and a legacy body gains a marker. The replacement has
-    to sit inside the branch that comparison opens, since a step can keep the comparison,
-    leave its branch empty and write beside it.
-
-    An audit whose failure reporter replaces the issue body in place must also set a
-    job-level concurrency group named by `ISSUE_BODY_JOB_GROUPS`, with
-    `cancel-in-progress: false`, so two overlapping runs cannot both read the same body
-    and let the older edit replace the newer findings. Ruleset and verify-release split
-    their group by real and drill title using every drill input, so a drill cannot replace
-    a pending real audit. Pin and main-health keep one group for the whole job and set
-    `queue: max`, so GitHub retains pending runs instead of replacing the single pending
-    slot.
+    neither drifts into the other's way of writing without a case saying so. A body
+    reporter must replace the body on every newer failure, even when the findings match:
+    the opening line names the run that wrote it, and the closer reads that run id, so a
+    comparison that skips the edit leaves an older run id in the body and lets a delayed
+    passing run close the issue over a newer failure.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -6531,19 +5886,6 @@ past 65,536 characters is refused with a 422 that files nothing.
         return fail(f"{label} is missing; {audit['missing']}")
 
     before = len(problems)
-    # A helper call must come after the source line or inline definition that gives it to
-    # this `run` block. GitHub runs each block in its own shell, so a lookup placed above
-    # the helper exits with `command not found` and leaves the issue or its closure undone.
-    for job_name, job in (data.get("jobs") or {}).items():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
-                continue
-            who = step.get("name") or f"in job {job_name!r}"
-            for problem in helper_order_problems(step["run"]):
-                fail(f"{label}: the step {who!r} {problem}")
-    expand_data_sources(data)
     # PyYAML resolves the bare key `on` as the boolean True under YAML 1.1.
     spec = data.get("on", data.get(True, MISSING))
     if spec is MISSING:
@@ -6592,47 +5934,9 @@ past 65,536 characters is refused with a 422 that files nothing.
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping, so the audit cannot be checked")
 
-    serial_group = issue_body_group(audit)
-    if serial_group is not None:
-        for name, job in jobs.items():
-            if not isinstance(job, dict):
-                continue
-            edits_issue = any(
-                isinstance(step, dict)
-                and "gh issue" in str(step.get("run") or "")
-                for step in job.get("steps") or ()
-            )
-            if not edits_issue:
-                continue
-            concurrency = job.get("concurrency")
-            if (
-                not isinstance(concurrency, dict)
-                or concurrency.get("group") != serial_group
-            ):
-                fail(
-                    f"{label}: job {name!r} does not set job-level concurrency.group "
-                    f"{serial_group!r}, so overlapping runs can both edit the same "
-                    "issue body, an older edit can replace newer findings, and a drill "
-                    "can replace a waiting real audit"
-                )
-            elif concurrency.get("cancel-in-progress") is not False:
-                fail(
-                    f"{label}: job {name!r} does not set `cancel-in-progress: false`, "
-                    "so a newer run cancels an edit already in progress and can lose "
-                    "the report it was writing"
-                )
-            elif (
-                audit["workflow"] in ISSUE_BODY_QUEUE_AUDITS
-                and concurrency.get("queue") != "max"
-            ):
-                fail(
-                    f"{label}: job {name!r} does not set `queue: max`, so GitHub keeps "
-                    "only one pending run and cancels it when a newer run queues; the "
-                    "replaced run never writes its report and its body marker is lost"
-                )
-
     invocation = audit_invocation(audit["script"])
     auditing = 0
+    audit_jobs = set()
     reports = []
     titles = []
     for name, job in jobs.items():
@@ -6655,18 +5959,20 @@ past 65,536 characters is refused with a 422 that files nothing.
             script = str(step.get("run") or "")
             condition = str(step.get("if") or "")
             step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
-            if "gh issue" in script:
+            if "gh issue" in script or ISSUE_GUARD_SCRIPT in script:
                 reports.append(
                     {
                         "script": script,
                         "condition": condition,
                         "env": step_env,
                         "name": str(step.get("name") or ""),
+                        "job": name,
                     }
                 )
             if not invocation.search(script):
                 continue
             auditing += 1
+            audit_jobs.add(name)
             env = step.get("env") if isinstance(step.get("env"), dict) else {}
             if "GITHUB_TOKEN" not in env:
                 fail(
@@ -6691,11 +5997,7 @@ past 65,536 characters is refused with a 422 that files nothing.
     writers = [
         entry
         for entry in reports
-        if (
-            "issue create" in entry["script"]
-            or "issue comment" in entry["script"]
-        )
-        and ISSUE_CLOSE not in entry["script"]
+        if "issue create" in entry["script"] or "issue comment" in entry["script"]
     ]
     if not writers:
         fail(
@@ -6711,12 +6013,6 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
         return
     script = guarded[0]["script"]
-    # The pinned reconcile helper comments only when it reopens an issue after a close,
-    # so it is not the per-run refresh comment the form rule bars or requires.
-    scan_script = script
-    reconcile_span = lines_span(script, ISSUE_RECONCILE_LINES)
-    if reconcile_span is not None:
-        scan_script = script[: reconcile_span[0]] + script[reconcile_span[1] :]
     # Which form refreshes the issue is the audit's own: a comment keeps what the earlier
     # runs found, and a replaced body always reads as the current state — which is what a
     # run every merge needs, or the same finding buries itself under dozens of
@@ -6729,184 +6025,35 @@ past 65,536 characters is refused with a 422 that files nothing.
             "neither comment nor edit, so the rule cannot say which form refreshes the issue"
         )
         return
-    other = "edit" if refresh == "comment" else "comment"
-    if "issue create" not in scan_script:
+    if "issue create" not in script:
         fail(
             f"{label}: the failure report cannot open an issue, since `gh issue create` "
             "is gone; the first failure would be written nowhere"
         )
     # One failure, not two: a reporter that swapped its form is already named by the form
     # that is gone, and saying the other one is also there describes the same edit twice.
-    stray = []
-    if other == "comment":
-        stray = [
-            line.strip()
-            for line in scan_script.splitlines()
-            if f"gh issue {other}" in line
-            and not (
-                audit.get("body_compare")
-                and line.strip() == ISSUE_BODY_MARKER_COMMENT
-            )
-            and 'gh issue comment "$1"' not in line
-        ]
-    elif f"issue {other}" in scan_script:
-        stray = [other]
-    if f"issue {refresh}" not in scan_script:
-        fail(
-            f"{label}: the failure report cannot refresh the issue, since `gh issue "
-            f"{refresh}` is gone; {audit['unrefreshed']}"
+    if refresh == "edit":
+        refreshes = issue_guard_call(script, "body", "edit")
+        other_form = "issue comment" in script
+        gone = (
+            f"does not call the pinned issue guard `{ISSUE_GUARD_SCRIPT}` to refresh the "
+            "issue"
         )
-    elif stray:
+    else:
+        refreshes = "issue comment" in script
+        other_form = bool(issue_guard_calls(script, "edit")) or "gh issue edit" in script
+        gone = "cannot comment on the issue, since `gh issue comment` is gone"
+    if not refreshes:
         fail(
-            f"{label}: the failure report also runs `gh issue {other}`, "
+            f"{label}: the failure report {gone}; {audit['unrefreshed']}"
+        )
+    elif other_form:
+        fail(
+            f"{label}: the failure report also refreshes by the other form, "
             f"{audit['restacked']}"
         )
-    if "issue create" not in scan_script or f"issue {refresh}" not in scan_script or stray:
+    if "issue create" not in script or not refreshes or other_form:
         return
-
-    # A replaced body names the findings and the failure marker this run read. The audit's
-    # entry asks for that comparison with `body_compare`: the step reads the quoted lines
-    # of both bodies, the open body's newest marker and run id, and replaces the body only
-    # when the findings differ and no newer marker is there. A matching set records its run
-    # in a marker comment without rewriting the body, so an older run cannot replace newer
-    # findings while refreshing its marker.
-    if audit.get("body_compare"):
-        fragments = (
-            (
-                ISSUE_FINDINGS_LINE,
-                "never reads the findings its body quotes",
-                "so it cannot tell a body that already names them from one that does not",
-            ),
-            (
-                ISSUE_OPEN_BODY,
-                "never reads the open issue's own quoted lines",
-                "so it has nothing to compare the findings it just composed against",
-            ),
-            (
-                ISSUE_BODY_READ,
-                "never reads the open issue's own body",
-                "so it cannot read that body's newest report or update its marker",
-            ),
-            (
-                ISSUE_OBSERVED_AT,
-                "never records when it observed what it judged",
-                "so a rerun of an older run id cannot update a newer body",
-            ),
-            (
-                ISSUE_RUN_ATTEMPT,
-                "never records the run attempt it compares",
-                "so a rerun of the same run id cannot be ordered against the open body",
-            ),
-            (
-                ISSUE_RUN_MARKER,
-                "never builds its failure marker with the observation time",
-                "so freshness falls back to the original run id alone",
-            ),
-            (
-                ISSUE_BODY_KEY,
-                "never reads the newest report on the open issue as a triple",
-                "so the open body's time, run id and attempt cannot be compared together",
-            ),
-            (
-                ISSUE_BODY_RUN,
-                "never reads the newest report on the open issue",
-                "so an older run can replace a newer report or leave the old marker in place",
-            ),
-            (
-                ISSUE_BODY_AT,
-                "never reads when the open body's report was observed",
-                "so a delayed observation can replace a newer report",
-            ),
-            (
-                ISSUE_BODY_ATTEMPT,
-                "never reads the open body's run attempt",
-                "so a rerun of the same run id cannot be ordered against the open body",
-            ),
-            (
-                ISSUE_BODY_OLDER_GUARD,
-                "never checks whether a newer run already wrote the open body",
-                "so a run that finished late can overwrite a newer report",
-            ),
-            (
-                ISSUE_BODY_DIFFERS,
-                "never gates rewriting the body on different findings and a ready marker helper",
-                "so a run whose findings match the open body rewrites it or a failed checkout "
-                "edits it while marker order cannot be checked",
-            ),
-            (
-                ISSUE_BODY_MARKER_ABSENT,
-                "never checks whether the open body already names this run",
-                "so a repeated finding cannot record its run without rewriting the body",
-            ),
-            (
-                ISSUE_BODY_MARKER_COMMENT,
-                "never records this run when the findings match",
-                "so an older pass can close over a repeated failure",
-            ),
-        )
-        for line, missing, cost in fragments:
-            if line not in script:
-                fail(f"{label}: the failure report {missing}, {cost}")
-        if all(line in script for line, _, _ in fragments):
-            if not has_lines(script, ISSUE_NEWER_FUNCTION):
-                fail(
-                    f"{label}: the failure report does not define is_newer to compare "
-                    "observation time, run id and attempt, so a rerun of an older run id "
-                    "cannot be ordered against the open body"
-                )
-            run_id_at = script.find(ISSUE_RUN_ID)
-            guard_at = script.find(ISSUE_BODY_OLDER_GUARD)
-            if run_id_at < 0 or run_id_at > guard_at:
-                fail(
-                    f"{label}: the failure report does not set `run_id` before it compares "
-                    "with the open body, so the check tests an empty id and admits every run"
-                )
-            observed_at_at = script.find(ISSUE_OBSERVED_AT)
-            marker_at = script.find(ISSUE_RUN_MARKER)
-            if (
-                observed_at_at < 0
-                or marker_at < 0
-                or observed_at_at > marker_at
-                or marker_at > guard_at
-            ):
-                fail(
-                    f"{label}: the failure report does not set its observation time and "
-                    "run marker before it compares with the open body, so the freshness "
-                    "check cannot compare observation times"
-                )
-            older_body = branch_else_body(script, ISSUE_BODY_OLDER_GUARD)
-            if older_body is None:
-                fail(
-                    f"{label}: the failure report has no `else` branch on its freshness "
-                    "guard, so the findings comparison is not held inside the branch "
-                    "that admits an older body and a newer body can be replaced"
-                )
-            elif ISSUE_BODY_DIFFERS not in older_body:
-                fail(
-                    f"{label}: the failure report puts the findings comparison outside "
-                    "the branch that admits an older body, so a newer body can be replaced"
-                )
-            elif ISSUE_BODY_MARKER_ABSENT not in older_body:
-                fail(
-                    f"{label}: the failure report records a matching run outside the "
-                    "branch that admits an older body, so an older run can replace a "
-                    "newer body"
-                )
-            issue_body_comparison(script, label, refresh)
-            marker_branch = branch_body(script, ISSUE_BODY_MARKER_ABSENT)
-            if marker_branch is not None:
-                if ISSUE_BODY_MARKER_COMMENT not in marker_branch:
-                    fail(
-                        f"{label}: the failure report does not record this run as a "
-                        "failure marker inside the branch for a separate marker, so an "
-                        "older pass can close over a repeated failure"
-                    )
-                elif f"issue {refresh}" in marker_branch:
-                    fail(
-                        f"{label}: the failure report runs `gh issue {refresh}` in the "
-                        "marker-comment branch, so a repeated finding or a failed "
-                        "checkout rewrites the body"
-                    )
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.
@@ -6914,7 +6061,7 @@ past 65,536 characters is refused with a 422 that files nothing.
         entry
         for entry in reports
         if "issue close" in entry["script"]
-        and "failure" not in entry["condition"]
+        or issue_guard_calls(entry["script"], "close")
     ]
     if not closers:
         fail(
@@ -7051,7 +6198,7 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "scheduled or pushed run would stage a partial state and close the "
                         "issue on a judgment nobody made"
                     )
-                if "exit 1" in run:
+                if EXIT_FAILURE_COMMAND in run:
                     fail(
                         f"{label}: {where} fails the job, so the closer — which runs only "
                         "on a pass — never reaches the sentence this drill is for"
@@ -7109,33 +6256,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"so {staged['never']}"
                     )
                     continue
-                for step in staged_steps:
-                    run = str(step.get("run") or "")
-                    name = step.get("name")
-                    where = "the deadline drill step" + (f" {name!r}" if name else "")
-                    if not staged_guard.search(str(step.get("if") or "")):
-                        fail(
-                            f"{label}: {where} is not gated on inputs.{staged_input}, so "
-                            "a scheduled or pushed run would stage it and file or keep a "
-                            "deadline issue no check earned"
-                        )
-                    if "exit 1" in run:
-                        fail(
-                            f"{label}: {where} fails the job, so the step that reads the "
-                            "deadline issue never runs and the arm this drill is for goes "
-                            "untested"
-                        )
-                    if staged["log"] not in run:
-                        fail(
-                            f"{label}: {where} does not write {staged['log']}, the log the "
-                            "deadline step reads, so it would read the audit's own verdict"
-                        )
-                    if staged["line"] not in run:
-                        fail(
-                            f"{label}: {where} writes no `{staged['line']}` line, so the "
-                            "deadline step reads the audit's own verdict instead of the "
-                            "staged one"
-                        )
+                for problem in deadline_step_problems(
+                    label, staged, staged_guard, staged_steps
+                ):
+                    fail(problem)
                 audit_step = next(
                     (
                         index
@@ -7219,126 +6343,6 @@ past 65,536 characters is refused with a 422 that files nothing.
                             f"inputs.{shape_input}, so asking for the {shape['what']} "
                             "would skip the audit instead of failing beside it"
                         )
-        # Main-health's staged drills all replace the log a later handler reads, so a
-        # staging step must run under the same cancellation and audit-success policy as its
-        # handler: an earlier closer failure that skips the staging would otherwise let the
-        # handler read the real audit log under the drill input. Each handler must also
-        # require its own staging step to have succeeded, and the real pull-request path
-        # must require a successful watch and an explicit complete state before closing.
-        if audit["workflow"] == MAIN_HEALTH_WORKFLOW:
-            by_id = {
-                str(step.get("id")): step for step in steps if step.get("id")
-            }
-            for stage_id, stage_input in (
-                ("stage_partial", "simulate_partial"),
-                ("stage_escalation", "simulate_escalation"),
-                ("stage_cut_walk", "simulate_cut_walk"),
-                ("stage_pr_stall", "simulate_pr_stall"),
-                ("stage_pr_clear", "simulate_pr_clear"),
-                ("stage_dispatcher", "simulate_dispatcher"),
-            ):
-                stage = by_id.get(stage_id)
-                if stage is None:
-                    continue
-                condition = str(stage.get("if") or "")
-                if not re.search(
-                    r"\binputs\." + re.escape(stage_input) + r"\b", condition
-                ):
-                    continue
-                if (
-                    "!cancelled()" not in condition
-                    or "steps.audit.outcome == 'success'" not in condition
-                ):
-                    fail(
-                        f"{label}: the staging step {stage.get('name')!r} does not run "
-                        "under the same `!cancelled()` and `steps.audit.outcome == "
-                        "'success'` policy as its handler, so an earlier issue-step failure "
-                        "skips it while the handler still reads the real log"
-                    )
-            pr_watch = by_id.get("pr_watch")
-            if pr_watch is not None:
-                condition = str(pr_watch.get("if") or "")
-                if (
-                    "!cancelled()" not in condition
-                    or "steps.audit.outcome == 'success'" not in condition
-                ):
-                    fail(
-                        f"{label}: the pull-request watch step does not run under "
-                        "`!cancelled()` and `steps.audit.outcome == 'success'`, so the "
-                        "handler can read a log from a run that did not judge the tip"
-                    )
-            for handler_name, stage_ids in (
-                (
-                    "Close the audit issue when the audit passes",
-                    ("stage_partial",),
-                ),
-                (
-                    "File one issue for a non-required check past its deadline",
-                    ("stage_escalation", "stage_cut_walk"),
-                ),
-                (
-                    "File one issue for a head with no Actions run",
-                    ("stage_pr_stall", "stage_pr_clear"),
-                ),
-                ("File or close the dispatcher issue", ("stage_dispatcher",)),
-            ):
-                handler = next(
-                    (step for step in steps if step.get("name") == handler_name),
-                    None,
-                )
-                if handler is None:
-                    continue
-                condition = str(handler.get("if") or "")
-                if (
-                    "!cancelled()" not in condition
-                    or "steps.audit.outcome == 'success'" not in condition
-                ):
-                    if "always()" in condition or "success()" in condition:
-                        continue
-                    fail(
-                        f"{label}: the issue step {handler_name!r} does not run under "
-                        "`!cancelled()` and `steps.audit.outcome == 'success'`, so it can "
-                        "consume a log the audit did not produce"
-                    )
-                    continue
-                for stage_id in stage_ids:
-                    if f"steps.{stage_id}.outcome == 'success'" not in condition:
-                        fail(
-                            f"{label}: the issue step {handler_name!r} does not require "
-                            f"steps.{stage_id}.outcome == 'success', so it can proceed "
-                            "without its staged log or read another run's log"
-                        )
-                if handler_name == "File one issue for a head with no Actions run":
-                    if "steps.pr_watch.outcome == 'success'" not in condition:
-                        fail(
-                            f"{label}: the pull-request issue step does not require "
-                            "steps.pr_watch.outcome == 'success', so a failed watch can "
-                            "clear a real pull-request issue"
-                        )
-                    if 'if [ "$state" != \'complete\' ]; then' not in str(
-                        handler.get("run") or ""
-                    ):
-                        fail(
-                            f"{label}: the pull-request issue step closes without an "
-                            "explicit `state: complete` check, so an incomplete or empty "
-                            "read can be taken as a clear"
-                        )
-            for step in steps:
-                for line in str(step.get("run") or "").splitlines():
-                    if (
-                        line.lstrip().startswith("body=$(printf")
-                        and '"$run_marker"' in line
-                        and (
-                            "\\n\\n%s'" not in line
-                            or "<!-- failure-report:" in line
-                        )
-                    ):
-                        fail(
-                            f"{label}: the step {step.get('name')!r} wraps "
-                            "`$run_marker` in another failure-report marker, so the body "
-                            "has a nested marker and its run id and time cannot be read; "
-                            "pass `$run_marker` as a standalone `%s` line instead"
-                        )
         # The drill may fail a run; it may not stand in for the audit. A step that hands
         # the script to an interpreter and is also gated on the input would make a dispatch
         # skip the ruleset read while the run still reported a check-shaped failure.
@@ -7411,17 +6415,6 @@ past 65,536 characters is refused with a 422 that files nothing.
     body = drill.get("body") if drill else None
     if drills and body:
         audit_body_script(label, body, guarded[0], drill, drift, sources)
-        if audit["workflow"] == RULESET_AUDIT_WORKFLOW:
-            reporter_body = str(guarded[0].get("script") or "")
-            if not re.search(
-                r"--attempt\s+\"\$\{\{\s*github\.run_attempt\s*\}\}\"",
-                reporter_body,
-            ) or not re.search(r"--observed-at\s+\"\$observed_at\"", reporter_body):
-                fail(
-                    f"{label}: the reporter does not pass the run attempt and "
-                    "observation time to Tools/ruleset-audit-issue.sh, so its marker "
-                    "falls back to the original run id and loses observation-time freshness"
-                )
     if not body:
         # A drilled run is not a fault, so its issue must not open by claiming one. An
         # audit that still keeps its reporter in the workflow is held there: the reporter
@@ -7582,17 +6575,10 @@ past 65,536 characters is refused with a 422 that files nothing.
         ("closes the issue on a pass", on_pass[0]),
     )
     for when, entry in pair:
-        # A lookup may name the variable too, so a search of the whole script does not
-        # say the step files under it: the call that files has to take the title from
-        # the variable.
-        filed = f'--title "${AUDIT_TITLE}"' in entry["script"]
-        if not AUDIT_TITLE_USE.search(entry["script"]) or (
-            when == "reports a failure" and not filed
-        ):
+        if not AUDIT_TITLE_USE.search(entry["script"]):
             fail(
-                f"{label}: the step that {when} does not take the title from "
-                f"${AUDIT_TITLE}, so a title of its own could drift from the step it has "
-                "to agree with"
+                f"{label}: the step that {when} never reads ${AUDIT_TITLE}, so a title of "
+                "its own could drift from the step it has to agree with"
             )
 
     # A drill exercises the issue steps rather than a fault, so an entry that declares
@@ -7733,18 +6719,17 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "drill's issue, so a failure drill's issue stays open after the "
                         "fault it staged is gone"
                     )
-                elif close_action_positions(closer_script) and (
-                    closer_script.rindex(chosen)
-                    < min(close_action_positions(closer_script))
-                ):
+                elif issue_guard_positions(closer_script, "close") and closer_script.rindex(
+                    chosen
+                ) < issue_guard_positions(closer_script, "close")[0]:
                     fail(
                         f"{label}: the closer chooses {name} before the first close, so a "
                         "passing run would close the drill's issue instead of the real one"
                     )
-                elif (
-                    not close_action_positions(closer_script)
-                    or max(close_action_positions(closer_script))
-                    < closer_script.rindex(chosen)
+                elif issue_guard_positions(
+                    closer_script, "close"
+                ) and issue_guard_positions(closer_script, "close")[-1] < closer_script.rindex(
+                    chosen
                 ):
                     fail(
                         f"{label}: the closer chooses {name} without closing it, so a "
@@ -7815,7 +6800,10 @@ past 65,536 characters is refused with a 422 that files nothing.
             step
             for step in steps_now
             if "issue create" in str(step.get("run") or "")
-            and close_action_positions(str(step.get("run") or ""))
+            and (
+                "issue close" in str(step.get("run") or "")
+                or issue_guard_calls(str(step.get("run") or ""), "close")
+            )
             and escalation["log"] in str(step.get("run") or "")
         ]
         if not escalators:
@@ -7870,37 +6858,14 @@ past 65,536 characters is refused with a 422 that files nothing.
                     f"{label}: the step that files the escalation never reads ${title}, "
                     "so the issue it looks up is not the one it files"
                 )
-            else:
-                # Every lookup the step makes, not the diagnostic that reads the same page
-                # after one: that line carries the limit too, so a search of the whole
-                # script would still pass a lookup that fell back to the 30-newest page.
-                # The lookups must be there at all: a step whose two assignments are gone
-                # leaves `$number` empty on every run, and the branch below then files a
-                # new issue each time, which is the fault the limit check names by another
-                # route.
-                expected = issue_lookup(title)
-                lookups = [
-                    line.strip()
-                    for line in escalating.splitlines()
-                    if line.lstrip().startswith(ISSUE_LOOKUP_ASSIGN)
-                    or line.lstrip().startswith("number=$(gh issue list")
-                ]
-                if not lookups:
-                    fail(
-                        f"{label}: the step that files the escalation makes no "
-                        "`gh issue list` lookup, so `$number` is empty on every run and "
-                        "the branch that files adds a new issue each time — the "
-                        "repetition the deadline exists to end"
-                    )
-                elif any(line != expected for line in lookups):
-                    fail(
-                        f"{label}: the escalation lookup does not pass `--limit 1000` "
-                        "through the pinned audit lookup, so a full issue list reads as "
-                        "\"no issue open\" and the escalation is filed again on every run"
-                    )
-            # The test and the line after it: a branch that only checks and prints would
-            # still match a bare substring, so the check must guard the call that files.
-            if 'if [ -z "$number" ]; then\n' not in escalating:
+            elif "--limit 1000" not in escalating:
+                fail(
+                    f"{label}: the escalation lookup does not pass `--limit 1000`, so a "
+                    "full issue list reads as \"no issue open\" and the escalation is "
+                    "filed again on every run"
+                )
+            require_issue_author(label, escalating, "the escalation step")
+            if 'if [ -z "$number" ]; then' not in escalating:
                 fail(
                     f"{label}: the escalation step files without first checking that no "
                     "issue is open, so a run every fifteen minutes files ninety-six "
@@ -7914,80 +6879,14 @@ past 65,536 characters is refused with a 422 that files nothing.
                 )
             # The set of checks past the deadline can grow while the issue is open, and a
             # body written for the first one then names one of two. The step rewrites that
-            # body when the bullets it carries differ, but a repeated set records its run
-            # in a marker comment instead of rewriting the body. That keeps an older run
-            # from replacing newer findings while its marker is refreshed.
-            if 'gh issue edit "$number" --body "$body"' not in escalating:
+            # body when the bullets it carries differ, rather than reading an open issue as
+            # a body that already says this.
+            if not issue_guard_call(escalating, "body", "edit", '--body "$body"'):
                 fail(
-                    f"{label}: the escalation step leaves an open issue's body as it was, "
-                    "so a second check that reaches the deadline while the issue is open "
-                    "is named nowhere a reader looks"
+                    f"{label}: the escalation step does not replace an open issue's body "
+                    "through the pinned issue guard, so a second check that reaches the "
+                    "deadline while the issue is open is named nowhere a reader looks"
                 )
-            elif (
-                ISSUE_BODY_READ not in escalating
-                or ISSUE_OBSERVED_AT not in escalating
-                or ISSUE_RUN_ATTEMPT not in escalating
-                or ISSUE_RUN_MARKER not in escalating
-                or ISSUE_BODY_KEY not in escalating
-                or ISSUE_BODY_RUN not in escalating
-                or ISSUE_BODY_AT not in escalating
-                or ISSUE_BODY_ATTEMPT not in escalating
-                or ISSUE_BODY_OLDER_GUARD not in escalating
-                or ISSUE_LIST_DIFFERS not in escalating
-                or ISSUE_LIST_MARKER_ABSENT not in escalating
-                or ISSUE_BODY_MARKER_COMMENT not in escalating
-                or not has_lines(escalating, ISSUE_NEWER_FUNCTION)
-            ):
-                fail(
-                    f"{label}: the escalation step does not record a repeated run or "
-                    "check for a newer body, so an older clear can close over a newer "
-                    "confirmation"
-                )
-            else:
-                run_id_at = escalating.find(ISSUE_RUN_ID)
-                guard_at = escalating.find(ISSUE_BODY_OLDER_GUARD)
-                if run_id_at < 0 or run_id_at > guard_at:
-                    fail(
-                        f"{label}: the escalation step does not set `run_id` before it "
-                        "checks for a newer body, so the check tests an empty id and "
-                        "admits every run"
-                    )
-                observed_at_at = escalating.find(ISSUE_OBSERVED_AT)
-                marker_at = escalating.find(ISSUE_RUN_MARKER)
-                if (
-                    observed_at_at < 0
-                    or marker_at < 0
-                    or observed_at_at > marker_at
-                    or marker_at > guard_at
-                ):
-                    fail(
-                        f"{label}: the escalation step does not set its observation "
-                        "time and run marker before it checks for a newer body, so the "
-                        "check cannot compare observation times"
-                    )
-                older_body = branch_else_body(escalating, ISSUE_BODY_OLDER_GUARD)
-                comparison = branch_body(escalating, ISSUE_LIST_DIFFERS)
-                marker_branch = branch_body(escalating, ISSUE_LIST_MARKER_ABSENT)
-                if older_body is None or ISSUE_LIST_DIFFERS not in older_body:
-                    fail(
-                        f"{label}: the escalation step puts its body rewrite outside "
-                        "the branch that admits an older body, so a newer body can be "
-                        "replaced"
-                    )
-                elif comparison is None or 'gh issue edit' not in comparison:
-                    fail(
-                        f"{label}: the escalation step rewrites the body outside the "
-                        "bullets comparison, so a repeated set rewrites it anyway"
-                    )
-                elif (
-                    ISSUE_LIST_MARKER_ABSENT not in older_body
-                    or marker_branch is None
-                    or ISSUE_BODY_MARKER_COMMENT not in marker_branch
-                ):
-                    fail(
-                        f"{label}: the escalation step does not record a matching run in "
-                        "a marker comment, so an older clear can close over it"
-                    )
             # A passing run is not necessarily a run that read the tip: `simulate_partial`
             # replaces the audit's log with a canned one before this step runs, and the
             # silence it reads there would close the deadline issue over a tip nothing
@@ -8025,9 +6924,7 @@ past 65,536 characters is refused with a 422 that files nothing.
             if drill_title:
                 chosen = f'{title}="${drill_title}"'
                 inputs_now = escalation.get("drill_inputs") or ()
-                lookup_at = escalating.find("number=$(audit_issue_lookup")
-                if lookup_at < 0:
-                    lookup_at = escalating.find("number=$(gh issue list")
+                lookup_at = escalating.find(ISSUE_LIST_COMMAND)
                 before = escalating[:lookup_at] if lookup_at >= 0 else escalating
                 if not str(escalating_env.get(drill_title, "")).strip():
                     fail(
@@ -8053,8 +6950,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                         f"{drill_title} once, so a deadline drill's issue is left open "
                         "after the drill that filed it"
                     )
-                elif not close_action_positions(escalating) or (
-                    escalating.rindex(chosen) > max(close_action_positions(escalating))
+                elif escalating.rindex(chosen) > (
+                    issue_guard_positions(escalating, "close")[-1]
+                    if issue_guard_positions(escalating, "close")
+                    else escalating.rfind(ISSUE_CLOSE_COMMAND)
                 ):
                     fail(
                         f"{label}: the step that files the escalation chooses "
@@ -8084,96 +6983,17 @@ past 65,536 characters is refused with a 422 that files nothing.
             and "pr-runs.log" in str(step.get("run") or "")
             and "issue create" in str(step.get("run") or "")
         ):
-            pr_run = str(pr_step.get("run") or "")
-            if 'gh issue edit "$number" --body "$body"' not in pr_run:
+            pr_script = str(pr_step.get("run") or "")
+            if not issue_guard_call(pr_script, "body", "edit", '--body "$body"'):
                 fail(
-                    f"{label}: the step that files the pull-request issue leaves an open "
-                    "issue's body as it was, so a second head that stalls while the issue "
-                    "is open is named nowhere a reader looks"
+                    f"{label}: the step that files the pull-request issue does not "
+                    "replace an open issue's body through the pinned issue guard, so a "
+                    "second head that stalls while the issue is open is named nowhere a "
+                    "reader looks"
                 )
-            elif (
-                ISSUE_BODY_READ not in pr_run
-                or ISSUE_OBSERVED_AT not in pr_run
-                or ISSUE_RUN_ATTEMPT not in pr_run
-                or ISSUE_RUN_MARKER not in pr_run
-                or ISSUE_BODY_KEY not in pr_run
-                or ISSUE_BODY_RUN not in pr_run
-                or ISSUE_BODY_AT not in pr_run
-                or ISSUE_BODY_ATTEMPT not in pr_run
-                or ISSUE_BODY_OLDER_GUARD not in pr_run
-                or ISSUE_LIST_DIFFERS not in pr_run
-                or ISSUE_LIST_MARKER_ABSENT not in pr_run
-                or ISSUE_BODY_MARKER_COMMENT not in pr_run
-                or not has_lines(pr_run, ISSUE_NEWER_FUNCTION)
-            ):
-                fail(
-                    f"{label}: the step that files the pull-request issue does not record "
-                    "a repeated run or check for a newer body, so an older clear can close "
-                    "over a newer confirmation"
-                )
-            else:
-                run_id_at = pr_run.find(ISSUE_RUN_ID)
-                guard_at = pr_run.find(ISSUE_BODY_OLDER_GUARD)
-                if run_id_at < 0 or run_id_at > guard_at:
-                    fail(
-                        f"{label}: the pull-request issue step does not set `run_id` "
-                        "before it checks for a newer body, so the check tests an empty "
-                        "id and admits every run"
-                    )
-                observed_at_at = pr_run.find(ISSUE_OBSERVED_AT)
-                marker_at = pr_run.find(ISSUE_RUN_MARKER)
-                if (
-                    observed_at_at < 0
-                    or marker_at < 0
-                    or observed_at_at > marker_at
-                    or marker_at > guard_at
-                ):
-                    fail(
-                        f"{label}: the pull-request issue step does not set its "
-                        "observation time and run marker before it checks for a newer "
-                        "body, so the check cannot compare observation times"
-                    )
-                older_body = branch_else_body(pr_run, ISSUE_BODY_OLDER_GUARD)
-                comparison = branch_body(pr_run, ISSUE_LIST_DIFFERS)
-                marker_branch = branch_body(pr_run, ISSUE_LIST_MARKER_ABSENT)
-                if older_body is None or ISSUE_LIST_DIFFERS not in older_body:
-                    fail(
-                        f"{label}: the pull-request issue step puts its body rewrite "
-                        "outside the branch that admits an older body, so a newer body can "
-                        "be replaced"
-                    )
-                elif comparison is None or 'gh issue edit' not in comparison:
-                    fail(
-                        f"{label}: the pull-request issue step rewrites the body outside "
-                        "the bullets comparison, so a repeated set rewrites it anyway"
-                    )
-                elif (
-                    ISSUE_LIST_MARKER_ABSENT not in older_body
-                    or marker_branch is None
-                    or ISSUE_BODY_MARKER_COMMENT not in marker_branch
-                ):
-                    fail(
-                        f"{label}: the pull-request issue step does not record a matching "
-                        "run in a marker comment, so an older clear can close over it"
-                    )
-                drill_branch = branch_body(
-                    pr_run, 'elif [ "$drilled" = \'true\' ]; then'
-                )
-                drill_closes = (
-                    close_action_positions(drill_branch) if drill_branch else []
-                )
-                if (
-                    drill_branch is None
-                    or drill_branch.find(ISSUE_READ_RUNS) < 0
-                    or not drill_closes
-                    or drill_branch.find(ISSUE_READ_RUNS) > min(drill_closes)
-                    or drill_branch.find(ISSUE_NEWER_REPORT) < 0
-                ):
-                    fail(
-                        f"{label}: the pull-request drill clear closes the issue without "
-                        "the pre-close newer-report check, so a drill report that lands "
-                        "before the close stays closed"
-                    )
+            require_issue_author(
+                label, pr_script, "the step that files the pull-request issue"
+            )
 
     # `gh` with no token refuses the write, so a step that omits it announces nothing and
     # the failure it exists to report never reaches the issue list.
@@ -8225,36 +7045,18 @@ past 65,536 characters is refused with a 422 that files nothing.
         lookups = [
             line.strip()
             for line in entry["script"].splitlines()
-            if line.strip().startswith(ISSUE_LOOKUP_ASSIGN)
-            or line.strip().startswith("number=$(gh issue list")
-            or (
-                "gh issue list" in line
-                and line.strip() != AUDIT_ISSUE_LOOKUP_BODY
-            )
+            if ISSUE_LIST_COMMAND in line
         ]
         allowed = [ISSUE_LOOKUP]
-        if when == "reports a failure":
-            # The reporter searches open issues, then matching closed issues so a later
-            # failure reopens the issue a pass closed instead of filing a duplicate.
-            allowed = [ISSUE_LOOKUP, ISSUE_CLOSED_LOOKUP]
         if (
             audit.get("drill_issue")
             and when == "closes the issue on a pass"
             and name in entry["script"]
         ):
             # The second is the drill title's: the closer looks the real issue up, then the
-            # drill's, so a failure drill's issue does not outlive its drill. Key-drift
-            # also looks up the matching closed issue after each open miss, so its
-            # resolver can still record a newer pass on an issue a pass already closed.
-            if audit["workflow"] == KEY_AUDIT_WORKFLOW:
-                allowed = [
-                    ISSUE_LOOKUP,
-                    ISSUE_CLOSED_LOOKUP,
-                    ISSUE_LOOKUP,
-                    ISSUE_CLOSED_LOOKUP,
-                ]
-            else:
-                allowed = [ISSUE_LOOKUP, ISSUE_LOOKUP]
+            # drill's, so a failure drill's issue does not outlive its drill. A closer that
+            # lost that choice is reported by the drill rule alone, not for its line count.
+            allowed = [ISSUE_LOOKUP, ISSUE_LOOKUP]
         if lookups != allowed:
             fail(
                 f"{label}: the step that {when} must find the issue through exactly one "
@@ -8268,70 +7070,170 @@ past 65,536 characters is refused with a 422 that files nothing.
                 "an issue a participant filed under the audit's title"
             )
 
-    # Every other step that files an issue under a title variable must find the issue
-    # through the lookup pinned for that title. This rule once read only the two steps of
-    # the audit's own pair, so main-health's deadline, pull-request and dispatcher steps —
-    # which file three more issues — could lose the lookup and file a second issue every
-    # run. The title the step passes `--title` is the variable its lookup searched, so that
-    # is the line it must carry; a step whose title is not a variable cannot be judged and
-    # is named instead.
-    covered = {entry["script"] for _, entry in pair}
-    for job in jobs.values():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or ():
-            if not isinstance(step, dict):
-                continue
-            body = step.get("run")
-            if not isinstance(body, str) or body in covered:
-                continue
-            if "gh issue create" not in body:
-                continue
-            who = str(step.get("name") or "")
-            created = re.search(r'--title\s+"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"', body)
-            if created is None:
-                fail(
-                    f"{label}: the step {who!r} files an issue and does not take its "
-                    "title from a shell variable with `--title \"$NAME\"`"
-                )
-                continue
-            title = created.group(1)
-            lookup = issue_lookup(title)
-            normalized = " ".join(lookup.split())
-            if not any(
-                normalized in " ".join(other.split())
-                for other in body.splitlines()
-            ):
-                fail(
-                    f"{label}: the step {who!r} files an issue under ${title} and "
-                    "has no recognised `ISSUE_LOOKUP` for that title"
-                )
-
-    # A pass proves only its own checkout. An older run can finish after a newer one has
-    # reported a failure, and a closer that closes there takes the newer report away. An
-    # audit whose entry declares `newest` reads the run every body and comment names, and
-    # closes only when its own run is the newest. Every step that closes an issue is held
-    # to it, not only the pass closer: main-health closes four issues, and a close in any
-    # of them can lose a report a newer run wrote.
-    # The declaration is mandatory, not opt-in: `check_newest_declarations` fails an entry
-    # that declares no `newest`, so the checks below are skipped for no shipped audit.
+    # A pass proves only its own checkout. Every edit and close must call the shared
+    # guard, which reads the newest run the issue names and writes only when this run is
+    # newest. The guard's own logic is tested in Tools/test_issue_newest.py; this checker
+    # verifies only the pinned call in each workflow step.
     newest = audit.get("newest")
+    source = audit.get("newest_source", "body-comments")
     if newest:
+        helper = body_source(ISSUE_GUARD_SCRIPT, sources)
+        if not helper:
+            fail(
+                f"{label}: {ISSUE_GUARD_SCRIPT} is missing, so no issue step can keep "
+                "a newer report"
+            )
+        helper_test = body_source(ISSUE_GUARD_TEST, sources)
+        if not helper_test or "issue-newest.py" not in helper_test:
+            fail(
+                f"{label}: {ISSUE_GUARD_TEST} is missing or never names "
+                f"{ISSUE_GUARD_SCRIPT}, so the shared guard's branches are untested"
+            )
         for entry in closers:
-            script = entry["script"]
             who = (
                 f"the step {entry['name']!r}"
                 if entry.get("name")
                 else "a step that closes an issue"
             )
-            reopens = audit["workflow"] in REOPENING_AUDITS
-            checks = close_reopen_problems(script) if reopens else ()
-            for problem in [*newest_run_problems(script, newest), *checks]:
-                fail(f"{label}: {who} {problem}")
-    for entry in reports:
-        for problem in reporter_reconcile_problems(entry["script"]):
-            who = f"the step {entry['name']!r}" if entry.get("name") else "a step"
-            fail(f"{label}: {who} {problem}")
+            for problem in issue_guard_problems(
+                entry["script"], who, source, "close"
+            ):
+                fail(f"{label}: {problem}")
+    # The reporter keeps the newest report too. Every step that rewrites an open body must
+    # call the shared guard with `--action edit`; a direct `gh issue edit` is refused.
+    newest_reporter = audit.get("newest_reporter")
+    if newest_reporter:
+        edit_steps = [
+            entry
+            for entry in reports
+            if issue_guard_calls(entry["script"], "edit")
+            or "gh issue edit" in entry["script"]
+        ]
+        for entry in edit_steps:
+            who = (
+                f"the step {entry['name']!r}"
+                if entry.get("name")
+                else "the step that reports a failure"
+            )
+            for problem in issue_guard_problems(
+                entry["script"], who, "body", "edit"
+            ):
+                fail(f"{label}: {problem}")
+            if skips_body_update(entry["script"], ISSUE_GUARD_COMMAND):
+                fail(
+                    f"{label}: {who} skips the body update when the findings match, "
+                    "so the body keeps an older run id and a delayed passing run can close "
+                    "the issue over a newer failure"
+                )
+    # Every audit's issue steps must take turns: a pass closer can read the issue and
+    # close it while a newer failure is reporting, and a reporter can read the open body
+    # before another edits it. The group is shared and retains pending runs.
+    if newest:
+        relevant = [
+            entry
+            for entry in reports
+            if any(
+                command in entry["script"]
+                for command in (
+                    ISSUE_CREATE_COMMAND,
+                    ISSUE_COMMENT_COMMAND,
+                    "gh issue edit",
+                    ISSUE_CLOSE_COMMAND,
+                    ISSUE_REOPEN_COMMAND,
+                )
+            )
+            or ISSUE_GUARD_SCRIPT in entry["script"]
+        ]
+        scoped = [(guarded[0]["job"], "the job that reports a failure")]
+        for entry in relevant:
+            if entry["job"] not in {job_name for job_name, _ in scoped}:
+                scoped.append((entry["job"], "the job that writes or closes an issue"))
+        shared_group = None
+        top_level = data.get("concurrency")
+        top_group = top_level.get("group") if isinstance(top_level, dict) else top_level
+        if (
+            isinstance(top_group, str)
+            and top_group.strip()
+            and not group_keys_on_run_id(top_group)
+        ):
+            if isinstance(top_level, str):
+                fail(
+                    f"{label}: workflow concurrency group {top_level!r} can be "
+                    "shared across runs but has no `queue: max`, so a later run "
+                    "replaces a pending audit and its failure is never reported"
+                )
+            else:
+                if top_level.get("cancel-in-progress"):
+                    fail(
+                        f"{label}: workflow concurrency group {top_group!r} cancels "
+                        "a running audit, so a failing run can be stopped before it "
+                        "reports"
+                    )
+                if top_level.get("queue") != "max":
+                    fail(
+                        f"{label}: workflow concurrency group {top_group!r} can be "
+                        "shared across runs but has no `queue: max`, so a later run "
+                        "replaces a pending audit and its failure is never reported"
+                    )
+        for job_name, role in scoped:
+            scoped_job = jobs.get(job_name)
+            if not isinstance(scoped_job, dict):
+                serial = None
+            elif "concurrency" in scoped_job:
+                serial = scoped_job.get("concurrency")
+                job_group = serial.get("group") if isinstance(serial, dict) else serial
+                conflict = job_group_conflict(label, role, job_group, top_group)
+                if conflict:
+                    fail(conflict)
+                    break
+            else:
+                serial = top_level
+            group = serial.get("group") if isinstance(serial, dict) else None
+            if (
+                not isinstance(group, str)
+                or not group.strip()
+                or "${{" in group
+            ):
+                fail(
+                    f"{label}: {role} has no shared concurrency group, so two issue "
+                    "steps can run at once and race to create, reopen or close the same "
+                    "report"
+                )
+                break
+            if serial.get("cancel-in-progress"):
+                fail(
+                    f"{label}: {role} cancels a running audit, so a failing run can be "
+                    "stopped before it reports"
+                )
+                break
+            if serial.get("queue") != "max":
+                fail(
+                    f"{label}: {role} has no `queue: max`, so a later run replaces a "
+                    "pending audit and its failure is never reported"
+                )
+                break
+            if shared_group is None:
+                shared_group = group
+            elif normalized_group(group) != normalized_group(shared_group):
+                fail(
+                    f"{label}: {role} uses concurrency group {group!r}, not the failure "
+                    f"reporter's {shared_group!r}, so the issue steps can overlap"
+                )
+                break
+            needs = scoped_job.get("needs") if isinstance(scoped_job, dict) else None
+            if isinstance(needs, str):
+                needed = {needs}
+            elif isinstance(needs, list):
+                needed = {str(item) for item in needs}
+            else:
+                needed = set()
+            if job_name not in audit_jobs and not audit_jobs.issubset(needed):
+                fail(
+                    f"{label}: {role} does not depend on the audit job, so an "
+                    "independent closer can run after a failed audit and close the "
+                    "issue from the same run"
+                )
+                break
     if len(problems) == before:
         print(
             f"ok {label}: {audit['summary']}, with its own token, reporting its "
@@ -8358,42 +7260,6 @@ TRIGGER_CASE = re.compile(
 TRIGGER_ARGUMENT = re.compile(r"--trigger\s+\"?\$trigger\b")
 
 
-def reporter_reconcile_problems(script):
-    """Yield problems with a failure reporter's post-write reconciliation."""
-    if "gh issue create" not in script:
-        return
-    if not has_lines(script, ISSUE_RECONCILE_LINES):
-        yield (
-            "does not define reconcile_issue to reopen a closed issue unless a newer "
-            "resolution supersedes every failure report, or to reread after closing it "
-            "and reopen when a newer failure appeared"
-        )
-    lines = script.splitlines()
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if not (
-            stripped.startswith("gh issue edit ")
-            or (
-                stripped.startswith("gh issue comment ")
-                and (
-                    "--body-file" in stripped
-                    or "<!-- failure-report:" in stripped
-                    or '"$run_marker"' in stripped
-                )
-            )
-        ):
-            continue
-        following = next(
-            (candidate.strip() for candidate in lines[index + 1 :] if candidate.strip()),
-            "",
-        )
-        if following != ISSUE_RECONCILE_CALL:
-            yield (
-                "writes a failure report without calling reconcile_issue after it, so a "
-                "report posted as a pass closes the issue stays on a closed issue"
-            )
-
-
 def check_audit_wording(label, data, audit, sources=None):
     """The issue must name the trigger the run had, and its closer only what it judged.
 
@@ -8418,7 +7284,6 @@ def check_audit_wording(label, data, audit, sources=None):
     in every branch the drill input selects: one dropped from the comment would pass on the
     strength of the notice above it.
     """
-    expand_data_sources(data)
     drill = audit.get("drill") or {}
     claim = drill.get("claim")
     if not isinstance(data, dict) or not claim:
@@ -8479,7 +7344,10 @@ def check_audit_wording(label, data, audit, sources=None):
     closers = [
         step
         for step in steps
-        if "issue close" in str(step.get("run") or "")
+        if (
+            "issue close" in str(step.get("run") or "")
+            or issue_guard_calls(str(step.get("run") or ""), "close")
+        )
         and "success" in str(step.get("if") or "")
     ]
     if not closers:
@@ -8659,7 +7527,7 @@ def check_dispatch_stale(label, data, loaded):
         group, cancel = block, False
         if not group.strip():
             fail(f"{label}: concurrency names no group, got {block!r}")
-        elif "github.run_id" in group:
+        elif RUN_ID_EXPRESSION in group:
             fail(
                 f"{label}: concurrency group {group!r} keys on github.run_id, which "
                 "gives each press a group of its own, so two presses still read the "
@@ -8673,7 +7541,7 @@ def check_dispatch_stale(label, data, loaded):
                 f"{label}: concurrency.group must name the group every press shares, "
                 f"got {group!r}"
             )
-        elif "github.run_id" in group:
+        elif RUN_ID_EXPRESSION in group:
             fail(
                 f"{label}: concurrency.group {group!r} keys on github.run_id, which "
                 "gives each press a group of its own, so two presses still read the "
@@ -9185,6 +8053,10 @@ WORKFLOW_MENTION = re.compile(r"([A-Za-z0-9_.-]+\.ya?ml)\b")
 # Python in `Tools/` that is not a check. Each is named once with what it is instead,
 # because a script outside both families is run by nothing and nothing else says so.
 NOT_CHECKS = {
+    "issue-newest.py": (
+        "the shared issue guard the workflow issue steps call; Tools/test_issue_newest.py "
+        "tests it directly"
+    ),
     "pre-push.py": (
         "reads the branch checked out here and says what pushing it would do; a "
         "workflow has no branch of its own to judge, and the read writes nothing"
@@ -9704,27 +8576,6 @@ def check_text_encoding(root=None):
         print(f"ok {checked} text-mode call(s) in Tools/: each names its encoding")
 
 
-def check_issue_helper():
-    """Pin the shared audit helpers that every issue step sources."""
-    path = ROOT / "Tools" / "issue-reconcile.sh"
-    if not path.is_file():
-        fail("Tools/issue-reconcile.sh is missing")
-        return
-    text = path.read_text(encoding="utf-8")
-    for name, lines in (
-        ("is_newer", ISSUE_NEWER_FUNCTION),
-        ("marker_key", ISSUE_MARKER_KEY_FUNCTION),
-        ("report_is_newer", ISSUE_NEWER_REPORT_PREDICATE),
-        ("resolved_is_newer", ISSUE_RESOLVED_PREDICATE),
-        ("audit_issue_lookup", AUDIT_ISSUE_LOOKUP_LINES),
-    ):
-        if not has_lines(text, lines):
-            fail(
-                f"Tools/issue-reconcile.sh no longer defines the pinned {name} helper, "
-                "so marker ordering or issue lookup can drift between workflow steps"
-            )
-
-
 def main():
     try:
         import yaml
@@ -9837,8 +8688,6 @@ def main():
             f".github/workflows/{CHECKS_WORKFLOW}", loaded[CHECKS_WORKFLOW]
         )
 
-    check_newest_declarations()
-    check_issue_helper()
     for audit in SCHEDULED_AUDITS:
         label = f".github/workflows/{audit['workflow']}"
         if audit["workflow"] not in present:

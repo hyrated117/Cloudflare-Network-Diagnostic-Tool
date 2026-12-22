@@ -1,20 +1,16 @@
 name: Verify release audit
 
-# Tools/check-verify-release.py asks GitHub for every published release, for the
-# `verify-release.yml` runs created after each one was published whose display title names
-# its exact tag, and for a non-success run's jobs when both verification jobs may still
-# have passed, so it needs the API and a token and cannot run in `Validate`: the workflow
-# shapes are checked offline there, and the question this asks — whether the bytes a
-# release serves were ever verified — is answered here. A run for another tag never
-# counts. A run whose workflow failed or was cancelled after both verification jobs passed
-# still counts as verified; a failed jobs read keeps a known successful workflow run and
-# fails the audit closed only when no run proves verification.
+# Tools/check-verify-release.py asks GitHub for every published release and for the
+# `verify-release.yml` runs created after each one was published, so it needs the API and a
+# token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
+# question this asks — whether the bytes a release serves were ever verified — is answered
+# here.
 #
 # Scheduled rather than a job in ci.yml for the same two reasons the pin audit gives. The
 # token: `Validate` runs with the workflow's `GITHUB_TOKEN`, whose unauthenticated quota is
 # 60 requests an hour per runner address, and this audit makes a request per release and a
 # request per release's runs. On a shared runner that quota runs out and every release
-# reports `HTTP 403` — a read failure, not an unverified release. This job passes its
+# reports `HTTP 403` — a failure that reads like an unverified release. This job passes its
 # own token instead, which raises the limit to 1,000 requests an hour for the repository and
 # makes the audit answer about the releases rather than about the quota.
 #
@@ -27,13 +23,13 @@ name: Verify release audit
 #
 # A scheduled run that fails is a red row in that same list, so a failure is also written
 # where it will be read: one issue, kept open and refreshed with each new failure rather than
-# a fresh issue per run, carrying the `FAIL: release` lines the audit printed and any
-# `ERROR` lines from API reads that failed. That is why this workflow asks for `issues: write`
-# alongside a read-only checkout. A later failure replaces
+# a fresh issue per run, carrying the `FAIL` lines the audit printed. That is why this
+# workflow asks for `issues: write` alongside a read-only checkout. A later failure replaces
 # the body instead of commenting below it, because a comment per run leaves the body naming
 # the release that filed it while every release published since is read in the thread under
-# it. The body is written only when the lines it quotes differ from the open body's own,
-# since the opening line names the run and an edit per run would rewrite the same set.
+# it. The body is replaced on every newer failure, even when the findings are the same, so
+# the opening line names the newest run and a delayed passing run cannot close the issue
+# over a newer failure.
 #
 # The issue names how the run that filed it was started — a merge, the schedule, or a hand
 # dispatch — rather than calling all three scheduled: a push to `main` and a dispatch file
@@ -73,10 +69,9 @@ on:
 permissions:
   contents: read
   issues: write
-  # Listing a workflow's runs and their jobs is a read of the Actions API, refused without
-  # this scope: the audit would fail every run with `HTTP 403` and file an issue saying no
-  # release could be read, which is the one failure that hides the releases it exists to
-  # judge.
+  # Listing a workflow's runs is a read of the Actions API, refused without this scope: the
+  # audit would fail every run with `HTTP 403` and file an issue saying no release could be
+  # read, which is the one failure that hides the releases it exists to judge.
   actions: read
 
 jobs:
@@ -93,12 +88,10 @@ jobs:
       # canned body onto the issue that finding is reported in. So a drill files under a
       # title of its own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Verify release audit: a drill of the audit issue steps (nothing was judged)'
-    # The body guard reads the issue body and then edits it, and GitHub has no conditional
-    # edit. Serializing the job keeps two failures from reading the same body and letting
-    # the older edit replace the newer findings, and `queue: max` retains pending runs
-    # instead of letting a later run replace the single pending slot. One group covers both
-    # real and drill titles so drills cannot replace waiting real audits or race writes to
-    # the drill issue.
+    # One issue is rewritten by every failing run, so overlapping runs take turns;
+    # `queue: max` keeps every pending audit instead of letting a later trigger replace
+    # one while it waits, and the run id checked in the reporter still decides which
+    # report the body keeps.
     concurrency:
       group: verify-release-audit-issue
       cancel-in-progress: false
@@ -130,7 +123,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "OBSERVED_AT=$(date +%s)" >> "$GITHUB_ENV"
           set -o pipefail
           python Tools/check-verify-release.py 2>&1 | tee verify-release-audit.log
 
@@ -153,37 +145,12 @@ jobs:
           # page as the list fills: the lookup would read it as missing and file a second
           # one. The limit is far past any list this repository is likely to hold.
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          run_id=${{ github.run_id }}
-          run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(date +%s)}
-          run_marker="<!-- failure-report: $run_url attempt=${{ github.run_attempt }} at=$observed_at -->"
-          # Shared marker ordering, reads and reconciliation live in Tools/issue-reconcile.sh.
-          helper_ready=''
-          if [ -f Tools/issue-reconcile.sh ]; then
-            # shellcheck source=Tools/issue-reconcile.sh
-            . Tools/issue-reconcile.sh
-            helper_ready='true'
-          else
-            reconcile_issue() {
-              state=$(gh issue view "$1" --json state --jq '.state') || exit 1
-              if [ "$state" = "CLOSED" ]; then gh issue reopen "$1"; fi
-            }
-            audit_issue_lookup() {
-              gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
-            }
-            read_runs() { return 1; }
-            read_after_close() { return 1; }
-            is_newer() { return 1; }
-            issue_newest_marker() { :; }
-          fi
           # The audit may never have run: a failed checkout or setup-python fails this job
           # with no log at all, and reading a missing file would kill this step under
           # errexit, filing nothing for the failure that most needs reporting.
           output=$(cat verify-release-audit.log 2>/dev/null || true)
           failures=$(printf '%s\n' "$output" | grep '^FAIL' || true)
-          release_failures=$(printf '%s\n' "$failures" | grep '^FAIL: release ' || true)
-          count=$(printf '%s\n' "$release_failures" | grep -c '^FAIL: release ' || true)
-          problems=$(printf '%s\n' "$output" | grep '^ERROR: ' || true)
+          count=$(printf '%s\n' "$failures" | grep -c '^FAIL' || true)
           # The issue names the trigger this run actually had, so a merge and a hand dispatch
           # are not reported as a scheduled failure: the three triggers are read from
           # `github.event_name`, and any other event says its own name rather than borrowing
@@ -212,9 +179,8 @@ jobs:
             closing='The audit stopped without naming a release, so the run log and the output above are where the cause is. A refused API request reads this way, and the token the job passes is what makes it unlikely.'
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
-            sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
-            detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
-            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
+            detail=$failures
+            closing='Each line names the release, when it was published and what the verifier runs created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line
@@ -229,8 +195,6 @@ jobs:
             printf '%s\n\n' "$opening"
             printf '%s\n' "$detail" | sed 's/^/    /'
             printf '\n%s\n' "$closing"
-            # The closer counts only text inside this marker as a failure report.
-            printf '%s\n' "$run_marker"
           } > verify-release-audit-issue.md
           # A drill is not a fault, and this step is the one a fault reaches: a drilled run
           # looks the drill's issue up instead, so it never replaces the body a real finding
@@ -239,43 +203,17 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          # The body quotes what this run read, and a later run never rewrote it: the
-          # release the first failure named stayed the only one in the body, while the
-          # next run's finding was appended as a comment the reader had to find. The
-          # quoted lines are the findings, so the body is replaced when they differ and
-          # left alone when they do not — one issue that names the current set, and no
-          # comment per run.
-          findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
-          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
-          # A passing run closes the matching issue and leaves it closed; search closed
-          # issues too so the next failure reopens that issue instead of filing a duplicate.
-          if [ -z "$number" ]; then
-            number=$(audit_issue_lookup closed "$AUDIT_ISSUE")
-          fi
+          # The helper replaces the body only when this run is newest, reading the run
+          # named by the opening sentence. An older run that finishes late leaves a newer
+          # report alone, and the closer reads only bot-authored comments.
+          run_id=${{ github.run_id }}
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
+          elif [ -f Tools/issue-newest.py ]; then
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file verify-release-audit-issue.md
           else
-            issue_body=$(gh issue view "$number" --json body --jq '.body')
-            open=$(printf '%s\n' "$issue_body" | sed -n 's/^    //p')
-            body_key=$(printf '%s\n' "$issue_body" | issue_newest_marker)
-            body_run=${body_key#* }; body_run=${body_run% *}
-            body_at=${body_key%% *}
-            body_attempt=${body_key##* }
-            if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then
-              printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
-            else
-              # A failed checkout leaves the marker helper unavailable, so marker order
-              # cannot be checked: keep the existing body and record this run's marker.
-              if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then
-                gh issue edit "$number" --body-file verify-release-audit-issue.md
-                reconcile_issue "$number"
-              elif ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
-                # Record a repeated finding as a marker comment, not a body rewrite: an
-                # older run must not replace newer findings while refreshing its marker.
-                gh issue comment "$number" --body "$run_marker"
-                reconcile_issue "$number"
-              fi
-            fi
+            echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
           fi
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
@@ -292,74 +230,22 @@ jobs:
           # the step would exit 0, and the issue would stay open over a fault already
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
-          # A pass proves only its own checkout. An older run on `main` can finish after a
-          # newer one has reported a failure, and closing here would take that report away:
-          # every body and comment this workflow writes names the run that wrote it, and a
-          # run id only grows, so the newest id the issue names says whether anything was
-          # written since this run started. The comments are paged through rather than read
-          # from `gh issue view`, which answers with the first hundred: the newest report in
-          # a long thread is the last one. A read that fails stops the step, because an issue
-          # this step cannot read is not one it may close.
-          # This run's own id, kept in a shell variable: a comparison against the
-          # expression itself reads to shellcheck as an invalid number, and an unquoted
-          # expansion there is the one place this step could compare the wrong thing.
-          run_id=${{ github.run_id }}
-          run_attempt=${{ github.run_attempt }}
-          observed_at=${OBSERVED_AT:-$(date +%s)}
-          # Shared marker ordering, reads and reconciliation live in Tools/issue-reconcile.sh.
-          if [ -f Tools/issue-reconcile.sh ]; then
-            # shellcheck source=Tools/issue-reconcile.sh
-            . Tools/issue-reconcile.sh
-          else
-            reconcile_issue() {
-              state=$(gh issue view "$1" --json state --jq '.state') || exit 1
-              if [ "$state" = "CLOSED" ]; then gh issue reopen "$1"; fi
-            }
-            audit_issue_lookup() {
-              gh issue list --state "$1" --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$2\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1
-            }
-            read_runs() { return 1; }
-            read_after_close() { return 1; }
-            is_newer() { return 1; }
-            issue_newest_marker() { :; }
-          fi
-          # Resolution close and post-close reopen recovery live in Tools/issue-close.sh.
-          if [ -f Tools/issue-close.sh ]; then
-            # shellcheck source=Tools/issue-close.sh
-            . Tools/issue-close.sh
-          fi
-          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          close_failed=''
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
+          # A pass proves only its own checkout. The helper closes the issue only when this
+          # run is newest, reading the body and paged bot-authored comments.
+          run_id=${{ github.run_id }}
           if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
-              printf 'run %s reported on issue #%s after this pass started, so the issue stays open\n' "$reported" "$number"
-            else
-              # A report can land between the read above and this close, so read again after
-              # it and reopen the issue when a newer id is there.
-              close_comment=$(printf '%s\n\n<!-- resolution: %s attempt=%s at=%s -->' "The verify release audit passes again as of run $run_url, so every published release has a green verification behind it. The next failure opens this again." "$run_url" "${{ github.run_attempt }}" "$observed_at")
-              close_resolved_issue "$close_comment"
-            fi
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
           # followed would otherwise leave it open, and nothing would read it again. The
           # same lookup by the drill title, which is this step's second, and the same read of
           # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(audit_issue_lookup open "$AUDIT_ISSUE")
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -n "$number" ]; then
-            read_runs "$number"
-            if [ -n "$reported" ] && is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}" && { [ -z "$resolved" ] || is_newer "${reported_at:-0}" "$reported" "${reported_attempt:-1}" "${resolved_at:-0}" "$resolved" "${resolved_attempt:-1}"; }; then
-              printf 'run %s reported on the drill issue #%s after this pass started, so it stays open\n' "$reported" "$number"
-            else
-              close_comment=$(printf '%s\n\n<!-- resolution: %s attempt=%s at=%s -->' "A drill's issue is closed by a later passing run: the verify release audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one." "$run_url" "${{ github.run_attempt }}" "$observed_at")
-              close_resolved_issue "$close_comment"
-            fi
-          fi
-          if [ -n "$close_failed" ]; then
-            exit 1
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi

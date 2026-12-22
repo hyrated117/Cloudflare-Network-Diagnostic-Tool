@@ -403,7 +403,7 @@ jobs:
       # The tarball carries no shellcheck, so it is installed separately and actionlint
       # picks it up from `PATH` to check the shell in every `run:` block. The runner
       # image's shellcheck moves with the image, so it is pinned here.
-      # The thirteen scripts are clean at the default severity, so a finding the pinned
+      # The nine scripts are clean at the default severity, so a finding the pinned
       # version reports is new.
       - name: Install shellcheck
         env:
@@ -417,10 +417,10 @@ jobs:
           echo "${RUNNER_TEMP}/shellcheck-v${SHELLCHECK_VERSION}" >> "${GITHUB_PATH}"
 
       # Runs the pinned binary against the whole tree, with the shellcheck above on
-      # `PATH` so every `run:` block is linted too. actionlint 1.7.12 predates GitHub's
-      # `concurrency.queue` key (`single`/`max`); `Tools/check-workflows.py` validates that
-      # key, its values and the queue/max conflict, so only this exact unsupported-key
-      # message is ignored.
+      # `PATH` so every `run:` block is linted too. The pinned 1.7.12 predates GitHub's
+      # `concurrency.queue` key and would reject it as an unknown key; that one diagnostic
+      # is ignored here, while `Tools/check-workflows.py` requires `queue: max` beside
+      # `cancel-in-progress: false` on every shared audit group.
       - name: Lint GitHub Actions workflows
         run: |
           actionlint --version

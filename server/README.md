@@ -7,7 +7,7 @@ ready-to-use client config in your home directory.
 
 This repository contains the MCP servers, installers and documentation. It does
 **not** contain a SwiftUI app, AppMaker generator or Cloudflare API integration —
-those are tracked in [ROADMAP.md](./ROADMAP.md).
+those are tracked in [ROADMAP.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/ROADMAP.md).
 
 ## Requirements
 
@@ -133,7 +133,7 @@ printf '%s\n' \
 | `dnssec_check` | Check whether a domain's answer is DNSSEC validated |
 
 Arguments, result fields, statuses and timeouts are documented in
-[docs/Modules.md](./docs/Modules.md).
+[docs/Modules.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/Modules.md).
 
 ## Checks
 
@@ -248,13 +248,13 @@ DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixt
 
 ## Documentation
 
-- [docs/README.md](./docs/README.md) — documentation index
-- [docs/Architecture.md](./docs/Architecture.md) — components, protocol, configuration
-- [docs/Modules.md](./docs/Modules.md) — the nine tools
-- [docs/Export.md](./docs/Export.md) — `export_results` formats
-- [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) — common issues and error codes
-- [SECURITY.md](./SECURITY.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) ·
-  [ROADMAP.md](./ROADMAP.md)
+- [docs/README.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/README.md) — documentation index
+- [docs/Architecture.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/Architecture.md) — components, protocol, configuration
+- [docs/Modules.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/Modules.md) — the nine tools
+- [docs/Export.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/Export.md) — `export_results` formats
+- [docs/TROUBLESHOOTING.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/docs/TROUBLESHOOTING.md) — common issues and error codes
+- [SECURITY.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/SECURITY.md) · [CONTRIBUTING.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/CONTRIBUTING.md) ·
+  [ROADMAP.md](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/blob/main/ROADMAP.md)
 
 ## License
 

@@ -1624,6 +1624,26 @@ class AuditConcurrencyRule(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("half written", problems[0])
 
+    def test_another_audits_group_and_conditional_cancellation_both_fail(self):
+        problems = self.problems(
+            {
+                "group": "key-drift-audit",
+                "cancel-in-progress": "${{ github.event_name == 'workflow_dispatch' }}",
+            }
+        )
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(
+            any(
+                "must be 'pin-audit'" in problem and "'key-drift-audit'" in problem
+                for problem in problems
+            ),
+            problems,
+        )
+        self.assertTrue(
+            any("concurrency.cancel-in-progress cancels a run" in p for p in problems),
+            problems,
+        )
+
 
 class ReleaseDispatchRule(unittest.TestCase):
     """`release.yml` must ask for the verification its own token cannot trigger."""

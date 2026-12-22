@@ -278,6 +278,21 @@ class SharedGroupCounts(unittest.TestCase):
                 )
             self.assertEqual(check_counts.shared_groups(root), 2)
 
+    def test_group_keys_outside_concurrency_do_not_add_to_the_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "a.yml").write_text(
+                "concurrency:\n"
+                "  # group: example\n"
+                "  group: shared\n"
+                "env:\n"
+                "  group: a workflow variable\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_counts.shared_groups(root), 1)
+
 
 class KeySetCounts(unittest.TestCase):
     """A prose count of the key sets the schema audit compares is a claim like any other."""
@@ -287,6 +302,16 @@ class KeySetCounts(unittest.TestCase):
         r"so the (\w+) sets agree",
         "key sets",
     )
+
+    def test_the_count_follows_the_tuple_in_the_supplied_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tools = root / "Tools"
+            tools.mkdir()
+            (tools / "check-workflow-keys.py").write_text(
+                "THE_GROUPS = ('workflow', 'job')\n", encoding="utf-8"
+            )
+            self.assertEqual(check_counts.key_sets(root), 2)
 
     def test_the_count_is_claimed_where_it_is_written(self):
         claims = [claim for claim in check_counts.CLAIMS if claim[2] == "key sets"]
@@ -388,6 +413,19 @@ class UnreleasedClaim(unittest.TestCase):
             "## [1.0.2] - 2026-12-01\n\n- with the three sets\n"
         )
         self.assertEqual(run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text}), [])
+
+    def test_unreleased_subheadings_keep_every_claim_in_scope(self):
+        text = (
+            "Intro with the two sets\n\n"
+            "## [Unreleased]\n\n"
+            "### Added\n\n- with the four sets\n\n"
+            "### Changed\n\n- with the five sets\n- with the six sets\n\n"
+            "## [1.0.2] - 2026-12-01\n\n- with the three sets\n"
+        )
+        problems = run([self.CLAIM], {"key sets": 4}, {"CHANGELOG.md": text})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("'with the five sets'", problems[0])
+        self.assertIn("'with the six sets'", problems[1])
 
     def test_a_missing_unreleased_heading_fails(self):
         text = "## [1.0.2] - 2026-12-01\n\n- with the four sets\n"

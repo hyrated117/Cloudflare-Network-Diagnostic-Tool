@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 31 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -302,10 +302,10 @@ run just filed. Both steps read the title from one job-level `AUDIT_ISSUE` rathe
 keeping a copy, because the title is all either one uses to find the issue: a second copy is
 a second place to edit, and one character apart leaves the closer searching for an issue
 nobody filed, so the rule requires the variable and requires both steps to read it. The
-lookup also takes the author, `github-actions[bot]`, which is the account both steps write
-as: anyone with permission to file an issue can file one under the audit's title, and a
-lookup that read the title alone would comment the report on that issue, or close it as if
-the audit had filed it. Each of
+lookup also takes the author, the Actions bot (`app/github-actions` from `gh issue list
+--json author`, `github-actions[bot]` from REST): anyone with permission to file an issue
+can file one under the audit's title, and a lookup that read the title alone would comment
+the report on that issue, or close it as if the audit had filed it. Each of
 those two steps must also set `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` itself — `gh` with no
 token refuses the write, so an issue step without it reports nothing at all — which is why
 the rule checks the token in both rather than only in the audit step. Both steps also read
@@ -321,23 +321,28 @@ way — a second issue filed, or nothing closed. The rule pins that lookup whole
 it, a command wrapped over two lines is not it, and a second lookup beside it fails rather
 than borrowing its arguments, and a line that drops the author is not it either. Every
 step that closes an issue also leaves it open when a newer run has written on it: it reads
-the newest run id the issue's body and the comments `github-actions[bot]` wrote, since a
-run id only grows, and closes only when that run is not newer than itself, so a pass that
-finishes after a newer revision reported a failure cannot take that report away. Only the
+the newest run id the issue's body and the comments `github-actions[bot]` wrote, and
+closes only when that run is not newer than itself, so a pass that finishes after a newer
+revision reported a failure cannot take that report away. Only the
 bot's comments count: the issue lookup checks the issue author, but a participant can
 comment on that issue, and `ISSUE_COMMENTS` pins the paged read that selects that login.
-`ISSUE_LAST_RUN`, `ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the read, the id it compares
-against and the guard; the guard compares digit strings by length then order, so an
-out-of-range value cannot make `[ -gt ]` fail open into the close branch. All five
-`SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added without them
-fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the same four
-lines, held by `check_verify_report` in that file's rule: an older verification of a tag
-can finish after a newer one reported a failure, and a close there takes that report
+Run ids longer than 18 digits are ignored, so an oversized number in a link cannot become
+the newest report. `ISSUE_COMMENTS`, `ISSUE_COMMENTS_KEPT`, `ISSUE_LAST_RUN`,
+`ISSUE_RUN_ID` and `ISSUE_NEWER_REPORT` pin the filtered comment read, the read it feeds,
+the id it compares against and the guard; the guard compares digit strings by length then
+order, so an out-of-range value cannot make `[ -gt ]` fail open into the close branch. The
+rule also requires exactly one `/comments` line in a closer, the pinned filtered line, so
+a second unfiltered read or a commented-out filter cannot hide an unfiltered read beside
+it. The lookup and cap lines must not be comments: a commented-out line fails the rule.
+All five `SCHEDULED_AUDITS` entries declare them with `newest`, so an audit added
+without them fails `Validate`. `.github/workflows/verify-release.yml`'s closer carries the
+same lines, held by `check_verify_report` in that file's rule: an older verification of a
+tag can finish after a newer one reported a failure, and a close there takes that report
 away. The rule holds every step whose script can close an issue,
 `main-health-audit.yml`'s four included: its pass closer reads `$body` and `$comments`,
 and the three steps that compose a body of their own read it through `issue_body` and
-`issue_comments`, so the read never overwrites the body they file. The
-reporter also names `GH_REPO: ${{ github.repository }}` in
+`issue_comments`, so the read never overwrites the body they file. The reporter also names
+`GH_REPO: ${{ github.repository }}` in
 its own env: a failed checkout leaves `gh` no `origin` to infer the repository from, and that
 reporter is the step such a run reaches, so without it the body is written and nothing is
 filed. That report step must survive a failure ahead of the audit too: a checkout or
@@ -390,19 +395,20 @@ whether the registry serves that digest, which Dependabot cannot update for you.
 `Validate` as `Self-test the pin check`.
 Both lookups are retried a bounded five times, with a doubling pause from five seconds,
 when the failure is one another attempt can survive: a connection that does not open, a
-timeout, or a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, or the bare 400 Docker
-Hub answers instead of 429 while it sheds anonymous load, which is how Docker Hub once
-failed a check on a sound tree. A 404, a body that does not parse and a digest that differs
+timeout (including Python 3.8 `socket.timeout` during a read), or a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, or the bare 400 Docker Hub
+answers instead of 429 while it sheds anonymous load, which is how Docker Hub once failed
+a check on a sound tree. A 404, a body that does not parse and a digest that differs
 are never retried, since a second attempt fails the same way and would only hide the
 reason; a failed run files an issue, so a retry that was skipped there costs an issue
 about nothing. The self-test pins both halves and proves the GitHub and Docker Hub calls go
-through them. `Tools/test_retry_drift.py` holds the two copies of that retry to each
-other — this audit and `Tools/check-ruleset.py` —
-because each file runs on its own and a shared module would tie one tool's landing to
-another's: the bounds, every statement of `with_retries` and the body of `retrieve` must
-match, with the pins copy's headers beside the body and the ruleset copy's defaulted
-timeout the only differences allowed, so a fix that lands in one copy alone fails instead
-of returning as the same flake in the copy that was not edited. A 403 is not retried
+through them. `Tools/test_retry_drift.py` holds the three copies of that retry to each
+other — this audit, `Tools/check-ruleset.py` and `Tools/check-workflow-keys.py` — because
+each file runs on its own and a shared module would tie one tool's landing to another's:
+the bounds, every statement of `with_retries` and the body of `retrieve` must match, with
+the pins copy's headers beside the body reduced to a common shape, so a fix that lands in
+one copy alone fails instead of returning as the same flake in the copies that were not
+edited. A 403 is not retried
 either, because it is the whole answer — but it has
 two meanings. GitHub answers an exhausted request quota with 403 as well (the
 unauthenticated 60-an-hour limit, and a secondary limit), flagged by
@@ -431,7 +437,14 @@ the schema does not list is printed as a note, since the rule is then lenient ra
 blocking. The reading lives in `docs/Workflow-Keys.state`, which `--record` writes, so the
 offline self-test holds the rule to it in `Validate` as well. A schema that lacks any
 definition this reads is refused before it is compared or recorded, so `--record` cannot
-write a partial reading over that file.
+write a partial reading over that file. The schema read is retried a bounded five times,
+with a doubling pause from five seconds, when the failure is one another attempt can
+survive — a connection that does not open, a timeout (including Python 3.8
+`socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503 or 504,
+408, 425, 429 and the bare 400 GitHub answers while it sheds load) — because a failed
+run files an issue, so a flaky response would open one about a schema that is sound. A
+401, 403 or 404 is not retried: the refusal is the whole answer. Neither is a body that
+does not parse, since a second read returns the same bytes.
 
 `.github/workflows/ruleset-audit.yml` runs `Tools/check-ruleset.py` daily and on demand. The
 ruleset is what makes a check block: it lives in GitHub, not in the tree, so a context
@@ -449,10 +462,11 @@ then enforces on tags while `main` is blocked by nothing, because `~ALL` still c
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
 `ref_name` condition that no longer covers the default branch or excludes it. The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
-one another attempt can survive — a connection that does not open, a timeout, or a status in
-`RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 GitHub answers while it sheds load) —
-because a failed run files an issue, so a flaky response would open one about a ruleset that
-is sound. A 401, 403, 404 and a body that does not parse are not retried: the refusal is the
+one another attempt can survive — a connection that does not open, a timeout (including
+Python 3.8 `socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503
+or 504, 408, 425, 429 and the bare 400 GitHub answers while it sheds load) — because a
+failed run files an issue, so a flaky response would open one about a ruleset that is
+sound. A 401, 403, 404 and a body that does not parse are not retried: the refusal is the
 whole answer, and the message would only be delayed. A 403 is read before it is blamed on
 permissions, since GitHub answers an exhausted quota with 403 too:
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" makes it a rate

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 39 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 40 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol
@@ -405,6 +405,8 @@ def build_env(workdir, doh_port):
     # The DoH fixture is loopback, which the servers refuse by default: this names that
     # one origin, the documented test-only switch (docs/Modules.md).
     env["CNDT_DOH_TEST_ORIGIN"] = f"http://127.0.0.1:{doh_port}"
+    # The origin switch is test-only, so this session says it is a test run.
+    env["CNDT_ENV"] = "test"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(workdir / "python"), env.get("PYTHONPATH"))))
     # Forward slashes: a quoted backslash path in NODE_OPTIONS loses its separators to
     # the option parser, so node would exit before reading a request (see build_env in

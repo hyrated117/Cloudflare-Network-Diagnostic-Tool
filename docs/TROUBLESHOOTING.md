@@ -106,10 +106,18 @@ A tool that completes but fails returns a normal result with
 
 ### health_score
 
-- `degraded` with `reachable: false` means the TCP connect to `1.1.1.1:443` failed
-  (blocked by firewall, offline, or 1.1.1.1 unreachable from that network).
-- The score is a fixed pair (95 / 64); it is not a measurement of latency or
-  quality, and it does not include DNS, DoH or trace results.
+- Read `checks` first: it says which of `tcp`, `dns` and `doh` failed, and a failed check
+  has `ok: false` and `latencyMs: null`.
+- `tcp` failing means the connect to `1.1.1.1:443` failed (blocked by a firewall, offline,
+  or 1.1.1.1 unreachable from that network). `dns` failing means the system resolver
+  could not resolve `cloudflare.com`. `doh` failing means the request to
+  `cloudflare-dns.com` did not return a 2xx, often because a proxy or firewall blocks it.
+- The score is the sum of fixed weights (40, 30, 30) for the checks that passed. Latency
+  is reported but does not change it, and trace results are not included.
+- `status` is `healthy` at a score of 100, `down` at 0, and `degraded` for any score in
+  between.
+- The call stops waiting after 3 seconds; a check that has not passed by then counts as
+  failed, even if it finishes later. A slow DNS lookup is not cancelled.
 
 ### export_results
 
@@ -122,8 +130,10 @@ A tool that completes but fails returns a normal result with
 
 - Servers write **nothing** to stderr during normal operation: neither
   implementation makes a logging call, so an empty stderr alongside a working
-  handshake is expected, not a fault. stdout carries protocol frames and nothing
-  else.
+  handshake is expected, not a fault. The one setting that writes there is
+  `CNDT_DEBUG`, which prints one line for a `doh_test` that failed with an unexpected
+  transport error; timeouts, DNS failures and incomplete bodies print nothing. stdout
+  carries protocol frames and nothing else.
 - The one exception is a fatal startup error — Node prints `Server error: …` and
   Python a traceback — so capture stderr (`2>/dev/null` hides exactly that).
 - `PYTHONUNBUFFERED=1` (the installers set it) only affects output buffering; it

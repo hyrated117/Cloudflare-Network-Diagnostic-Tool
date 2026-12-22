@@ -43,7 +43,8 @@ The MCP server is designed with a **restricted execution model**:
 
 ### ✔ Limited Execution Surface  
 - Network access happens only through the tools below: DNS resolution, the
-  caller-supplied DoH URL, a TCP connect to `1.1.1.1:443`, and the system trace utility  
+  caller-supplied DoH URL, the TCP, DNS and DoH checks to Cloudflare in
+  `health_score`, and the system trace utility
 - No arbitrary file system writes  
 - No privileged system calls  
 - No remote code execution pathways (no shell, no `eval`, no dynamic imports)  
@@ -54,13 +55,13 @@ Only the tools implemented in `server/index.py` and `server/index.js` are expose
 - `dns_check` — resolves IPv4/IPv6 addresses for a caller-supplied domain  
 - `doh_test` — sends a request to a caller-supplied HTTP(S) DNS-over-HTTPS URL  
 - `trace_route` — runs the system `traceroute`, `tracepath` or `tracert` for a host or IP  
-- `health_score` — TCP connectivity check against `1.1.1.1:443`  
+- `health_score` — TCP, DNS and DoH health checks against Cloudflare
 - `export_results` — formats a caller-supplied result object as JSON or CSV  
 
 Every tool validates its arguments (types, required keys, no whitespace in
 destinations, no credentials in URLs). Every network or process operation is
-bounded: DoH 5 s, trace 20 s, TCP probe 3 s, and DNS runs through the system
-resolver's own timeouts.
+bounded: DoH 5 s, trace 20 s, and `health_score` 3 s overall; DNS runs through the
+system resolver's own timeouts.
 
 ### ✔ No Resource or Prompt Access  
 The servers expose tools only. No MCP resources, prompts, or file templates are

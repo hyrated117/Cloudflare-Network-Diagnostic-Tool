@@ -84,15 +84,19 @@ the script the log, the run URL and the four inputs as they are.
 
 A flaky response is not a drifted ruleset, and that workflow files an issue when this
 fails, so every read goes through `with_retries`: a connection that does not open, a
-timeout, and a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, and the bare 400
-GitHub answers while it sheds load — are asked again, up to five times with the pause
-doubling from five seconds, the window the pin audit and the image check use: three
+timeout (including Python 3.8's `socket.timeout` during the read), and a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, and the bare 400 GitHub answers
+while it sheds load — are asked again, up to five times with the pause doubling from five
+seconds, the window the pin audit and the image check use: three
 attempts from two seconds were six seconds in all, and a shed outlasted them on a tree
 that was sound. A 401, 403 or 404 is never retried: it is the whole answer,
 and the `Administration: read` message above would only be delayed. Neither is a body
 that does not parse, since a second attempt reads the same bytes; the read is repeated,
 the parse is not. The last failure is reported unchanged, so the `FAIL` line still names
 the status that never cleared.
+
+A redirect away from the same HTTPS host is refused before it is followed, so a fixed
+HTTPS ruleset URL cannot move the read to cleartext or carry its token to another host.
 
 Usage:
     python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID]
@@ -103,9 +107,11 @@ import fnmatch
 import importlib.util
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -364,18 +370,37 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUSES or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError):
             if attempt == attempts:
                 raise
         (sleep or time.sleep)(delay * 2 ** (attempt - 1))
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
+    class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+        """Follow a redirect only when it stays on the same HTTPS host."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            source = urllib.parse.urlsplit(req.full_url)
+            target = urllib.parse.urlsplit(
+                urllib.parse.urljoin(req.full_url, newurl)
+            )
+            where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+            if source.scheme == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+            same_origin = target.netloc.lower() == source.netloc.lower()
+            if source.scheme == "https" and not same_origin:
+                raise LookupError(f"refused redirect to another host {where}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
+
     def ask():
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.read()
 
     return with_retries(ask)
@@ -400,7 +425,13 @@ def read_ruleset(repo, ruleset, token=None):
         if error.code == 403 and rate_limited(error, detail):
             return None, rate_limited_message(error, detail)
         return None, refused(error.code, detail)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        socket.timeout,
+        LookupError,
+        json.JSONDecodeError,
+    ) as error:
         return None, f"could not read {request.full_url}: {error}"
 
 

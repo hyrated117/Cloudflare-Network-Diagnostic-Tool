@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio."""
 
+import contextlib
 import decimal
+try:
+    import fcntl
+except ImportError:  # Windows: stderr goes through the daemon-thread path instead.
+    fcntl = None
 import http.client
 import ipaddress
 import json
 import math
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -22,6 +28,12 @@ PROTOCOL_VERSION = "2024-11-05"
 # server cannot speak.
 SUPPORTED_PROTOCOL_VERSIONS = (PROTOCOL_VERSION,)
 MAX_DOH_BYTES = 65536
+TRACE_TIMEOUT_SECONDS = 20
+# health_score runs three checks at once. A passing check adds its weight to the score.
+HEALTH_CHECK_SECONDS = 3
+HEALTH_DNS_NAME = "cloudflare.com"
+HEALTH_DOH_URL = "https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A"
+HEALTH_WEIGHTS = {"tcp": 40, "dns": 30, "doh": 30}
 # Non-JSON bodies are kept only this far, so a remote endpoint cannot stuff the result.
 MAX_RAW_CHARS = 4096
 # One request line, in UTF-8 bytes. `for line in sys.stdin` grows its buffer until a
@@ -43,9 +55,19 @@ DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local add
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
 # message keeps the two servers' answers identical and says what happened.
 DOH_INCOMPLETE_MESSAGE = "DoH response ended before its body was complete"
+# Every request that never completed is answered with this one message. The transport's
+# own text names the endpoint, the certificate and the platform: detail for an operator,
+# not for a caller.
+DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
+# A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
+# `http.client` error quotes) stays one short line.
+MAX_DEBUG_CHARS = 1024
+# How long a diagnostic that `select` cannot check may delay a reply before it is left
+# to the daemon thread that is writing it.
+DEBUG_LOG_JOIN_SECONDS = 0.05
 # Where a caller-supplied URL must not lead: loopback, RFC1918/ULA private, link-local,
 # "this network", CGNAT, IPv4-mapped and NAT64 addresses. Listed explicitly, and mirrored
 # in server/index.js, so both servers refuse exactly the same targets (CWE-918).
@@ -66,6 +88,14 @@ BLOCKED_DOH_NETWORKS = tuple(
         "64:ff9b:1::/48",
         "fc00::/7",
         "fe80::/10",
+        "192.0.0.0/24",
+        "198.18.0.0/15",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+        "::/96",
+        "2002::/16",
+        "fec0::/10",
+        "ff00::/8",
     )
 )
 
@@ -74,6 +104,95 @@ def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
+
+
+# One fallback writer at a time: where `select` cannot check the descriptor, a worker
+# blocked on a full pipe must not gain another on every later failed request.
+_DEBUG_WORKER_LOCK = threading.Lock()
+_debug_worker = None
+
+
+def write_debug_line(descriptor, data):
+    """Write one diagnostic line to a descriptor without waiting for its reader.
+
+    On POSIX the write is made non-blocking for this line: `select` can report a pipe
+    writable when a write would still block (macOS does at `PIPE_BUF`), so a line that
+    cannot go at once is dropped. Each write is capped at `select.PIPE_BUF` bytes,
+    including its newline, so a write of a longer line is truncated to end in one; a
+    partial write can then not leave a newline-less fragment for the next diagnostic to
+    join. `O_NONBLOCK` belongs to the open file description, so the previous flags are
+    restored at once. Windows has no `fcntl`; there the daemon thread that calls this is
+    the writer.
+    """
+    limit = getattr(select, "PIPE_BUF", None)
+    if limit is not None and len(data) > limit:
+        data = data[: limit - 1] + b"\n"
+    if fcntl is None:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+        return
+    try:
+        previous = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+        fcntl.fcntl(descriptor, fcntl.F_SETFL, previous | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, data)
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.fcntl(descriptor, fcntl.F_SETFL, previous)
+
+
+def write_debug(message):
+    """Write one escaped diagnostic line to stderr, or drop it.
+
+    The message can carry remote text: an `http.client` error quotes the malformed
+    status line it read. Escaping keeps it to one ASCII line, so it cannot start a
+    second record or reach the terminal raw. Writing it must not change the reply
+    either: a closed pipe raises, and a pipe whose reader stopped fills and would
+    block. Where `select` can check the descriptor (POSIX), the line is written only
+    if it can go at once, with `O_NONBLOCK` set for that one write, and is capped at
+    `select.PIPE_BUF` bytes so the write stays one whole record; elsewhere a daemon
+    thread writes the raw descriptor and is joined briefly.
+    """
+    line = message.encode("unicode_escape").decode("ascii")[:MAX_DEBUG_CHARS] + "\n"
+    data = line.encode("ascii")
+    stream = sys.stderr
+    try:
+        descriptor = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        descriptor = None
+    if descriptor is None:
+        # A replaced stream in a test has no descriptor and nothing to block on.
+        with contextlib.suppress(Exception):
+            stream.write(line)
+            stream.flush()
+        return
+    try:
+        _, writable, _ = select.select([], [descriptor], [], 0)
+    except (OSError, ValueError):
+        writable = None
+    if writable is not None:
+        if not writable:
+            return
+        write_debug_line(descriptor, data)
+        return
+
+    def write():
+        write_debug_line(descriptor, data)
+
+    global _debug_worker
+    with _DEBUG_WORKER_LOCK:
+        if _debug_worker is not None and _debug_worker.is_alive():
+            return
+        worker = threading.Thread(target=write, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            return
+        _debug_worker = worker
+    worker.join(DEBUG_LOG_JOIN_SECONDS)
 
 
 class BlockedDoHTarget(ValueError):
@@ -214,7 +333,8 @@ def trace_candidates():
         return [("tracert", ["-d", "-h", "15", "-w", "300"])]
     # `--` ends option parsing, so the destination can never be read as a flag even if the
     # leading-dash check above it is ever relaxed.
-    return [("traceroute", ["--"]), ("tracepath", ["--"])]
+    # One numeric probe a hop and 15 hops, so silent hops fit inside the timeout.
+    return [("traceroute", ["-n", "-m", "15", "-w", "1", "-q", "1", "--"]), ("tracepath", ["-n", "-m", "15", "--"])]
 
 
 def find_on_path(command):
@@ -345,8 +465,13 @@ def doh_test_origin():
     point: a switch that turned the check off would leave every private target reachable
     whenever a deployment's environment happened to carry it, while this one still refuses
     a different scheme, host or port, and every other private address. A value that is not
-    an HTTP(S) origin without credentials grants nothing.
+    an HTTP(S) origin without credentials grants nothing, and so does one named outside a
+    test run: the switch also requires `CNDT_ENV=test`.
     """
+    # Test-only: an origin named in a deployment's environment must grant nothing unless
+    # that deployment also says it is a test run.
+    if os.environ.get("CNDT_ENV", "").strip() != "test":
+        return None
     raw = os.environ.get("CNDT_DOH_TEST_ORIGIN", "").strip()
     if not raw:
         return None
@@ -700,7 +825,7 @@ class DiagnosticServer:
                 "handler": self.trace_route,
             },
             "health_score": {
-                "description": "Check TCP connectivity to Cloudflare DNS and return a basic health result.",
+                "description": "Run TCP, DNS and DNS-over-HTTPS checks against Cloudflare and return a weighted health score with per-check results.",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
                 "handler": self.health_score,
             },
@@ -744,7 +869,7 @@ class DiagnosticServer:
             error = DNS_INVALID
         return {"tool": "dns_check", "domain": domain, "status": "error", "addresses": [], "error": error, "timestamp": now()}
 
-    def doh_test(self, url):
+    def doh_test(self, url, timeout=None):
         if not isinstance(url, str):
             raise ValueError("url must be a valid HTTP(S) URL")
         # WHATWG treats a backslash as a path separator, so Node's parser can turn
@@ -812,9 +937,9 @@ class DiagnosticServer:
                 # judged by the connection; see CheckedHTTPConnection and docs/Modules.md.
                 raise ValueError(DOH_BLOCKED_MESSAGE)
         # The deadline starts after the lookup: resolution is the system resolver's to
-        # bound, and the five seconds cover the connect, the status line, the headers and the
+        # bound, and the timeout covers the connect, the status line, the headers and the
         # body (docs/Modules.md).
-        deadline = time.monotonic() + DOH_TIMEOUT_SECONDS
+        deadline = time.monotonic() + (DOH_TIMEOUT_SECONDS if timeout is None else timeout)
         guard = DeadlineGuard(deadline)
         connection = None
         try:
@@ -873,7 +998,14 @@ class DiagnosticServer:
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
             timed_out = guard.expired or isinstance(exc, (TimeoutError, socket.timeout))
-            return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message() if timed_out else str(exc), "timestamp": now()}
+            if timed_out:
+                return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
+            # The detail stays out of the caller's answer: it names the endpoint, the
+            # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.
+            if os.environ.get("CNDT_DEBUG", "").strip():
+                with contextlib.suppress(Exception):
+                    write_debug(f"doh_test: {type(exc).__name__}: {exc}")
+            return {"tool": "doh_test", "url": url, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
         finally:
             guard.stop()
             if connection is not None:
@@ -908,29 +1040,83 @@ class DiagnosticServer:
                 try:
                     # UTF-8 explicitly: Node decodes the child as UTF-8, so the locale's
                     # preferred encoding must not decide what this server reports.
-                    completed = subprocess.run([resolved, *fixed_args, argument], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+                    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+                    completed = subprocess.run([resolved, *fixed_args, argument], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
                 except UnicodeEncodeError:
                     # A non-UTF-8 locale encodes argv with its own filesystem encoding,
                     # which cannot carry the U+FFFD above. Node writes UTF-8 bytes
                     # whatever the locale, so pass the same bytes it does.
-                    completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+                    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+                    completed = subprocess.run([resolved, *fixed_args, argument.encode("utf-8")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TRACE_TIMEOUT_SECONDS, check=False)
             except FileNotFoundError:
                 continue
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
                 # A binary that exists but cannot run (wrong format, permissions) is a
                 # failed trace, not a reason to lose the rest of the session.
-                return {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
+                result = {"tool": "trace_route", "destination": destination, "status": "error", "error": str(exc), "timestamp": now()}
+                # A timeout keeps the hops printed before it (stdout, else stderr); they
+                # arrive as bytes.
+                partial = getattr(exc, "stdout", None)
+                if isinstance(partial, bytes):
+                    partial = partial.decode("utf-8", errors="replace")
+                if not (isinstance(partial, str) and partial.strip()):
+                    partial = getattr(exc, "stderr", None)
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="replace")
+                if isinstance(partial, str) and partial.strip():
+                    result["output"] = partial.strip()
+                return result
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}
         return {"tool": "trace_route", "destination": destination, "status": "unavailable", "message": "No traceroute, tracepath or tracert utility available on this system.", "timestamp": now()}
 
+    def probe_tcp(self):
+        with socket.create_connection(("1.1.1.1", 443), timeout=HEALTH_CHECK_SECONDS):
+            return True
+
+    def probe_dns(self):
+        return bool(socket.getaddrinfo(HEALTH_DNS_NAME, 443, type=socket.SOCK_STREAM))
+
+    def probe_doh(self):
+        return self.doh_test(HEALTH_DOH_URL, HEALTH_CHECK_SECONDS).get("status") == "ok"
+
     def health_score(self):
-        try:
-            with socket.create_connection(("1.1.1.1", 443), timeout=3):
-                reachable = True
-        except OSError:
-            reachable = False
-        return {"tool": "health_score", "score": 95 if reachable else 64, "status": "healthy" if reachable else "degraded", "reachable": reachable, "timestamp": now()}
+        probes = (("tcp", self.probe_tcp), ("dns", self.probe_dns), ("doh", self.probe_doh))
+        outcomes = {}
+        deadline = time.monotonic() + HEALTH_CHECK_SECONDS
+        # Test-only: per-check delay before a check's clock starts.
+        start_delays = getattr(self, "health_check_start_delays", {})
+
+        def run(name, probe):
+            delay = start_delays.get(name)
+            if delay:
+                time.sleep(delay)
+            started = time.monotonic()
+            try:
+                ok = bool(probe())
+            except Exception:
+                ok = False
+            finished = time.monotonic()
+            # A check that finishes after the deadline has failed, even if its thread
+            # writes the outcome before the main thread reads the map.
+            if finished <= deadline:
+                outcomes[name] = (ok, round((finished - started) * 1000))
+
+        threads = [threading.Thread(target=run, args=probe, daemon=True) for probe in probes]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(max(deadline - time.monotonic(), 0))
+        checks = []
+        score = 0
+        for name, _ in probes:
+            # A check still running at the deadline has failed.
+            ok, latency = outcomes.get(name, (False, None))
+            if ok:
+                score += HEALTH_WEIGHTS[name]
+            checks.append({"name": name, "ok": ok, "latencyMs": latency if ok else None})
+        status = "healthy" if score == 100 else "down" if score == 0 else "degraded"
+        return {"tool": "health_score", "score": score, "status": status, "reachable": checks[0]["ok"], "checks": checks, "timestamp": now()}
 
     def export_results(self, format="json", results=None):
         if format not in ("json", "csv"):

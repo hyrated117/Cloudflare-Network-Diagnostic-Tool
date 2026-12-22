@@ -44,7 +44,9 @@ A run is aged from when it was created, not when it concluded, because the quest
 whether the request arrived: a run still queued an hour later proves the timer fired. A
 refused, unreachable or unreadable answer is printed as `unknown` and is not a fault, for
 the reason `Tools/check-audit-runs.py` gives: an outage in the API that reports is not a
-dispatcher that stopped.
+dispatcher that stopped. A redirect to HTTP or to another host is refused before it is
+followed, so a fixed HTTPS listing URL cannot move the read to cleartext or carry its
+token to another host.
 
 The report is a line, not a failure. `stalled: ` is what the issue step in
 `.github/workflows/main-health-audit.yml` greps, so a finding reaches a reader as one
@@ -65,6 +67,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -254,6 +257,24 @@ def address(repo):
     )
 
 
+class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only when it stays on the same HTTPS host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(
+            urllib.parse.urljoin(req.full_url, newurl)
+        )
+        where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+        if source.scheme == "https" and target.scheme != "https":
+            raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+        same_origin = target.netloc.lower() == source.netloc.lower()
+        if source.scheme == "https" and not same_origin:
+            raise LookupError(f"refused redirect to another host {where}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def read(repo, token):
     """(body, None) for an answered read, or (None, what went wrong).
 
@@ -270,10 +291,11 @@ def read(repo, token):
             **({"authorization": f"Bearer {token}"} if token else {}),
         },
     )
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
     problem = ""
     for attempt in range(1, TRIES + 1):
         try:
-            with urllib.request.urlopen(request, timeout=30) as answer:
+            with opener.open(request, timeout=30) as answer:
                 text = answer.read().decode("utf-8", "replace")
             body = json.loads(text)
             if isinstance(body, dict):
@@ -283,6 +305,8 @@ def read(repo, token):
             problem = f"HTTP {error.code}"
         except urllib.error.URLError as error:
             problem = f"unreachable ({error.reason})"
+        except LookupError as error:
+            return None, str(error)
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as error:
             problem = f"unreadable ({error})"
         if attempt < TRIES:

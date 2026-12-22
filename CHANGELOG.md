@@ -363,6 +363,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   its token to another host, and the refusal names only the target scheme and host.
   Each self-test now covers every status in `RETRY_STATUSES` and its refusal statuses,
   and `Tools/test_retry_drift.py` still holds the copies equal, including the guard.
+- `Tools/check-audit-runs.py`, `Tools/check-dispatcher.py` and
+  `Tools/check-workers-builds.py` now refuse a redirect to HTTP or to another host before
+  it is followed, so a fixed HTTPS API URL cannot move the read to cleartext or carry its
+  token to another host, and the refusal names only the target scheme and host. Each
+  self-test covers the downgrade refusal, the cross-host refusal, the same-host follow
+  and the redacted refusal message, and the scripts report a refusal as their own
+  one-line failure instead of a traceback.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,

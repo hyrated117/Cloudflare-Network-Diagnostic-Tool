@@ -125,5 +125,97 @@ class Endings(unittest.TestCase):
         self.assertIn("workers build checks after: 0", out)
 
 
+class Redirects(unittest.TestCase):
+    """The check-runs read refuses a redirect to HTTP or another host."""
+
+    URL = "https://api.github.com/repos/owner/name/commits/abc/check-runs"
+
+    def setUp(self):
+        self.handlers = []
+        self.addCleanup(mock.patch.stopall)
+
+    def patched(self, error=None):
+        opener = mock.MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b"{}"
+
+        def build_opener(*handlers):
+            self.handlers.extend(handlers)
+            return opener
+
+        if error is not None:
+            opener.open.side_effect = error
+        mock.patch.object(
+            check_workers_builds.urllib.request, "build_opener", build_opener
+        ).start()
+        return opener
+
+    def handler(self):
+        self.patched()
+        raw, problem = check_workers_builds.read("abc")
+        self.assertEqual(problem, None)
+        self.assertEqual(raw, "{}")
+        self.assertEqual(len(self.handlers), 1)
+        self.assertIsInstance(
+            self.handlers[0], check_workers_builds.HTTPSOnlyRedirects
+        )
+        return self.handlers[0]
+
+    def test_an_https_to_http_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_workers_builds.urllib.request.Request(self.URL)
+        with self.assertRaisesRegex(LookupError, "refused redirect to non-HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://api.github.com/repos/x"
+            )
+
+    def test_an_https_redirect_on_the_same_host_is_followed(self):
+        handler = self.handler()
+        request = check_workers_builds.urllib.request.Request(self.URL)
+        redirect = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://api.github.com/other"
+        )
+        self.assertEqual(redirect.full_url, "https://api.github.com/other")
+
+    def test_a_cross_host_https_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_workers_builds.urllib.request.Request(self.URL)
+        with self.assertRaisesRegex(LookupError, "another host"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://other.test/runs"
+            )
+
+    def test_a_refused_redirect_hides_url_userinfo_and_query(self):
+        handler = self.handler()
+        request = check_workers_builds.urllib.request.Request(self.URL)
+        with self.assertRaises(LookupError) as caught:
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://alice:hunter2@other.test/runs?token=s3cret",
+            )
+        message = str(caught.exception)
+        self.assertIn("refused redirect to non-HTTPS URL http://other.test/", message)
+        for secret in ("alice", "hunter2", "s3cret"):
+            self.assertNotIn(secret, message)
+
+    def test_a_refused_redirect_is_a_one_line_reason_without_the_token(self):
+        opener = self.patched(
+            error=LookupError("refused redirect to another host https://other.test/")
+        )
+        with mock.patch.dict(
+            check_workers_builds.os.environ, {"GITHUB_TOKEN": "s3cret-token"}
+        ):
+            raw, problem = check_workers_builds.read("abc")
+        self.assertIsNone(raw)
+        self.assertEqual(
+            problem, "refused redirect to another host https://other.test/"
+        )
+        self.assertEqual(opener.open.call_count, 1)
+        self.assertNotIn("s3cret-token", problem)
+
+
 if __name__ == "__main__":
     unittest.main()

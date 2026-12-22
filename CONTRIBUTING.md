@@ -364,9 +364,10 @@ reopen an issue and a report past the first hundred comments is still read. `ISS
 runs the read, the shared comparison helper and the guard, and each comparison needs the
 call after the lookup it reads: a closer that defines the reader and never calls it, or
 calls it only for the first issue it looks up, compares a value it never read. The shared
-`marker_key` helper validates every failure and resolution marker line and reports a
-malformed frame, missing run URL, or invalid run id, attempt or time on stderr; the read
-then fails closed instead of treating format drift as no marker. It still keeps only ids
+`marker_key` helper validates every failure and resolution marker line, ignores
+`failure-report-drill` markers, and reports only the validation reason for a malformed
+frame, missing run URL, or invalid run id, attempt or time on stderr; the read then fails
+closed instead of treating format drift as no marker. It still keeps only ids
 Bash can compare (`ISSUE_REPORTED_RANGE`), because a test that errors is false and the
 guard would close on it. All five `SCHEDULED_AUDITS` entries declare them with
 `newest`, so an audit added without them fails `Validate`. The rule holds every step whose

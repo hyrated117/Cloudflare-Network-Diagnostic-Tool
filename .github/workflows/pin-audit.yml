@@ -239,18 +239,11 @@ jobs:
             if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" "${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then
               printf 'run %s already wrote a newer report on issue #%s, so this run leaves its body alone\n' "$body_run" "$number"
             else
-              if [ "$open" != "$findings" ]; then
-                if [ -z "$helper_ready" ]; then
-                  # The checkout failed, so marker order cannot be checked: keep the
-                  # existing body and only record this run's marker.
-                  if ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
-                    gh issue comment "$number" --body "$run_marker"
-                    reconcile_issue "$number"
-                  fi
-                else
-                  gh issue edit "$number" --body-file pin-audit-issue.md
-                  reconcile_issue "$number"
-                fi
+              # A failed checkout leaves the marker helper unavailable, so marker order
+              # cannot be checked: keep the existing body and record this run's marker.
+              if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then
+                gh issue edit "$number" --body-file pin-audit-issue.md
+                reconcile_issue "$number"
               elif ! printf '%s\n' "$issue_body" | grep -qxF "$run_marker"; then
                 # Record a repeated finding as a marker comment, not a body rewrite: an
                 # older run must not replace newer findings while refreshing its marker.

@@ -205,15 +205,8 @@ def body_refresh(path):
         "    printf 'a newer run already wrote this issue, so this body stays as it is\\n'\n"
         "  else\n"
         "    " + check_workflows.ISSUE_BODY_DIFFERS + "\n"
-        "      " + check_workflows.ISSUE_FALLBACK_GUARD + "\n"
-        "        if ! printf '%s\\n' \"$issue_body\" | grep -qxF \"$run_marker\"; then\n"
-        "          " + check_workflows.ISSUE_BODY_MARKER_COMMENT + "\n"
-        "          " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
-        "        fi\n"
-        "      else\n"
-        f'        gh issue edit "$number" --body-file {path}\n'
-        "        " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
-        "      fi\n"
+        f'      gh issue edit "$number" --body-file {path}\n'
+        "      " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
         "    " + check_workflows.ISSUE_BODY_MARKER_ABSENT + "\n"
         "      " + check_workflows.ISSUE_BODY_MARKER_COMMENT + "\n"
         "      " + check_workflows.ISSUE_RECONCILE_CALL + "\n"
@@ -4278,36 +4271,39 @@ class ScheduledAuditRule:
             "never checks whether a newer run already wrote the open body",
         )
 
-    def test_a_report_that_edits_in_the_failed_checkout_fallback_fails(self):
-        original = self.reporter()["run"]
-        body = next(
-            line.split("--body-file ", 1)[1].strip()
-            for line in original.splitlines()
-            if "--body-file " in line
-        )
-        run = original.replace(
-            "      " + check_workflows.ISSUE_FALLBACK_GUARD + "\n",
-            "      "
-            + check_workflows.ISSUE_FALLBACK_GUARD
-            + "\n"
-            + f'        gh issue edit "$number" --body-file {body}\n'
-            + "        "
-            + check_workflows.ISSUE_RECONCILE_CALL
-            + "\n",
+    def test_a_report_that_edits_without_the_marker_helper_gate_fails(self):
+        run = self.reporter()["run"].replace(
+            check_workflows.ISSUE_BODY_DIFFERS,
+            'if [ "$open" != "$findings" ]; then',
             1,
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "edits the issue body in the branch for a failed checkout",
+            "never gates rewriting the body on different findings and a ready marker helper",
         )
 
-    def test_a_report_without_the_failed_checkout_guard_fails(self):
-        run = self.reporter()["run"].replace(
-            check_workflows.ISSUE_FALLBACK_GUARD, "if true; then", 1
+    def test_a_report_that_edits_in_the_marker_comment_branch_fails(self):
+        lines = self.reporter()["run"].splitlines()
+        at = next(
+            i
+            for i, line in enumerate(lines)
+            if check_workflows.ISSUE_BODY_MARKER_COMMENT in line
         )
+        body = next(
+            line.split("--body-file ", 1)[1].strip()
+            for line in lines
+            if "gh issue edit" in line
+        )
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        lines[at:at] = [
+            indent + f'gh issue edit "$number" --body-file {body}',
+            indent + check_workflows.ISSUE_RECONCILE_CALL,
+        ]
         self.assert_fails(
-            self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "failed checkout leaves the marker helper unavailable",
+            self.workflow(
+                env=self.token(), reporter=self.reporter(run="\n".join(lines))
+            ),
+            "runs `gh issue edit` in the marker-comment branch",
         )
 
     def test_a_report_that_skips_reconcile_after_edit_fails(self):
@@ -4370,7 +4366,7 @@ class ScheduledAuditRule:
         )
         self.assert_fails(
             self.workflow(env=self.token(), reporter=self.reporter(run=run)),
-            "never compares the two before it rewrites the body",
+            "never gates rewriting the body on different findings and a ready marker helper",
         )
 
     def test_a_report_that_edits_beside_the_comparison_fails(self):
@@ -5956,7 +5952,41 @@ class IssueMarkerValidationBehavior(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("malformed issue marker", result.stderr)
-        self.assertIn(prefix + "abc", result.stderr)
+        self.assertNotIn(prefix, result.stderr)
+
+    def test_malformed_marker_text_is_not_logged(self):
+        secret = "sensitive issue text"
+        result = self.read_runs(
+            "<!-- failure-report: https://github.com/example/repo/actions/runs/100 -->",
+            "<!-- failure-report: https://github.com/example/repo/actions/runs/100 --> "
+            + secret,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("malformed issue marker (missing closing delimiter)", result.stderr)
+        self.assertNotIn(secret, result.stderr)
+
+    def test_failure_report_drill_markers_are_ignored(self):
+        report = (
+            "<!-- failure-report: https://github.com/example/repo/"
+            "actions/runs/100 attempt=1 at=500 -->"
+        )
+        drill = (
+            "<!-- failure-report-drill: https://github.com/example/repo/"
+            "actions/runs/300 attempt=1 at=900 -->"
+        )
+        result = self.read_runs(report, drill)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("500/100/1 "), result.stdout)
+        self.assertEqual(result.stderr, "")
+        newest = self.newest_body_marker("opening\n" + drill + "\n" + report)
+        self.assertEqual(newest.returncode, 0, newest.stderr)
+        self.assertEqual(newest.stdout.strip(), "500 100 1")
+        self.assertEqual(newest.stderr, "")
+        only_drill = self.newest_body_marker(drill)
+        self.assertEqual(only_drill.returncode, 0, only_drill.stderr)
+        self.assertEqual(only_drill.stdout, "")
+        self.assertEqual(only_drill.stderr, "")
 
     def test_read_runs_reports_malformed_resolution_markers(self):
         result = self.read_runs(
@@ -7449,26 +7479,27 @@ class VerifyReleaseAuditRule(PinAuditRule):
         )
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_the_failed_checkout_fallback_keeps_the_existing_body(self):
+    def test_the_failed_checkout_shares_the_marker_comment_path(self):
         step = self.reporter_step(self.shipped())
+        run = step["run"]
         comparison = check_workflows.branch_body(
-            step["run"], check_workflows.ISSUE_BODY_DIFFERS
+            run, check_workflows.ISSUE_BODY_DIFFERS
         )
         self.assertIsNotNone(comparison)
-        fallback = check_workflows.branch_body(
-            comparison, check_workflows.ISSUE_FALLBACK_GUARD
-        )
-        self.assertIsNotNone(fallback)
-        self.assertNotIn("gh issue edit", fallback)
-        self.assertIn(check_workflows.ISSUE_BODY_MARKER_COMMENT, fallback)
-        ready = check_workflows.branch_else_body(
-            comparison, check_workflows.ISSUE_FALLBACK_GUARD
-        )
-        self.assertIsNotNone(ready)
         self.assertIn(
             'gh issue edit "$number" --body-file verify-release-audit-issue.md',
-            ready,
+            comparison,
         )
+        self.assertNotIn(check_workflows.ISSUE_BODY_MARKER_COMMENT, comparison)
+        marker_branch = check_workflows.branch_body(
+            run, check_workflows.ISSUE_BODY_MARKER_ABSENT
+        )
+        self.assertIsNotNone(marker_branch)
+        self.assertIn(check_workflows.ISSUE_BODY_MARKER_COMMENT, marker_branch)
+        self.assertEqual(run.count(check_workflows.ISSUE_BODY_MARKER_COMMENT), 1, run)
+        self.assertIn(check_workflows.ISSUE_HELPER_READY_INIT, run)
+        self.assertIn(check_workflows.ISSUE_HELPER_READY_SET, run)
+        self.assertIn('[ -n "$helper_ready" ]', check_workflows.ISSUE_BODY_DIFFERS)
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_failed_checkout_fallback_that_edits_the_body_fails(self):
@@ -7489,7 +7520,7 @@ class VerifyReleaseAuditRule(PinAuditRule):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(
-            "edits the issue body in the branch for a failed checkout",
+            "runs `gh issue edit` in the marker-comment branch",
             problems[0],
         )
 

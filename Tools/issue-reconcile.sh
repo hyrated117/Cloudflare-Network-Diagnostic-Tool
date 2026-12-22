@@ -43,25 +43,47 @@ audit_issue_lookup() {
 marker_key() {
     local best_at=0 best_run='' best_attempt=1 at run attempt key
     key=$(awk '
-        function malformed(text, why) {
-            printf "malformed issue marker (%s): %s\n", why, substr(text, 1, 200) > "/dev/stderr"
+        function valid_number(value, allow_zero) {
+            return (allow_zero && value == "0") || (value ~ /^[0-9]+$/ && length(value) <= 18 && value !~ /^0/)
+        }
+        function marker_tuple(text,    run, attempt, at, part) {
+            if (match(text, /actions\/runs\/[0-9]+/)) {
+                run = substr(text, RSTART+13, RLENGTH-13)
+                if (length(run) <= 18 && run !~ /^0/) {
+                    attempt = 1
+                    at = 0
+                    if (match(text, / attempt=[0-9]+/)) {
+                        part = substr(text, RSTART+9, RLENGTH-9)
+                        if (valid_number(part, 0)) attempt = part
+                    }
+                    if (match(text, / at=[0-9]+/)) {
+                        part = substr(text, RSTART+4, RLENGTH-4)
+                        if (valid_number(part, 1)) at = part
+                    }
+                    print at, run, attempt
+                }
+            }
+        }
+        function malformed(why) {
+            printf "malformed issue marker (%s)\n", why > "/dev/stderr"
             bad = 1
         }
-        /^<!--[[:space:]]*(failure-report|resolution)/ {
+        /^<!--[[:space:]]*failure-report-drill([^[:alnum:]_-]|$)/ { next }
+        /^<!--[[:space:]]*(failure-report|resolution)([^-]|$)/ {
             line = $0
-            if (line !~ /^<!-- (failure-report|resolution): /) { malformed(line, "bad marker prefix"); next }
+            if (line !~ /^<!-- (failure-report|resolution): /) { malformed("bad marker prefix"); next }
             rest = line
             sub(/^<!-- (failure-report|resolution): /, "", rest)
-            if (rest !~ / -->$/) { malformed(line, "missing closing delimiter"); next }
+            if (rest !~ / -->$/) { malformed("missing closing delimiter"); next }
             sub(/ -->$/, "", rest)
-            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed(line, "unexpected spacing"); next }
+            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed("unexpected spacing"); next }
             count = split(rest, fields, " ")
-            if (count < 1 || fields[1] == "") { malformed(line, "missing run URL"); next }
+            if (count < 1 || fields[1] == "") { malformed("missing run URL"); next }
             url = fields[1]
-            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed(line, "missing run URL"); next }
+            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed("missing run URL"); next }
             run = url
             sub(/^.*\/actions\/runs\//, "", run)
-            if (run ~ /^0/ || length(run) > 18) { malformed(line, "invalid run id"); next }
+            if (!valid_number(run, 0)) { malformed("invalid run id"); next }
             attempt = 1
             at = 0
             seen_attempt = 0
@@ -73,40 +95,25 @@ marker_key() {
                     if (seen_attempt) { ok = 0; break }
                     seen_attempt = 1
                     value = substr(token, 9)
-                    if (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18) { ok = 0; break }
+                    if (!valid_number(value, 0)) { ok = 0; break }
                     attempt = value
                 } else if (token ~ /^at=/) {
                     if (seen_at) { ok = 0; break }
                     seen_at = 1
                     value = substr(token, 4)
-                    if (value != "0" && (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18)) { ok = 0; break }
+                    if (!valid_number(value, 1)) { ok = 0; break }
                     at = value
                 } else {
                     ok = 0
                     break
                 }
             }
-            if (!ok) { malformed(line, "invalid field"); next }
-            print at, run, attempt
+            if (!ok) { malformed("invalid field"); next }
+            marker_tuple(line)
             next
         }
         {
-            if (match($0, /actions\/runs\/[0-9]+/)) {
-                run = substr($0, RSTART+13, RLENGTH-13)
-                if (length(run) <= 18 && run !~ /^0/) {
-                    attempt = 1
-                    at = 0
-                    if (match($0, / attempt=[0-9]+/)) {
-                        part = substr($0, RSTART+9, RLENGTH-9)
-                        if (length(part) <= 18 && part !~ /^0/) attempt = part
-                    }
-                    if (match($0, / at=[0-9]+/)) {
-                        part = substr($0, RSTART+4, RLENGTH-4)
-                        if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at = part
-                    }
-                    print at, run, attempt
-                }
-            }
+            marker_tuple($0)
         }
         END { if (bad) exit 1 }
     ') || return 1
@@ -124,7 +131,7 @@ marker_key() {
 
 # The marker tuple of the newest failure report in the body and app comments.
 issue_newest_marker() {
-    awk 'NR == 1 || /^<!--[[:space:]]*failure-report/ { print }' | marker_key
+    awk 'NR == 1 || /^<!--[[:space:]]*failure-report([^-]|$)/ { print }' | marker_key
 }
 
 # Whether the newest failure report is newer than this pass and newer than the resolution
@@ -146,7 +153,7 @@ read_runs() {
     comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$1/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body') || return 1
     issue_body=$body
     issue_comments=$comments
-    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!--[[:space:]]*failure-report/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | marker_key) || return 1; resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!--[[:space:]]*resolution/' | marker_key) || return 1; reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
+    reported_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '(NR == 1 && /^(The .*audit|Verifying )/) || /^<!--[[:space:]]*failure-report([^-]|$)/ || /^(Verifying .* (failed|was drilled) on run|The key audit (failed|was drilled) on run|The .* key audit (failed|was drilled) on run)/' | marker_key) || return 1; resolved_key=$(printf '%s\n%s\n' "$body" "$comments" | awk '/^<!--[[:space:]]*resolution/' | marker_key) || return 1; reported_at=${reported_key%% *}; reported=${reported_key#* }; reported_attempt=${reported##* }; reported=${reported% *}; resolved_at=${resolved_key%% *}; resolved=${resolved_key#* }; resolved_attempt=${resolved##* }; resolved=${resolved% *}
 }
 
 # Retry the read after a close, and reopen the issue with a recovery comment when the read

@@ -1998,7 +1998,32 @@ TAG_KEY_LINES = (
 # decimal values of no more than 18 digits — under the largest 64-bit integer — and drops
 # a leading zero, which a shell can read as an invalid octal number.
 ISSUE_REPORTED_RANGE = "length(run) <= 18 && run !~ /^0/"
-ISSUE_FIELD_RANGE = "length(part) <= 18 && part !~ /^0/"
+ISSUE_FIELD_RANGE = "length(value) <= 18 && value !~ /^0/"
+# Shared awk helpers for marker tuple extraction. Both the active marker reader and
+# ISSUE_TUPLE_AWK use them, so field extraction and range validation cannot drift.
+ISSUE_TUPLE_HELPERS = (
+    "        function valid_number(value, allow_zero) {",
+    "            return (allow_zero && value == \"0\") || (value ~ /^[0-9]+$/ && " + ISSUE_FIELD_RANGE + ")",
+    "        }",
+    "        function marker_tuple(text,    run, attempt, at, part) {",
+    "            if (match(text, /actions\\/runs\\/[0-9]+/)) {",
+    "                run = substr(text, RSTART+13, RLENGTH-13)",
+    "                if (" + ISSUE_REPORTED_RANGE + ") {",
+    "                    attempt = 1",
+    "                    at = 0",
+    "                    if (match(text, / attempt=[0-9]+/)) {",
+    "                        part = substr(text, RSTART+9, RLENGTH-9)",
+    "                        if (valid_number(part, 0)) attempt = part",
+    "                    }",
+    "                    if (match(text, / at=[0-9]+/)) {",
+    "                        part = substr(text, RSTART+4, RLENGTH-4)",
+    "                        if (valid_number(part, 1)) at = part",
+    "                    }",
+    "                    print at, run, attempt",
+    "                }",
+    "            }",
+    "        }",
+)
 # Every failure and resolution marker names its run URL, attempt and observation time.
 # This awk turns each matching line into `at run attempt`, defaulting an older marker that
 # holds only a URL to at=0 and attempt=1, and validates each numeric field the way the read
@@ -2006,27 +2031,18 @@ ISSUE_FIELD_RANGE = "length(part) <= 18 && part !~ /^0/"
 # sorts the triples numerically and keeps the last, so the newest marker wins by observation
 # time, then run id, then attempt.
 ISSUE_TUPLE_AWK = (
-    "awk '{"
-    "if (match($0, /actions\\/runs\\/[0-9]+/)) {"
-    "run=substr($0, RSTART+13, RLENGTH-13);"
-    "if (" + ISSUE_REPORTED_RANGE + ") {"
-    "attempt=1; at=0;"
-    "if (match($0, / attempt=[0-9]+/)) { part=substr($0, RSTART+9, RLENGTH-9); "
-    "if (" + ISSUE_FIELD_RANGE + ") attempt=part }"
-    "if (match($0, / at=[0-9]+/)) { part=substr($0, RSTART+4, RLENGTH-4); "
-    "if (part == \"0\" || (" + ISSUE_FIELD_RANGE + ")) at=part }"
-    "print at, run, attempt"
-    "}"
-    "}"
-    "}'"
+    "awk '{\n"
+    + "\n".join(line.strip() for line in ISSUE_TUPLE_HELPERS)
+    + "\nmarker_tuple($0)\n}'"
 )
 # A close comment from a passing run names that run's URL too, as a failure report does.
 # Only a failure report may keep or reopen the issue, so every failure report carries this
 # marker around the run URL it names, and the read keeps only the URL inside it. The marker
 # is a line of its own, anchored so indented diagnostic text cannot look like one. The
 # selector keeps every line that starts a marker, including a malformed one, so the shared
-# marker_key helper can report the bad marker instead of reading it as no marker at all.
-ISSUE_REPORT_MARKER = "^<!--[[:space:]]*failure-report"
+# marker_key helper can report the bad marker instead of reading it as no marker at all,
+# while the `-drill` form is a separate marker and stays out of failure history.
+ISSUE_REPORT_MARKER = "^<!--[[:space:]]*failure-report([^-]|$)"
 # A passing run records its resolution in its close comment, separately from failure
 # markers: a newer resolution supersedes an older failure, and an ordinary passing comment
 # carries no marker and changes nothing.
@@ -2184,25 +2200,27 @@ ISSUE_MARKER_KEY_FUNCTION = tuple(
     r"""marker_key() {
     local best_at=0 best_run='' best_attempt=1 at run attempt key
     key=$(awk '
-        function malformed(text, why) {
-            printf "malformed issue marker (%s): %s\n", why, substr(text, 1, 200) > "/dev/stderr"
+__TUPLE_HELPERS__
+        function malformed(why) {
+            printf "malformed issue marker (%s)\n", why > "/dev/stderr"
             bad = 1
         }
-        /^<!--[[:space:]]*(failure-report|resolution)/ {
+        /^<!--[[:space:]]*failure-report-drill([^[:alnum:]_-]|$)/ { next }
+        /^<!--[[:space:]]*(failure-report|resolution)([^-]|$)/ {
             line = $0
-            if (line !~ /^<!-- (failure-report|resolution): /) { malformed(line, "bad marker prefix"); next }
+            if (line !~ /^<!-- (failure-report|resolution): /) { malformed("bad marker prefix"); next }
             rest = line
             sub(/^<!-- (failure-report|resolution): /, "", rest)
-            if (rest !~ / -->$/) { malformed(line, "missing closing delimiter"); next }
+            if (rest !~ / -->$/) { malformed("missing closing delimiter"); next }
             sub(/ -->$/, "", rest)
-            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed(line, "unexpected spacing"); next }
+            if (rest ~ /^ / || rest ~ / $/ || rest ~ /  /) { malformed("unexpected spacing"); next }
             count = split(rest, fields, " ")
-            if (count < 1 || fields[1] == "") { malformed(line, "missing run URL"); next }
+            if (count < 1 || fields[1] == "") { malformed("missing run URL"); next }
             url = fields[1]
-            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed(line, "missing run URL"); next }
+            if (url !~ /^[^[:space:]]+\/actions\/runs\/[0-9]+$/) { malformed("missing run URL"); next }
             run = url
             sub(/^.*\/actions\/runs\//, "", run)
-            if (run ~ /^0/ || length(run) > 18) { malformed(line, "invalid run id"); next }
+            if (!valid_number(run, 0)) { malformed("invalid run id"); next }
             attempt = 1
             at = 0
             seen_attempt = 0
@@ -2214,40 +2232,25 @@ ISSUE_MARKER_KEY_FUNCTION = tuple(
                     if (seen_attempt) { ok = 0; break }
                     seen_attempt = 1
                     value = substr(token, 9)
-                    if (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18) { ok = 0; break }
+                    if (!valid_number(value, 0)) { ok = 0; break }
                     attempt = value
                 } else if (token ~ /^at=/) {
                     if (seen_at) { ok = 0; break }
                     seen_at = 1
                     value = substr(token, 4)
-                    if (value != "0" && (value !~ /^[0-9]+$/ || value ~ /^0/ || length(value) > 18)) { ok = 0; break }
+                    if (!valid_number(value, 1)) { ok = 0; break }
                     at = value
                 } else {
                     ok = 0
                     break
                 }
             }
-            if (!ok) { malformed(line, "invalid field"); next }
-            print at, run, attempt
+            if (!ok) { malformed("invalid field"); next }
+            marker_tuple(line)
             next
         }
         {
-            if (match($0, /actions\/runs\/[0-9]+/)) {
-                run = substr($0, RSTART+13, RLENGTH-13)
-                if (length(run) <= 18 && run !~ /^0/) {
-                    attempt = 1
-                    at = 0
-                    if (match($0, / attempt=[0-9]+/)) {
-                        part = substr($0, RSTART+9, RLENGTH-9)
-                        if (length(part) <= 18 && part !~ /^0/) attempt = part
-                    }
-                    if (match($0, / at=[0-9]+/)) {
-                        part = substr($0, RSTART+4, RLENGTH-4)
-                        if (part == "0" || (length(part) <= 18 && part !~ /^0/)) at = part
-                    }
-                    print at, run, attempt
-                }
-            }
+            marker_tuple($0)
         }
         END { if (bad) exit 1 }
     ') || return 1
@@ -2261,7 +2264,9 @@ ISSUE_MARKER_KEY_FUNCTION = tuple(
     done <<< "$key"
     [ -n "$best_run" ] && printf '%s %s %s\n' "$best_at" "$best_run" "$best_attempt"
     return 0
-}""".splitlines()
+}""".replace(
+        "__TUPLE_HELPERS__", "\n".join(ISSUE_TUPLE_HELPERS)
+    ).splitlines()
 )
 ISSUE_NEWER_REPORT_PREDICATE = (
     "report_is_newer() {",
@@ -2666,7 +2671,7 @@ ISSUE_OPEN_BODY = (
     "open=$(gh issue view \"$number\" --json body --jq '.body' | "
     "sed -n 's/^    //p')"
 )
-ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then'
 
 
 
@@ -2775,7 +2780,7 @@ ISSUE_BODY_READ = "issue_body=$(gh issue view \"$number\" --json body --jq '.bod
 ISSUE_OPEN_BODY = (
     "open=$(printf '%s\\n' \"$issue_body\" | sed -n 's/^    //p')"
 )
-ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!--[[:space:]]*failure-report/ { print }'"
+ISSUE_BODY_SELECTOR = "awk 'NR == 1 || /^<!--[[:space:]]*failure-report([^-]|$)/ { print }'"
 ISSUE_BODY_KEY = 'body_key=$(printf \'%s\\n\' "$issue_body" | issue_newest_marker)'
 ISSUE_BODY_RUN = "body_run=${body_key#* }; body_run=${body_run% *}"
 ISSUE_BODY_AT = "body_at=${body_key%% *}"
@@ -2784,10 +2789,11 @@ ISSUE_BODY_OLDER_GUARD = (
     'if [ -n "$body_run" ] && is_newer "${body_at:-0}" "$body_run" "${body_attempt:-1}" '
     '"${observed_at:-0}" "$run_id" "${run_attempt:-1}"; then'
 )
-ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+ISSUE_BODY_DIFFERS = (
+    'if [ "$open" != "$findings" ] && [ -n "$helper_ready" ]; then'
+)
 ISSUE_HELPER_READY_INIT = "helper_ready=''"
 ISSUE_HELPER_READY_SET = "helper_ready='true'"
-ISSUE_FALLBACK_GUARD = 'if [ -z "$helper_ready" ]; then'
 ISSUE_BODY_MARKER_ABSENT = (
     'elif ! printf \'%s\\n\' "$issue_body" | '
     'grep -qxF "$run_marker"; then'
@@ -6795,9 +6801,9 @@ past 65,536 characters is refused with a 422 that files nothing.
             ),
             (
                 ISSUE_BODY_DIFFERS,
-                "never compares the two before it rewrites the body",
-                "so a run whose findings match the open body leaves the old failure marker "
-                "and opening run in place",
+                "never gates rewriting the body on different findings and a ready marker helper",
+                "so a run whose findings match the open body rewrites it or a failed checkout "
+                "edits it while marker order cannot be checked",
             ),
             (
                 ISSUE_BODY_MARKER_ABSENT,
@@ -6875,40 +6881,20 @@ past 65,536 characters is refused with a 422 that files nothing.
                         "helper was sourced, so it cannot tell a failed checkout from one "
                         "where marker order can be checked"
                     )
-                elif ISSUE_FALLBACK_GUARD not in comparison:
-                    fail(
-                        f"{label}: the failure report can rewrite the issue body when a "
-                        "failed checkout leaves the marker helper unavailable, so marker "
-                        "order cannot be checked"
-                    )
-                else:
-                    fallback = branch_body(comparison, ISSUE_FALLBACK_GUARD)
-                    ready = branch_else_body(comparison, ISSUE_FALLBACK_GUARD)
-                    if fallback is None or f"issue {refresh}" in fallback:
-                        fail(
-                            f"{label}: the failure report edits the issue body in the "
-                            "branch for a failed checkout, so an older run can overwrite "
-                            "a newer report when marker order cannot be checked"
-                        )
-                    elif ISSUE_BODY_MARKER_COMMENT not in fallback:
-                        fail(
-                            f"{label}: the failure report does not record this run's "
-                            "marker when the checkout failed, so a repeated failure loses "
-                            "the mark on the open issue"
-                        )
-                    elif ready is None or f"issue {refresh}" not in ready:
-                        fail(
-                            f"{label}: the failure report does not keep `gh issue "
-                            f"{refresh}` in the branch where the marker helper is ready, "
-                            "so a working checkout cannot refresh the issue body"
-                        )
             marker_branch = branch_body(script, ISSUE_BODY_MARKER_ABSENT)
-            if marker_branch is not None and ISSUE_BODY_MARKER_COMMENT not in marker_branch:
-                fail(
-                    f"{label}: the failure report does not record this run as a failure "
-                    "marker inside the branch for a separate marker, so an older pass can "
-                    "close over a repeated failure"
-                )
+            if marker_branch is not None:
+                if ISSUE_BODY_MARKER_COMMENT not in marker_branch:
+                    fail(
+                        f"{label}: the failure report does not record this run as a "
+                        "failure marker inside the branch for a separate marker, so an "
+                        "older pass can close over a repeated failure"
+                    )
+                elif f"issue {refresh}" in marker_branch:
+                    fail(
+                        f"{label}: the failure report runs `gh issue {refresh}` in the "
+                        "marker-comment branch, so a repeated finding or a failed "
+                        "checkout rewrites the body"
+                    )
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
     # failure every time someone looks at the list, so a passing run must close it.

@@ -14,11 +14,11 @@ No request reaches the internet. Everything except `health_score` and the `doh_t
 cases is answered without any network access at all: the arguments are
 rejected before a lookup, or PATH is emptied so trace_route reports that no
 traceroute tool exists. The `doh_test` cases talk only to the loopback fixture this
-script starts for itself (see below). `health_score` probes 1.1.1.1:443, so the check
-replaces that connect() in both runtimes (a sitecustomize stub for Python, a
---require stub for Node) and asks twice. The stubs answer the first probe as
-reachable and the second as blocked, so the documented mapping is asserted in both
-directions - 95/healthy then 64/degraded - instead of accepting whichever way a
+script starts for itself (see below). `health_score` runs a TCP connect, a DNS lookup
+and a DoH request, so the check replaces those calls in both runtimes (a sitecustomize
+stub for Python, a --require stub for Node) and asks three times. The stubs answer the
+three checks differently on each call, so the documented results are asserted in both
+servers - 100/healthy, 30/degraded and 0/down - instead of accepting whichever way a
 real network happened to go. Each stub names the outcome it handed back on stderr,
 and the check counts those markers, so a changed probe target fails instead of
 silently falling back to the network.
@@ -273,6 +273,14 @@ EXPECTED_DOH_RANGES = (
     "64:ff9b:1::/48",
     "fc00::/7",
     "fe80::/10",
+    "192.0.0.0/24",
+    "198.18.0.0/15",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "::/96",
+    "2002::/16",
+    "fec0::/10",
+    "ff00::/8",
 )
 # A numeric spelling of a public address: 134744072 is 8.8.8.8. The corpus above is every
 # private spelling, so a numeric parser that refused each of them — or answered no address
@@ -406,10 +414,11 @@ REQUESTS = [
     {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "export_results", "arguments": "not an object"}},
     {"jsonrpc": "2.0", "id": 21, "method": "does/not/exist", "params": {}},
     {"jsonrpc": "2.0", "id": 22, "method": "ping", "params": None},
-    # The only network calls, stubbed: the first probe succeeds, the second fails,
-    # so both documented score/status pairs are asserted.
+    # The only network calls, stubbed: each call answers its three checks differently, so
+    # the healthy, degraded and down results are all asserted.
     {"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
     {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 54, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
     # Carriage returns must be quoted like every other CSV special, or the row
     # splits when the export is read back.
     {"jsonrpc": "2.0", "id": CSV_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"note": "a\rb", "crlf": "a\r\nb", "comma": "a, b", "quote": "a \"b\"", "count": 2, "trailing": 1230.0, "half": 0.5, "tenth": 0.1, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0}}}}},
@@ -446,11 +455,14 @@ REQUESTS = [
     {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
 ]
 MALFORMED_LINE = "{not json"
-# The stubs answer the probes in this order, so the results are asserted exactly.
+# The stubs answer the checks in this order, so the results are asserted exactly.
 HEALTH_SCORE_EXPECTED = (
-    {"reachable": True, "score": 95, "status": "healthy"},
-    {"reachable": False, "score": 64, "status": "degraded"},
+    {"reachable": True, "score": 100, "status": "healthy", "checks": {"tcp": True, "dns": True, "doh": True}},
+    {"reachable": False, "score": 30, "status": "degraded", "checks": {"tcp": False, "dns": True, "doh": False}},
+    {"reachable": False, "score": 0, "status": "down", "checks": {"tcp": False, "dns": False, "doh": False}},
 )
+# Per check, the outcome of its 1st, 2nd and 3rd call, in the order of the list above.
+PROBE_OUTCOMES = {"tcp": (True, False, False), "dns": (True, True, False), "doh": (True, False, False)}
 # Printed to stderr by both stubs; the count proves the probe really was stubbed.
 PROBE_MARKER = "conformance-probe:"
 LIVE_TRACE_REQUESTS = [
@@ -459,46 +471,109 @@ LIVE_TRACE_REQUESTS = [
 
 # Prepended to PYTHONPATH; `site` imports it before the server does anything.
 PYTHON_PROBE_STUB = '''\
-"""Stub the health_score probe for Tools/check-conformance.py."""
+"""Stub the health_score checks for Tools/check-conformance.py."""
 
 import socket
+import ssl
 import sys
+import threading
 
-_calls = 0
-_original = socket.create_connection
+OUTCOMES = __OUTCOMES__
+BODY = b'{"Status":0,"Answer":[]}'
+_calls = {"tcp": 0, "dns": 0, "doh": 0}
+_connection = socket.create_connection
+_getaddrinfo = socket.getaddrinfo
+_wrap_socket = ssl.SSLContext.wrap_socket
+
+
+def outcome(name):
+    _calls[name] += 1
+    ok = OUTCOMES[name][_calls[name] - 1]
+    print("conformance-probe: " + name + " " + ("reachable" if ok else "blocked"), file=sys.stderr)
+    return ok
+
+
+class Peer(socket.socket):
+    def getpeername(self):
+        return ("1.1.1.1", 443)
+
+
+def serve(sock):
+    try:
+        data = b""
+        while b"\\r\\n\\r\\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        sock.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Type: application/dns-json\\r\\nContent-Length: " + str(len(BODY)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + BODY)
+    finally:
+        sock.close()
 
 
 def create_connection(address, *args, **kwargs):
-    global _calls
-    if tuple(address[:2]) != ("1.1.1.1", 443):
-        return _original(address, *args, **kwargs)
-    _calls += 1
-    print("conformance-probe: " + ("reachable" if _calls == 1 else "blocked"), file=sys.stderr)
-    if _calls == 1:
+    target = tuple(address[:2])
+    if target == ("1.1.1.1", 443):
+        if not outcome("tcp"):
+            raise OSError("conformance check: probe blocked")
         return socket.socketpair()[0]
-    raise OSError("conformance check: probe blocked")
+    if target[0] == "cloudflare-dns.com":
+        if not outcome("doh"):
+            raise OSError("conformance check: probe blocked")
+        near, far = socket.socketpair()
+        threading.Thread(target=serve, args=(far,), daemon=True).start()
+        return Peer(fileno=near.detach())
+    return _connection(address, *args, **kwargs)
+
+
+def getaddrinfo(host, port, *args, **kwargs):
+    if host == "cloudflare.com":
+        if not outcome("dns"):
+            raise socket.gaierror(-2, "conformance check: lookup blocked")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.16.0.1", port))]
+    if host == "cloudflare-dns.com":
+        # The lookup made before the request; the connection itself is stubbed above.
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.16.0.1", port))]
+    return _getaddrinfo(host, port, *args, **kwargs)
+
+
+def wrap_socket(self, sock, *args, **kwargs):
+    if kwargs.get("server_hostname") == "cloudflare-dns.com":
+        return sock
+    return _wrap_socket(self, sock, *args, **kwargs)
 
 
 socket.create_connection = create_connection
-'''
+socket.getaddrinfo = getaddrinfo
+ssl.SSLContext.wrap_socket = wrap_socket
+'''.replace("__OUTCOMES__", repr(PROBE_OUTCOMES))
 
-# Loaded with `node --require`; patches the connect the server makes.
+# Loaded with `node --require`; patches what the server's checks call.
 NODE_PROBE_STUB = """\
 'use strict';
-// Stub the health_score probe for Tools/check-conformance.py.
+// Stub the health_score checks for Tools/check-conformance.py.
 const net = require('node:net');
+const dns = require('node:dns');
+const https = require('node:https');
 const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 
-let calls = 0;
-const original = net.createConnection;
+const OUTCOMES = __OUTCOMES__;
+const BODY = Buffer.from('{"Status":0,"Answer":[]}');
+const calls = { tcp: 0, dns: 0, doh: 0 };
+const outcome = (name) => {
+  calls[name] += 1;
+  const ok = OUTCOMES[name][calls[name] - 1];
+  process.stderr.write(`conformance-probe: ${name} ${ok ? 'reachable' : 'blocked'}\\n`);
+  return ok;
+};
 
+const originalConnection = net.createConnection;
 net.createConnection = function createConnection(options, ...rest) {
   if (!options || options.host !== '1.1.1.1' || options.port !== 443) {
-    return original.apply(net, [options, ...rest]);
+    return originalConnection.apply(net, [options, ...rest]);
   }
-  calls += 1;
-  const reachable = calls === 1;
-  process.stderr.write(`conformance-probe: ${reachable ? 'reachable' : 'blocked'}\\n`);
+  const reachable = outcome('tcp');
   const socket = new EventEmitter();
   socket.destroy = () => {};
   process.nextTick(() => {
@@ -507,7 +582,35 @@ net.createConnection = function createConnection(options, ...rest) {
   });
   return socket;
 };
-"""
+
+const originalLookup = dns.promises.lookup;
+dns.promises.lookup = async (host, options) => {
+  if (host === 'cloudflare.com') {
+    if (!outcome('dns')) throw Object.assign(new Error('conformance check: lookup blocked'), { code: 'ENOTFOUND' });
+    return [{ address: '104.16.0.1', family: 4 }];
+  }
+  if (host === 'cloudflare-dns.com') {
+    // The lookup made before the request; the request itself is stubbed below.
+    return [{ address: '104.16.0.1', family: 4 }];
+  }
+  return originalLookup.call(dns.promises, host, options);
+};
+
+const originalRequest = https.request;
+https.request = function request(options, callback) {
+  if (!options || options.hostname !== 'cloudflare-dns.com') return originalRequest.apply(https, arguments);
+  const reachable = outcome('doh');
+  const fake = new EventEmitter();
+  fake.end = () => process.nextTick(() => {
+    if (!reachable) return fake.emit('error', new Error('conformance check: probe blocked'));
+    const response = Readable.from([BODY]);
+    response.statusCode = 200;
+    response.complete = true;
+    callback(response);
+  });
+  return fake;
+};
+""".replace("__OUTCOMES__", json.dumps(PROBE_OUTCOMES))
 
 # Prepended to PYTHONPATH for the peer-check sessions. Each name answers twice: the first
 # lookup is the one the server makes before the request, the second is the transport's own
@@ -637,6 +740,11 @@ def normalize(value):
     if isinstance(value, dict):
         normalized = {}
         for key, item in value.items():
+            if key == "latencyMs" and isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                # How long a check took cannot match between two servers; whether it is a
+                # non-negative count is asserted by check_health_scores.
+                normalized[key] = "<ms>"
+                continue
             if key == "timestamp":
                 # The value is the instant the call ran, which can never match between two
                 # servers. The shape must: a timestamp in any other format is kept verbatim,
@@ -732,14 +840,15 @@ def build_env(workdir, doh_port):
 
 
 def check_probe_stub(label, stderr):
-    """Both probes must have been answered by the stub, not by the network."""
+    """Both stubs must have answered every check from their own stub, not the network."""
     answered = stderr.count(PROBE_MARKER)
-    if answered != len(HEALTH_SCORE_EXPECTED):
-        fail(f"{label}: the health_score probe stub answered {answered} of {len(HEALTH_SCORE_EXPECTED)} probes (probe target or stubbing changed)")
+    expected = len(HEALTH_SCORE_EXPECTED) * len(PROBE_OUTCOMES)
+    if answered != expected:
+        fail(f"{label}: the health_score probe stub answered {answered} of {expected} checks (probe target or stubbing changed)")
 
 
 def check_health_scores(label, normalized):
-    """Both documented outcomes must come back exactly, in request order."""
+    """The documented outcomes must come back exactly, in request order."""
     results = []
     for response in normalized:
         result = response.get("result")
@@ -750,6 +859,28 @@ def check_health_scores(label, normalized):
         return fail(f"{label}: answered {len(results)} health_score results, expected {len(HEALTH_SCORE_EXPECTED)}")
     for index, (result, expected) in enumerate(zip(results, HEALTH_SCORE_EXPECTED), start=1):
         actual = {key: result.get(key) for key in expected}
+        checks = result.get("checks")
+        if not isinstance(checks, list):
+            fail(f"{label}: health_score probe {index} returned checks {checks!r}, expected a list")
+            continue
+        names = []
+        passing = {}
+        for check in checks:
+            if not isinstance(check, dict):
+                fail(f"{label}: health_score probe {index} returned a check {check!r}, expected an object")
+                continue
+            names.append(check.get("name"))
+            passing[check.get("name")] = check.get("ok")
+            latency = check.get("latencyMs")
+            if check.get("ok"):
+                # normalize() replaces a non-negative integer count with "<ms>".
+                if latency != "<ms>":
+                    fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a passing check must report a non-negative integer")
+            elif latency is not None:
+                fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a failed check must report null")
+        if names != list(expected["checks"]):
+            fail(f"{label}: health_score probe {index} returned checks named {names}, expected {list(expected['checks'])} in order, with no duplicates")
+        actual["checks"] = passing
         if actual != expected:
             fail(f"{label}: health_score probe {index} returned {actual}, expected {expected}")
 

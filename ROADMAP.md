@@ -42,7 +42,7 @@ exist in this repository:
 ### Mid term
 
 - New tools: MX/NS/SOA lookups, DNSSEC validation, resolver benchmarking
-- A composite `health_score` that combines DNS, DoH and trace results
+- Trace results in `health_score`, which already combines TCP, DNS and DoH checks
 - Optional file output for `export_results` (currently returns text only)
 - Packaged releases for npm and PyPI with the same dependency-free servers
 

@@ -33,12 +33,16 @@ Every network or process operation is bounded:
 | `dns_check` | system resolver | resolver defaults — no explicit timeout |
 | `doh_test` | HTTP(S) request | 5 s |
 | `trace_route` | `traceroute` / `tracepath` (`tracert` on Windows) | 20 s |
-| `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
 | `export_results` | in-process formatting | none — see payload sizes |
 
 The 5 s and 20 s bounds are enforced in both implementations; check the tool
 descriptions in [docs/Modules.md](docs/Modules.md) for the exact error text a
 timeout produces.
+
+`health_score` stops waiting after 3 seconds and returns. A check that has not passed by
+then counts as failed. TCP and DoH have a 3 second timeout of their own; a DNS lookup
+cannot be cancelled and ends on the system resolver's own timeout.
 
 ---
 

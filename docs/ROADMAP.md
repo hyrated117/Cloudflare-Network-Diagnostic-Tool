@@ -40,7 +40,7 @@ reference and [Architecture](./Architecture.md) for the design.
 - MX/NS/SOA record lookups alongside the existing A/AAAA resolution
 - DNSSEC validation against a DoH resolver
 - Resolver benchmarking across a configurable resolver list
-- A composite `health_score` built from DNS, DoH and trace results
+- Trace results in `health_score`, which already combines TCP, DNS and DoH checks
 
 ### Output
 - Optional file output for `export_results` (today it returns text only)

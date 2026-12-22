@@ -215,11 +215,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ### Fixed
 - Each of the five audit workflows carries a concurrency group, one per audit and named
   after its file, so two runs of one audit cannot both rewrite the one issue body it keeps:
-  both looked the issue up, both wrote, and the older judgement could land last. The wait
-  costs no judgement, since each run reads GitHub's stored state as it stands rather than
-  one commit, and `cancel-in-progress` stays false in all five. `Tools/check-workflows.py`
-  fails an audit whose group is missing, keyed on anything else, or set to cancel the run
-  in flight, and `Tools/test_check_workflows.py` pins each of those.
+  both looked the issue up, both wrote, and the older judgement could land last. Each uses
+  `queue: max` so a drill cannot replace a pending real audit, and `cancel-in-progress`
+  stays false so the active run can finish its issue updates. `Tools/check-workflows.py`
+  checks the group, queue mode and cancellation setting.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on

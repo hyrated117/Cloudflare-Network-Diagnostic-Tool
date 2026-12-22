@@ -1144,10 +1144,10 @@ and macOS 15.8.2 arm64 is what the dispatched run measured. It comes off when
 it, so a tag whose commit fails any of the above cannot release anything. macOS is not
 part of that gate by design.
 
-A concurrency group must never become a way to cancel a run that nothing replaces. GitHub
-keeps one working and one pending run per group and replaces the pending one when another
-arrives, even with `cancel-in-progress` false, so a shared group cancels whatever is
-waiting. All three workflows that can be triggered twice for one commit or tag —
+A concurrency group must never become a way to cancel a run that nothing replaces. By
+default, GitHub keeps one working and one pending run per group and replaces the pending
+one when another arrives, even with `cancel-in-progress` false. The three workflows that
+can be triggered twice for one commit or tag —
 `ci.yml`, `release.yml` and `verify-release.yml` — key their group on `github.run_id`,
 which makes it unique per run: nothing can join it, so no run is replaced — a redundant
 push or dispatch, a tag's `workflow_call` run, a repeated publish for one tag, a second
@@ -1155,16 +1155,13 @@ verification of it and a superseded pull request run each run in full rather tha
 another's place. `Tools/check-workflows.py` fails any of the three if its group stops
 naming `github.run_id`.
 
-The five audits are the other way round, because the run they would lose is one nothing
-misses: `pin-audit.yml`, `ruleset-audit.yml`, `main-health-audit.yml`,
-`verify-release-audit.yml` and `key-drift-audit.yml` each carry one group, named after the
-file, that every run of it shares. Each writes one issue body per title, and two runs that
-looked that issue up together each write it, so the older judgement can land last. The wait
-costs no judgement: a run replaced while it waits read the same stored state the run that
-replaced it reads, and one of the two would have written the same body. `cancel-in-progress`
-stays false in all five, since a run stopped midway leaves the issue half written between
-its reporter and its closer. `Tools/check-workflows.py` fails an audit whose group is
-missing, keyed on anything else, or set to cancel the run in flight.
+The five audits share one group per workflow: `pin-audit.yml`, `ruleset-audit.yml`,
+`main-health-audit.yml`, `verify-release-audit.yml` and `key-drift-audit.yml`. The group
+keeps runs from looking up and writing the same issue at once. Each sets `queue: max`
+so a drill cannot replace a waiting audit that would make a real check. GitHub allows
+up to 100 waiting runs per group and cancels additional arrivals when the queue is full.
+`cancel-in-progress` stays false so the active run can finish updating its issues.
+`Tools/check-workflows.py` checks the group name, queue mode and cancellation setting.
 
 `.github/workflows/dispatch-stale-audits.yml` carries a shared group for a third reason:
 two presses have to take turns for

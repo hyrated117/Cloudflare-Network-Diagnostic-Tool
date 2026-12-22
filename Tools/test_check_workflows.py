@@ -1598,11 +1598,20 @@ class AuditConcurrencyRule(unittest.TestCase):
 
     def test_the_shared_group_passes(self):
         self.assertEqual(
-            self.problems({"group": "pin-audit", "cancel-in-progress": False}), []
+            self.problems({"group": "pin-audit", "queue": "max", "cancel-in-progress": False}),
+            [],
         )
 
     def test_a_group_without_cancel_in_progress_passes(self):
-        self.assertEqual(self.problems({"group": "pin-audit"}), [])
+        self.assertEqual(self.problems({"group": "pin-audit", "queue": "max"}), [])
+
+    def test_a_queue_that_replaces_pending_runs_fails(self):
+        for queue in ({}, {"queue": "single"}):
+            with self.subTest(queue=queue):
+                check_workflows.problems.clear()
+                problems = self.problems({"group": "pin-audit", **queue})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("drill cannot replace a pending real audit", problems[0])
 
     def test_a_missing_group_fails(self):
         problems = self.problems(None)
@@ -1610,7 +1619,7 @@ class AuditConcurrencyRule(unittest.TestCase):
         self.assertIn("has no concurrency group", problems[0])
 
     def test_a_group_keyed_on_the_run_id_fails(self):
-        problems = self.problems({"group": "pin-audit-${{ github.run_id }}"})
+        problems = self.problems({"group": "pin-audit-${{ github.run_id }}", "queue": "max"})
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("shared by every run", problems[0])
 
@@ -1620,7 +1629,9 @@ class AuditConcurrencyRule(unittest.TestCase):
         self.assertIn("must be a mapping", problems[0])
 
     def test_cancelling_the_run_in_flight_fails(self):
-        problems = self.problems({"group": "pin-audit", "cancel-in-progress": True})
+        problems = self.problems(
+            {"group": "pin-audit", "queue": "max", "cancel-in-progress": True}
+        )
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("half written", problems[0])
 
@@ -8239,7 +8250,7 @@ class Wiring(unittest.TestCase):
             name = audit["workflow"]
             text = (root / name).read_text(encoding="utf-8")
             group = name.rsplit(".", 1)[0]
-            shared = f"concurrency:\n  group: {group}\n  cancel-in-progress: false"
+            shared = f"concurrency:\n  group: {group}\n  queue: max\n  cancel-in-progress: false"
             self.assertIn(shared, text, name)
 
 

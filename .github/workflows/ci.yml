@@ -413,7 +413,8 @@ jobs:
       - name: Lint GitHub Actions workflows
         run: |
           actionlint --version
-          actionlint
+          # 1.7.12 predates concurrency.queue; Validate checks the audit queue setting.
+          actionlint -ignore '^unexpected key "queue" for "concurrency" section\.'
 
       - name: Lint shell scripts
         run: |

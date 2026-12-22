@@ -14,26 +14,32 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Security
-- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line and caps it
-  at 1024 characters, matching Python. Python keeps at most one fallback diagnostic
-  worker when `select` cannot check stderr, so a full pipe cannot add one thread per
-  failed request. Documentation and the workflow checker now name the debug scope, the
-  DoH fallback message and the checkout v6+ credential file accurately.
+- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
+  1024 characters and writes it through a detached helper process that cannot hold the
+  process open: only one line is in flight, and a line that arrives while the previous
+  write is pending is dropped, so a stalled stderr reader cannot hold the reply or the
+  exit. Python keeps at most one fallback diagnostic worker when `select` cannot check
+  stderr, so a full pipe cannot add one thread per failed request. Documentation and the
+  workflow checker now name the debug scope, the DoH fallback message and the checkout
+  v6+ credential file accurately.
 - Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
   line and written by `write_debug()`, so it cannot change the reply or stall the
   session. The exception text can quote a malformed status line a remote endpoint sent;
   escaping keeps it one record. A closed stderr pipe used to raise `BrokenPipeError`
   out of the handler, and the dispatcher answered `-32602` instead of the `Request
   failed` tool result. A full stderr pipe nobody drained could block the reply and
-  every later request. A descriptor `select` reports unwritable is skipped; where
-  `select` cannot check it, a daemon thread tries the write and is joined for 50 ms.
+  every later request. A descriptor `select` reports unwritable is skipped; one it reports
+  writable is written with `O_NONBLOCK` for that line and its flags restored at once, so
+  a pipe `select` misreports drops the line instead of waiting. Where `select` cannot
+  check it, a daemon thread tries the write and is joined for 50 ms.
 - `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
   deployment's stray environment cannot open a loopback DoH origin. Both servers check it
   in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.
-- A `doh_test` request that never completes answers `Request failed` instead of the
-  transport's own text, which named the endpoint, the certificate and the platform. The
-  timeout, incomplete-body, resolver and blocked-target messages are unchanged, and the
-  detail is written to stderr only when `CNDT_DEBUG` is set.
+- A `doh_test` request that fails with an unexpected transport error answers `Request
+  failed` instead of the transport's own text, which named the endpoint, the
+  certificate and the platform. The timeout, incomplete-body, resolver and
+  blocked-target messages are unchanged, and the detail is written to stderr only when
+  `CNDT_DEBUG` is set.
 - `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
   written, and an invalid checksum at the gate's CLI, beside the valid case.
 - `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
@@ -41,7 +47,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 31.
+  the token until this change. This takes the workflow-check count from 30 to 32.
+- `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
+  site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
@@ -107,6 +115,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `Tools/check-workflows.py` now walks every workflow and fails when a script runs
+  `gh issue close` outside the scheduled audits and `verify-release.yml`. Only those
+  workflows have a rule that reads their closers, so a closer added to any other file
+  would close over a newer report with every check still green. The message names the
+  workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
+  as a failure and the covered workflows as quiet.
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
   comments `github-actions[bot]` wrote, paging through the comments, and closes only when
@@ -123,7 +137,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
   over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
   tools was not placed on Vercel. The note gives the four reasons — this repository
-  already deploys a Worker there, an account already answers `/api/dns`, `/api/ssl`,
+  already deploys a Worker on Cloudflare, an account already answers `/api/dns`, `/api/ssl`,
   `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
   Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
   applies to either host.
@@ -175,6 +189,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   that account fails instead of writing to another one. The README's fallback steps drop
   the paragraph that said the file sets no `account_id` and told a reader to compare
   `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
+- `health_score` now runs TCP, DNS and DNS-over-HTTPS checks and returns a `checks` list
+  with each result and its latency. `score` is the weighted sum of the checks that passed
+  (so 100 when healthy, not 95), and a new `down` status means every check failed. The
+  call now also makes lookups of `cloudflare.com` and `cloudflare-dns.com` and one
+  request to `cloudflare-dns.com`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -302,6 +321,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Every audit workflow's issue lookup now sorts matching open issue numbers ascending
+  before it takes the first match. `gh issue list` returns newest first, so a newer
+  duplicate took updates meant for the older issue: #483 was updated while #454 stayed
+  unchanged. The lookup now picks the oldest open issue, and
+  `Tools/test_check_workflows.py` pins the sort.
 - The three retry copies in `Tools/check-pins.py`, `Tools/check-ruleset.py` and
   `Tools/check-workflow-keys.py` now refuse a redirect to HTTP or to another host before
   it is followed, so a fixed HTTPS start URL cannot move a read to cleartext or carry
@@ -353,6 +377,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   download and verify another repository's release. Both jobs carry the guard.
 - `.github/workflows/copilot-setup-steps.yml` installs PyYAML from the committed wheels
   with `--no-index`, as `ci.yml` does, instead of fetching the pin from an index.
+- `trace_route` bounds its probes on Linux and macOS, and keeps partial output when it
+  times out.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
@@ -1559,7 +1585,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

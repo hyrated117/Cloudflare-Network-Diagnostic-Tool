@@ -89,13 +89,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   names the event it read. A push to `main` also clears it, which is the price of reading any
   trigger, so the newest run the cron itself created is read beside it and its age is named
   on every line: a line a push or a dispatch cleared still says whether the cron fires.
-- `Tools/check-counts.py` reads a `.yaml` workflow file as well as a `.yml` one when it
-  counts the shared concurrency groups, so the suffix GitHub also accepts cannot hide a
-  group from the count. Its claim on the key-set bullet above names the `## [Unreleased]`
-  section, so only the copies still inside it are checked: on release day that bullet moves
+- `Tools/check-counts.py` reads both `.yaml` and `.yml` workflow files and counts shared
+  concurrency groups declared as either a scalar or a block mapping. Its claim on the
+  key-set bullet above names the `## [Unreleased]` section, so only the copies inside it
+  are checked: on release day that bullet moves
   under a dated heading, where a shipped release's notes describe the version they shipped,
-  and the claim stops reading a number that is no longer this tree's. A reworded sentence
-  still fails, because no copy of it would be left anywhere in the file.
+  and the claim stops reading a number that is no longer this tree's. Rewording the
+  Unreleased claim fails only if its pattern no longer matches anywhere in the changelog;
+  a dated copy can mask the change.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is

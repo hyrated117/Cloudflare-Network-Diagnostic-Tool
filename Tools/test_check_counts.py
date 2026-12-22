@@ -267,6 +267,22 @@ class SharedGroupCounts(unittest.TestCase):
             )
             self.assertEqual(check_counts.shared_groups(root), 1)
 
+    def test_scalar_and_mapping_forms_count_the_same_shared_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            workflow = workflows / "dispatch-stale-audits.yml"
+            for declaration, expected in (
+                ("concurrency:\n  group: dispatch-stale-audits\n"
+                 "  cancel-in-progress: false\n", 1),
+                ("concurrency: dispatch-stale-audits\n", 1),
+                ("concurrency: dispatch-${{ github.run_id }}\n", 0),
+            ):
+                with self.subTest(declaration=declaration):
+                    workflow.write_text(declaration, encoding="utf-8")
+                    self.assertEqual(check_counts.shared_groups(root), expected)
+
     def test_both_suffixes_are_counted_together(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

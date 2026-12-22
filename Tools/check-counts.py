@@ -10,7 +10,7 @@ drift stays invisible until someone counts by hand.
 Each claim below is a file, a pattern with one capture group around the number, and the
 subject it counts. Every match of a pattern is checked, not only the first, so a repeated
 count cannot hide a stale second statement behind a correct first one; a pattern that
-matches nothing fails too, so rewording cannot quietly retire the claim.
+matches nothing anywhere in the file also fails.
 
 Every subject is measured from the code instead of written down a second time: the
 conformance cases, version sites, required checks and scheduled audits by importing their
@@ -24,10 +24,10 @@ go stale the way it did when the check first became required. A shipped release'
 deliberately not claims: they describe the version they shipped, not today's code. So a
 claim on a sentence in the Unreleased notes names that section, and only the copies still
 inside it are checked: on release day the sentence moves under a dated heading and the
-claim stops reading it, while a reworded sentence still fails, because no copy of it is
-left anywhere in the file. The Unreleased section is claimed because it describes the code
-in the tree, and so are the comments that name the key sets inside
-`Tools/check-workflow-keys.py`.
+claim stops reading it. Rewording the Unreleased copy fails only if the pattern no
+longer matches anywhere in the file; a dated copy can mask the change. The Unreleased
+section is claimed because it describes the code in the tree, and so are the comments
+that name the key sets inside `Tools/check-workflow-keys.py`.
 
 Stdlib only, and nothing here reaches the network — the tool count comes from the server's
 own `tools/list`.
@@ -186,10 +186,9 @@ def shared_groups(root):
 
     A group that names `github.run_id` is unique to one run, so nothing queues behind it.
     Every other group is shared by the runs of its workflow, and the prose counts those:
-    the audits' own groups and the dispatcher's. The files are read rather than imported,
-    since a workflow is YAML and this check stays stdlib-only. Both suffixes GitHub reads
-    a workflow under are read, so a group in a `.yaml` file is counted like one in a
-    `.yml` file and cannot hide from the count.
+    the audits' own groups and the dispatcher's. A declaration can be a scalar or a
+    block mapping. The files are read directly to keep this check stdlib-only. Both
+    `.yaml` and `.yml` workflow files are counted.
     """
     groups = 0
     for path in workflow_files(root):
@@ -201,8 +200,12 @@ def shared_groups(root):
             indent = len(line) - len(line.lstrip())
             if concurrency is not None and indent <= concurrency:
                 concurrency = None
-            if text == "concurrency:":
-                concurrency = indent
+            if text.startswith("concurrency:"):
+                value = text.split(":", 1)[1].strip()
+                if not value or value.startswith("#"):
+                    concurrency = indent
+                elif "github.run_id" not in value:
+                    groups += 1
             elif concurrency is not None and text.startswith("group:"):
                 if "github.run_id" not in text.split(":", 1)[1]:
                     groups += 1
@@ -256,8 +259,8 @@ def check(claims, measurements, read):
     """Return one problem per claim that cannot be read or disagrees, at every match.
 
     A claim whose fourth element names a section is checked only where it sits in that
-    section. Its pattern must still match somewhere, so rewording the sentence fails, but
-    a copy that has left the section is a shipped note and is not read as this tree's.
+    section. Its pattern must still match somewhere in the file. A dated copy satisfies
+    that requirement without being checked, even if the Unreleased copy was reworded.
     """
     problems = []
     for claim in claims:

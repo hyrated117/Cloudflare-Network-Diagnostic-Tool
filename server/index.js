@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /** Cloudflare network diagnostics over newline-delimited JSON-RPC on stdio. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
@@ -16,6 +16,9 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 const MAX_RAW_CHARS = 4096;
+// A `CNDT_DEBUG` line is escaped and capped, so remote text stays one short ASCII line;
+// the same bound as server/index.py.
+const MAX_DEBUG_CHARS = 1024;
 // One request line, in UTF-8 bytes. A client that never sends a newline would otherwise
 // grow the line buffer until the process runs out of memory.
 const MAX_REQUEST_LINE = 1 << 20;
@@ -34,6 +37,10 @@ const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} s
 // unfinished. The stream leaves `complete` false for each; the shared message says what
 // happened and matches server/index.py.
 const DOH_INCOMPLETE_MESSAGE = 'DoH response ended before its body was complete';
+// Every request that never completed is answered with this one message. The stream's own
+// text names the endpoint, the certificate and the platform: detail for an operator, not
+// for a caller.
+const DOH_REQUEST_FAILED_MESSAGE = 'Request failed';
 
 // A timer that fired, a socket the guard closed, a lookup raced against the deadline and
 // a stream destroyed by the abort all mean the same thing: the deadline ended the request,
@@ -140,8 +147,12 @@ const parseDohBody = (text) => {
 // the point: a switch that turned the check off would leave every private target
 // reachable whenever a deployment's environment happened to carry it, while this one
 // still refuses a different scheme, host or port, and every other private address. A
-// value that is not an HTTP(S) origin without credentials grants nothing.
+// value that is not an HTTP(S) origin without credentials grants nothing, and so does one
+// named outside a test run: the switch also requires CNDT_ENV=test.
 const dohTestOrigin = () => {
+  // Test-only: an origin named in a deployment's environment must grant nothing unless
+  // that deployment also says it is a test run.
+  if ((process.env.CNDT_ENV || '').trim() !== 'test') return null;
   const raw = (process.env.CNDT_DOH_TEST_ORIGIN || '').trim();
   if (!raw) return null;
   try {
@@ -252,6 +263,89 @@ const validHostname = (name) =>
   name.length <= 253 &&
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/.test(name);
 const log = (...args) => console.error(...args);
+
+// `CNDT_DEBUG` lines are written by a short detached helper process: `console.error`
+// writes a pipe synchronously on Windows and a terminal synchronously on POSIX, and a
+// worker thread is joined when the process exits, so a stalled stderr reader could hold
+// the reply or the exit. One helper runs at a time; a line that arrives while the
+// current helper is still running (for example while it starts) is held and handed to
+// the next helper, so only a write that stays blocked loses later lines, as Python's
+// `write_debug()` drops them when the pipe is full. The helper is detached and not
+// referenced, so a blocked write cannot keep this process alive at EOF.
+const DEBUG_LOG_WAIT_MS = 500;
+const DEBUG_HELPER_SOURCE = `
+const fs = require('node:fs');
+const data = fs.readFileSync(0);
+try { fs.writeSync(2, data); } catch {}
+`;
+let debugFailed = false;
+let debugChild = null;
+let debugQueued = null;
+let debugWaiters = [];
+
+const settleDebug = () => {
+  for (const resolve of debugWaiters.splice(0)) resolve();
+};
+
+const startDebugHelper = (line) => {
+  debugQueued = null;
+  let child;
+  try {
+    child = spawn(process.execPath, ['-e', DEBUG_HELPER_SOURCE], {
+      stdio: ['pipe', 'ignore', 'inherit'],
+      detached: true,
+      windowsHide: true,
+    });
+  } catch {
+    debugFailed = true;
+    settleDebug();
+    return;
+  }
+  debugChild = child;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (debugChild === child) debugChild = null;
+    if (!debugFailed && debugQueued !== null) startDebugHelper(debugQueued);
+    else {
+      debugQueued = null;
+      settleDebug();
+    }
+  };
+  child.once('error', () => {
+    debugFailed = true;
+    finish();
+  });
+  child.once('exit', finish);
+  child.unref();
+  child.stdin.once('error', () => {});
+  child.stdin.end(`${line}\n`);
+};
+
+const writeDebug = (line) => {
+  if (debugFailed) return;
+  if (debugChild) {
+    // Hold one line until the active helper exits; a later line replaces it, so a
+    // stalled write drops lines instead of letting them pile up.
+    debugQueued = line;
+    return;
+  }
+  startDebugHelper(line);
+};
+
+// At EOF a pending line gets a short time to land on a normal stderr; after that the
+// detached helper cannot hold the process open.
+const waitForDebug = () => {
+  if (debugChild === null && debugQueued === null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, DEBUG_LOG_WAIT_MS);
+    debugWaiters.push(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+};
 
 // `getaddrinfo` hands back an IPv6 literal in canonical form (`2001:db8::1` for
 // `2001:DB8::1`); `net.isIP` and `lookup` echo what was typed, so the URL host serialiser
@@ -437,7 +531,15 @@ class DiagnosticServer {
       if (response && response.complete === false) {
         return { tool: 'doh_test', url: input, status: 'error', error: DOH_INCOMPLETE_MESSAGE, timestamp: timestamp() };
       }
-      return { tool: 'doh_test', url: input, status: 'error', error: error.message, timestamp: timestamp() };
+      // The detail stays out of the caller's answer: it names the endpoint, the
+      // certificate and the platform. CNDT_DEBUG puts it on stderr for an operator.
+      if ((process.env.CNDT_DEBUG || '').trim()) {
+        const detail = `doh_test: ${error?.name || 'Error'}: ${error?.message || error}`
+          .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+          .slice(0, MAX_DEBUG_CHARS);
+        writeDebug(detail);
+      }
+      return { tool: 'doh_test', url: input, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
     }
   }
 
@@ -621,7 +723,7 @@ class DiagnosticServer {
 }
 
 if (isDirectExecution()) {
-  new DiagnosticServer().run().catch((error) => {
+  new DiagnosticServer().run().then(waitForDebug).catch((error) => {
     log('Server error:', error);
     process.exitCode = 1;
   });

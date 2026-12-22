@@ -34,7 +34,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
   found, `-32602` invalid parameters. Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
-  stderr stays empty unless startup fails.
+  stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
+  that failed with an unexpected transport error; timeouts, DNS failures and
+  incomplete bodies print nothing.
 
 ## Tool dispatch
 
@@ -58,6 +60,32 @@ All diagnostics use the standard library or the operating system's utilities:
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
 | `export_results` | in-process string formatting | none |
+
+## Hosting
+
+The MCP servers run locally over stdio and are not hosted. On 2026-12-15 Vercel was
+considered as a host for a proposed HTTP endpoint that would expose the same tools, and
+it was turned down for four reasons:
+
+- This repository already deploys to Cloudflare. `infra/main-health-dispatch` runs on a
+  cron there, and [docs/Workers-Builds.md](./Workers-Builds.md) covers the two accounts.
+- An account already answers `/api/dns`, `/api/ssl`, `/api/http` and `/api/health` with
+  real diagnostics, so the proposed HTTP endpoint would have a host and a hostname to
+  reuse.
+- One toolchain: `wrangler`, one login, one set of secrets. Vercel adds a second account,
+  a second token set and a second deploy path, and brings no tool the stack lacks.
+- The network-bound diagnostics wait on the network rather than the CPU, and Workers
+  bill CPU time per request, so the free plan's 10 ms limit is not the wall-clock bound
+  Vercel's is.
+  Vercel's Hobby plan is also for non-commercial use only, and this repository has a
+  `LICENSE` and a release process.
+
+`trace_route` is out of scope for either hosted option. It starts the system's
+`traceroute`, which Workers cannot do at all and a Vercel function has no program for. A
+hosted endpoint would report it as `unavailable`; the stdio servers keep it.
+
+A Vercel project is still a fair fit for a web page over these results, or for the notes
+in `docs/`. That is a page, not an MCP endpoint, and no such project exists in this tree.
 
 ## Installation and configuration
 
@@ -146,7 +174,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   spellings GitHub accepts, `.yml` and `.yaml`, are enumerated for every generic rule, so
   a renamed file cannot drop out; the named rules keep requiring their exact filenames,
   since callers reach them by path; every pull request
-  triggers a run, every job sets a timeout, every `uses:` is pinned, no `run:` line
+  triggers a run, every job sets a timeout, every `uses:` is pinned, every checkout
+  clears the job token from the clone it made with `persist-credentials: false`, no
+  `run:` line
   hides a continuation character behind whitespace, no bash `run:` block pipes `gh`, `git`,
   `curl`, `npm`, `node`, `python`, `python3`, `pip` or a script run by path — a command
   whose failure the step exists to report — into any second command, `head` or `jq`, `wc`,
@@ -181,9 +211,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author `github-actions[bot]`, the account both steps write as, because an issue a
-  participant files under the audit's title is neither written to nor closed as the
-  audit's, and both must set
+  the author, the Actions bot (`app/github-actions` from `gh issue list --json author`,
+  `github-actions[bot]` from REST), because an issue a participant files under the audit's
+  title is neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -193,8 +223,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   "no issue open" and leave the step green with the issue untouched, and both read it
   through the one lookup pinned whole in `Tools/check-workflows.py`, whose `--limit 1000`
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
-  first failure, and so the first off that page — on it, and whose author names the account
-  that filed it, while a comment or a second lookup beside the pinned line fails rather
+  first failure, and so the first off that page — on it, whose `sort -n` then picks the
+  oldest open match instead of a newer duplicate, and whose author names the account that
+  filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
   the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
   newer run wrote there, so a participant's comment cannot steer the close and an older
@@ -277,9 +308,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/check-pins.py` and `Tools/test_check_pins.py` — every action's release comment
   resolves to its pinned commit through the GitHub API, and a `docker://image@sha256:…`
   reference's digest through Docker Hub. A transient registry failure — a connection that
-  does not open, a timeout, or a 5xx, 429 or the shedding 400 Docker Hub answers — is retried
-  up to three times with a doubling pause, while a 404, an unparseable body and a differing
-  digest are not, so a flaky registry cannot file a pin-audit issue about a correct pin. A
+  does not open, a timeout (including Python 3.8 `socket.timeout` during a read), or HTTP
+  500, 502, 503, 504, 408, 425, 429 or the shedding 400 Docker Hub answers — is retried up
+  to five times with a doubling pause from five seconds, while a 404, an unparseable body
+  and a differing digest are not, so a flaky registry cannot file a pin-audit issue about a
+  correct pin. A
   403 is read before it is reported: a quota-exhausted one — `x-ratelimit-remaining: 0`,
   `retry-after`, or a body that says "rate limit" — is named as a rate limit that judged
   nothing, since its plain `HTTP 403` read like a stale pin, while a refusal keeps the
@@ -303,20 +336,21 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   could stand in for the gate. The rule's approval settings are policy and only add gates,
   so they are not compared.
   The read is retried a bounded five times with a doubling pause from five seconds on a
-  failure another attempt can survive — a connection that does not open, a timeout, a
-  5xx, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
+  failure another attempt can survive — a connection that does not open, a timeout
+  (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,
+  425, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
   ruleset that differs fail at once, so a flaky response cannot file a ruleset-audit
   issue about a ruleset that is sound. A 403 is read rather than assumed:
   the quota's `x-ratelimit-remaining: 0` or `retry-after` is reported as a rate limit that
   judged nothing, since blaming `RULESET_TOKEN` for it would point at the wrong fix.
-- `Tools/test_retry_drift.py` — the two copies of the retry — `check-pins.py` and
-  `check-ruleset.py` — are read as source and compared,
+- `Tools/test_retry_drift.py` — the three copies of the retry — `check-pins.py`,
+  `check-ruleset.py` and `check-workflow-keys.py` — are read as source and compared,
   since a file in `Tools/` runs on its own and a shared module would tie one tool's landing
   to another's. The bounds, every statement of `with_retries` and the body of `retrieve`
-  must match; the pins copy returning the response headers beside the body and the ruleset
-  copy defaulting its timeout are reduced to a common shape, and type annotations and
-  docstrings are not compared at all. A copy in `Tools/` that the test's own list does not
-  name fails it instead of being compared with nothing.
+  must match; the pins copy returning the response headers beside the body is reduced to a
+  common shape, and type annotations and docstrings are not compared at all. A copy in
+  `Tools/` that the test's own list does not name fails it instead of being compared with
+  nothing.
 - `Tools/test_injection.py` — a fake `traceroute` first on `PATH` records its argv and
   resolver stubs record names; flag-shaped and shell-shaped destinations and domains must
   be refused or arrive as one literal argument, never as extra flags or shell code.
@@ -370,7 +404,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   cannot be: it fails when the schema reads a key the rule does not accept, and the
   reading it keeps in `docs/Workflow-Keys.state` is what the offline self-test holds the
   rule to. A schema that lacks a definition the audit reads is refused before it is
-  compared or recorded, so a partial reading cannot replace that file.
+  compared or recorded, so a partial reading cannot replace that file. The schema read is
+  retried a bounded five times with a doubling pause from five seconds on a failure
+  another attempt can survive — a connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408, 425, 429 or
+  the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
+  a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
   release actually serves, on Linux and again on Windows. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:

@@ -13,6 +13,42 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Security
+- Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
+  1024 characters and writes it through a detached helper process that cannot hold the
+  process open: only one line is in flight, and a line that arrives while the previous
+  write is pending is dropped, so a stalled stderr reader cannot hold the reply or the
+  exit. Python keeps at most one fallback diagnostic worker when `select` cannot check
+  stderr, so a full pipe cannot add one thread per failed request. Documentation and the
+  workflow checker now name the debug scope, the DoH fallback message and the checkout
+  v6+ credential file accurately.
+- Python's `CNDT_DEBUG` diagnostic for a failed `doh_test` is now escaped to one ASCII
+  line and written by `write_debug()`, so it cannot change the reply or stall the
+  session. The exception text can quote a malformed status line a remote endpoint sent;
+  escaping keeps it one record. A closed stderr pipe used to raise `BrokenPipeError`
+  out of the handler, and the dispatcher answered `-32602` instead of the `Request
+  failed` tool result. A full stderr pipe nobody drained could block the reply and
+  every later request. A descriptor `select` reports unwritable is skipped; one it reports
+  writable is written with `O_NONBLOCK` for that line and its flags restored at once, so
+  a pipe `select` misreports drops the line instead of waiting. Where `select` cannot
+  check it, a daemon thread tries the write and is joined for 50 ms.
+- `CNDT_DOH_TEST_ORIGIN` now grants nothing unless `CNDT_ENV=test` is also set, so a
+  deployment's stray environment cannot open a loopback DoH origin. Both servers check it
+  in `doh_test_origin()`/`dohTestOrigin()`, and every fixture session now sets both.
+- A `doh_test` request that fails with an unexpected transport error answers `Request
+  failed` instead of the transport's own text, which named the endpoint, the
+  certificate and the platform. The timeout, incomplete-body, resolver and
+  blocked-target messages are unchanged, and the detail is written to stderr only when
+  `CNDT_DEBUG` is set.
+- `Tools/test_check_archive.py` now pins a tampered artefact, after `SHA256SUMS` is
+  written, and an invalid checksum at the gate's CLI, beside the valid case.
+- `Tools/check-workflows.py` now fails an `actions/checkout` step that does not set
+  `persist-credentials: false`, so a new workflow cannot leave the job's token where
+  every later step can read it. `Tools/test_check_workflows.py`
+  covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
+  quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
+  the token until this change. This takes the workflow-check count from 30 to 32.
+
 ### Added
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
@@ -49,7 +85,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   green and nothing under it happens. It also reports a mapping that writes one key twice
   at the line of the repeat, because the loader keeps the last and drops the first
   without a word. `Tools/test_check_workflows.py` covers each level, the repeated keys
-  and the shipped workflows. This takes the workflow-check count from 27 to 31.
+  and the shipped workflows. This adds three workflow checks.
 - `Tools/check-workflows.py` now holds the keys under `on:` and under a job's `strategy` to
   the same rule. A misspelled event (`pull_requests:`), a filter GitHub does not read
   (`pull_request: {branch: main}`), a `workflow_dispatch` input key, a `workflow_call`
@@ -96,6 +132,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   keeps other accounts, or a limited-integer comparison fails `Validate`, and
   `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
   one in turn.
+- `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
+  over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
+  tools was not placed on Vercel. The note gives the four reasons — this repository
+  already deploys a Worker on Cloudflare, an account already answers `/api/dns`, `/api/ssl`,
+  `/api/http` and `/api/health`, network-bound tools fit the free plan's CPU limit, and
+  Vercel's Hobby plan is for non-commercial use only — and the `trace_route` gap that
+  applies to either host.
 - Both servers cap one request line at 1 MiB of UTF-8 bytes. Python's
   `for line in sys.stdin` and Node's growing buffer read until a newline arrived, so one
   client could make either process hold a line of any size. A longer line now gets one
@@ -103,6 +146,47 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_request_line.py` pins a line of exactly the cap, one byte past it, and a
   multi-byte line whose byte count is past the cap while its character count is not, on
   both servers. The performance guide no longer says there is no cap.
+- `Tools/check-dispatcher.py`'s `stalled: ` line now takes the secret's name from
+  `infra/main-health-dispatch/src/index.js` instead of holding a copy of its own, so the
+  command it gives a reader cannot name a secret the Worker no longer reads. The copy was
+  the one an instruction is worst to get wrong: it prints exactly when a missing secret is
+  the fault. `Tools/test_check_dispatcher.py` holds the tool's source to that — it fails if
+  the name is written inside the tool again — and a code file built to read another name
+  moves the line with it.
+- `infra/main-health-dispatch/README.md` now names the account that holds the Worker as
+  fact, with its id and a link to that Worker's settings page, where step 1 carried a
+  `**[unconfirmed: …]**` marker before: nothing in the tree tied the id to this script, so
+  the step asked the reader to check the address bar. A read of the Workers API on
+  2026-12-13 answered with that account and `main-health-dispatch`, and no script of that
+  name sits in another account this login can see. The link opens the page the next four
+  steps reach by hand, under the account a multi-account login has to pick first.
+- `Tools/check-worker-account.py` fails when the account id in
+  `infra/main-health-dispatch/wrangler.toml` and any id the dispatch Worker's README names
+  part ways, and when the file pins none, since a copy edited on one side only leaves a
+  deploy, a link and a reader on different accounts with nothing saying so.
+  `Tools/test_check_worker_account.py` holds the rule to the tree as it is and to seven
+  trees that drift, including the value's two spellings, a key indented under a table and
+  a run of hex one character too long. `Tools/run-tests.py` discovers both by name.
+- `Tools/check-worker-secret.py` fails when the secret
+  `infra/main-health-dispatch/src/index.js` reads from `env` and the name the dispatch
+  Worker's README gives part ways, in the prose, in either `wrangler secret put` command,
+  or in the error line it quotes; that line is derived from the code's own `throw`, so a
+  reworded message fails there too. A rename on one side leaves every cron logging a name
+  the README never mentions, with its only record in Workers Logs.
+  `Tools/test_check_worker_secret.py` holds the rule to the tree as it is and to the trees
+  that drift, and `Tools/run-tests.py` discovers both by name. The two hand-written copies
+  of the name in `docs/Workers-Builds.md` and its `.artifact.md` twin are held to the same
+  binding in the paragraphs that name the Worker, and each note must name it there, so a
+  rename in the Worker cannot leave them stale; another placeholder such as Part G's
+  `API_TOKEN` sits in a paragraph that names no Worker and is left alone. The tests pin a
+  stale doc line, one stale copy among two, a doc with no name at all, an unrelated
+  credential beside a passing note and the real notes passing.
+- `infra/main-health-dispatch/wrangler.toml` now pins `account_id` to the account that
+  holds the Worker, so `npx wrangler deploy`, `npx wrangler secret put` and `npx wrangler
+  tail` reach it whatever account `wrangler login` picked, and a login with no access to
+  that account fails instead of writing to another one. The README's fallback steps drop
+  the paragraph that said the file sets no `account_id` and told a reader to compare
+  `npx wrangler whoami` or export `CLOUDFLARE_ACCOUNT_ID`.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -134,6 +218,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
+- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
+  participant with comment access can no longer add a run link that keeps a resolved
+  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
+  `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
+  are ignored, so an oversized number in a link cannot become the newest report.
+  `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
+  the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
+  unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
+  old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
+  describes the trusted comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
   comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
   opens, not only somewhere in the step, because a step can keep the comparison, leave its
@@ -220,6 +314,37 @@ entries have been removed. The first version in this repository is `1.0.0`.
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
 
 ### Fixed
+- Every audit workflow's issue lookup now sorts matching open issue numbers ascending
+  before it takes the first match. `gh issue list` returns newest first, so a newer
+  duplicate took updates meant for the older issue: #483 was updated while #454 stayed
+  unchanged. The lookup now picks the oldest open issue, and
+  `Tools/test_check_workflows.py` pins the sort.
+- `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
+  the audit on one flaky response. A connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
+  or the shedding 400 is asked again up to five times with a doubling pause from five
+  seconds, while a 401, 403, 404 and a body that does not parse fail at once and the last
+  error keeps its status code or reason. Issue #485 was opened by one HTTP 429 on that
+  read. `Tools/test_check_workflow_keys.py` pins the bounds, distinct failed statuses with
+  the last one reported, and the single read for an unparseable body;
+  `Tools/test_retry_drift.py` now holds all three copies of the helper equal, including
+  this one.
+- `Tools/check-dispatcher.py` now defaults to
+
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool` and names
+  `.github/workflows/main-health-audit.yml` in its docstring.
+  `Tools/test_check_dispatcher.py` checks both against the Worker and the tree.
+- Every audit workflow's issue lookup now matches the Actions bot login `gh issue list
+  --json author` returns, `app/github-actions`, as well as REST's `github-actions[bot]`.
+  Matching only the REST form made every scheduled run miss the open issue and file a new
+  copy. The shared `ISSUE_LOOKUP` accepts both and still excludes participant logins;
+  `Tools/test_check_workflows.py` pins the two logins.
+- `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
+  merge conflicts with `main` as the fault to fix first: GitHub does not start
+  `pull_request` workflows while a branch has conflicts, so the finding says to merge
+  `main` into the branch or rebase it instead of pushing an empty commit. The pull
+  request's issue body names the same repair. `Tools/test_check_pr_runs.py` pins the
+  conflict finding, its repair line and the fallback when the merge-state read fails.
 - `server/index.js` filtered DNS answers at dial time, so a name whose first answer was
   public and whose second was loopback could still start a TLS handshake at the refused
   address: a ClientHello carrying the URL's name left the process before the connected
@@ -1445,7 +1570,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 31 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request
@@ -2126,8 +2251,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-ruleset.py` now survives a transient failure from GitHub instead of
   reporting a ruleset drift: `read_ruleset` goes through the same bounded retry the pin
   audit and the image check use, so a connection that does not open, a timeout, or a
-  status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 GitHub answers while it
-  sheds load) is asked again, up to three times with a pause doubling from two seconds.
+  status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and the bare 400 GitHub
+  answers while it sheds load) is asked again, up to three times with a pause doubling from
+  two seconds.
   Before this, one flaky response failed the audit and, because a failed run files an
   issue, opened an issue about a ruleset that was sound. A 401, 403 or 404 and a body
   that does not parse are still not retried — a second attempt fails the same way — and
@@ -2138,8 +2264,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-pins.py` now survives a transient failure from GitHub or Docker Hub
   instead of reporting a pin audit failure: `github_json` and `resolve_image_digest` go
   through the same bounded retry the image check uses, so a connection that does not
-  open, a timeout, or a status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400
-  Docker Hub answers instead of 429 while it sheds anonymous load) is asked again, up to
+  open, a timeout, or a status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and
+  the bare 400 Docker Hub answers instead of 429 while it sheds anonymous load) is asked
+  again, up to
   three times with a pause doubling from two seconds. Before this, one flaky response
   failed the audit and, because a failed run files an issue, opened an issue about a pin
   that was correct. A 401, 403, 404 or 416, a body that does not parse and a digest that
@@ -2155,8 +2282,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   coverage those earlier runs had until that label is placed again
 - `Tools/check-actionlint-image.py` retries a transient registry failure instead of
   failing the required `lint` job on it: a connection that does not open, a timeout, or a
-  status in `RETRY_STATUSES` (5xx, 408, 425, 429 and the bare 400 Docker Hub answers
-  instead of 429 while it sheds anonymous load) is tried up to three times, with a pause
+  status in `RETRY_STATUSES` (500, 502, 503 or 504, 408, 425, 429 and the bare 400 Docker
+  Hub answers instead of 429 while it sheds anonymous load) is tried up to three times,
+  with a pause
   that doubles from two seconds. The check failed once exactly that way on `main` — a
   bare `HTTP Error 400: Bad Request` in a quarter of a second on a tree that passed every
   other run — and a re-run was the only recourse. A 404, a body that does not parse and a

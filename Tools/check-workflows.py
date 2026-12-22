@@ -891,9 +891,8 @@ DRILL_TITLE = "AUDIT_DRILL_ISSUE"
 DRILL_PASS_CLAIM = "A run that passes closes this issue."
 # A pass proves only its own checkout: an older run can finish after a newer one has
 # already reported a failure, and a closer that closes there takes the newer report away.
-# Every step that closes an issue therefore reads the newest run the issue's body and
-# comments name, and closes only when that run is not newer than its own — main-health's
-# five closing steps as well as each audit's pass closer. `unread` is what goes wrong
+# Every step that closes an issue therefore reads the newest report it can use and
+# closes only when that run is not newer than its own. `unread` is what goes wrong
 # without the read, `uncompared` without an id to compare against, and `unguarded` without
 # the comparison itself.
 NEWEST_RUN = {
@@ -5277,10 +5276,8 @@ past 65,536 characters is refused with a 422 that files nothing.
 
     # A pass proves only its own checkout. An older run can finish after a newer one has
     # reported a failure, and a closer that closes there takes the newer report away. An
-    # audit whose entry declares `newest` reads the run every body and comment names, and
-    # closes only when its own run is the newest. Every step that closes an issue is held
-    # to it, not only the pass closer: main-health closes four issues, and a close in any
-    # of them can lose a report a newer run wrote.
+    # audit whose entry declares `newest` checks for later reports before every close.
+    # The merge-message reporter uses only the footer on its bot-authored issue.
     newest = audit.get("newest")
     if newest:
         for entry in closers:
@@ -5290,10 +5287,15 @@ past 65,536 characters is refused with a 422 that files nothing.
                 if entry.get("name")
                 else "a step that closes an issue"
             )
+            last_run = ISSUE_LAST_RUN_FORMS
+            newer_report = ISSUE_NEWER_REPORT
+            if audit["workflow"] == MAIN_HEALTH_WORKFLOW and MERGE_MESSAGE_LOG in script:
+                last_run = (MERGE_MESSAGE_LAST_RUN,)
+                newer_report = MERGE_MESSAGE_NEWER_REPORT
             for forms, lost in (
-                (ISSUE_LAST_RUN_FORMS, newest["unread"]),
+                (last_run, newest["unread"]),
                 ((ISSUE_RUN_ID,), newest["uncompared"]),
-                ((ISSUE_NEWER_REPORT,), newest["unguarded"]),
+                ((newer_report,), newest["unguarded"]),
             ):
                 if not any(form in script for form in forms):
                     fail(f"{label}: {who} {lost}")
@@ -5478,9 +5480,9 @@ MERGE_MESSAGE_DRILLS = ("simulate_merge_message", "simulate_merge_clear")
 # The interpreter line that judges the tip's message. `HEAD` is what makes it the message
 # the merge left, rather than a ref a later push could move under the judgement.
 MERGE_MESSAGE_INVOCATION = re.compile(
-    r"\bpython3?(?:\.\d+)?\b[^\n;&|]*"
+    r"^\s*python3?(?:\.\d+)?[ \t]+"
     + re.escape(MERGE_MESSAGE_SCRIPT)
-    + r"\b[^\n;&|]*\bHEAD\b"
+    + r"[ \t]+HEAD(?=[ \t]|$)"
 )
 # The line the issue step reads the judgement through, pinned whole like `ISSUE_LOOKUP`:
 # the script says `state: incomplete` when it could not judge, and a clear on that word
@@ -5494,6 +5496,10 @@ MERGE_MESSAGE_STATE = (
 # part that differs is the title variable it names. The drill's issue is found by the same
 # line once the step has chosen the drill's title, so a second form cannot drift.
 MERGE_MESSAGE_LOOKUP = ISSUE_LOOKUP.replace("AUDIT_ISSUE", MERGE_MESSAGE_TITLE)
+MERGE_MESSAGE_LAST_RUN = (
+    """footer=$(gh issue view "$1" --json body --jq '.body' | tail -n 1)"""
+)
+MERGE_MESSAGE_NEWER_REPORT = '[ "$candidate" -gt "$run_id" ]'
 # The header that chooses the drill's title, pinned whole and joined by `||`: one input
 # tested alone leaves the other drill's issue filed under the real title.
 MERGE_MESSAGE_DRILL_HEADER = (
@@ -5543,17 +5549,19 @@ def check_merge_message(label, data):
     jobs = data.get("jobs")
     if not isinstance(jobs, dict):
         return
-    steps = [
-        step
-        for job in jobs.values()
+    locations = {
+        id(step): (job_id, index)
+        for job_id, job in jobs.items()
         if isinstance(job, dict)
-        for step in job.get("steps") or []
+        for index, step in enumerate(job.get("steps") or [])
         if isinstance(step, dict)
-    ]
+    }
+    steps = [jobs[job_id]["steps"][index] for job_id, index in locations.values()]
     readings = [
-        step
+        (step, line)
         for step in steps
-        if MERGE_MESSAGE_INVOCATION.search(str(step.get("run") or ""))
+        for line in str(step.get("run") or "").splitlines()
+        if MERGE_MESSAGE_INVOCATION.match(line)
     ]
     if not readings:
         fail(
@@ -5567,15 +5575,19 @@ def check_merge_message(label, data):
             "message is judged twice and a reader cannot tell which log the issue quotes"
         )
         return
-    reading = readings[0]
-    run = str(reading.get("run") or "")
-    if MERGE_MESSAGE_LOG not in run:
+    reading, command = readings[0]
+    capture = (
+        MERGE_MESSAGE_INVOCATION.pattern
+        + r"[ \t]+2>&1[ \t]*\|[ \t]*tee[ \t]+"
+        + re.escape(MERGE_MESSAGE_LOG)
+    )
+    if not re.search(capture + r"(?=[ \t]|$)", command):
         fail(
             f"{label}: the step that judges the merge message does not write "
             f"{MERGE_MESSAGE_LOG}, the log the issue step reads, so the issue would say "
             "the message matched whatever it says"
         )
-    elif not re.search(r"\|[^\n]*\|\|\s*true\b", run):
+    elif not re.search(capture + r"[ \t]*\|\|[ \t]*true(?:[ \t]+#.*)?[ \t]*$", command):
         fail(
             f"{label}: the step that judges the merge message ends on the script's own "
             "exit, so a message on a merged commit — which cannot be rewritten — turns "
@@ -5622,6 +5634,13 @@ def check_merge_message(label, data):
         )
         return
     step = issues[0]
+    reading_job, reading_index = locations[id(reading)]
+    issue_job, issue_index = locations[id(step)]
+    if reading_job != issue_job or reading_index >= issue_index:
+        fail(f"{label}: the judgement must run before the merge-message reporter in the same job")
+    concurrency = jobs[issue_job].get("concurrency")
+    if concurrency != {"group": "main-health-audit", "queue": "max"}:
+        fail(f"{label}: the merge-message reporter must use the shared main-health-audit queue")
     body = str(step.get("run") or "")
     if "success" not in str(step.get("if") or ""):
         fail(
@@ -5730,7 +5749,8 @@ def check_merge_message(label, data):
         staged = [
             item
             for item in steps
-            if f"inputs.{name}" in str(item.get("if") or "")
+            if item is not reading and item is not step
+            and f"inputs.{name}" in str(item.get("if") or "")
             and MERGE_MESSAGE_LOG in str(item.get("run") or "")
         ]
         if not staged:
@@ -5741,10 +5761,21 @@ def check_merge_message(label, data):
             )
             continue
         stage = staged[0]
-        if steps.index(stage) < steps.index(reading):
+        stage_job, stage_index = locations[id(stage)]
+        if stage_job != reading_job or stage_job != issue_job:
+            fail(
+                f"{label}: the step staging inputs.{name} must share the judgement "
+                "and reporter's job"
+            )
+        elif stage_index <= reading_index:
             fail(
                 f"{label}: the step staging inputs.{name} sits before the judgement, so "
                 "the audit's own log overwrites it and the drill reaches nothing"
+            )
+        elif stage_index >= issue_index:
+            fail(
+                f"{label}: the step staging inputs.{name} sits after the reporter, so "
+                "the reporter reads the real judgement instead of the drill log"
             )
         if "exit 1" in str(stage.get("run") or ""):
             fail(

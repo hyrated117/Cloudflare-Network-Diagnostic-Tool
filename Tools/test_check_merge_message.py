@@ -41,8 +41,10 @@ import importlib.util
 import io
 import json
 import pathlib
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 COMMIT = "1255323cf767d7a7228bc2c5a61129637ff1fee6"
@@ -75,7 +77,7 @@ def message(checks, *others):
     return "\n".join(parts).rstrip("\n") + "\n"
 
 
-def paragraph(*missing, excused=WORKERS_ONE, red_extra=""):
+def paragraph(*missing, excused="The two Workers Builds: rows", red_extra=""):
     """A `Checks:` paragraph naming every required row except `missing`."""
     lines = ["Checks: read on `1255323`, the merge commit."]
     for row in REQUIRED:
@@ -83,8 +85,8 @@ def paragraph(*missing, excused=WORKERS_ONE, red_extra=""):
             lines.append(f"`{row}` is success, and so is every other required row.")
     if excused:
         lines.append(
-            f"`{excused}` is failure, which this repo never requires, and it is the only "
-            "red row."
+            f"{excused} are failure, which this repo never requires, and they are the only "
+            "red rows."
         )
     if red_extra:
         lines.append(red_extra)
@@ -160,6 +162,28 @@ class Problems(unittest.TestCase):
                 paragraph(excused="") + f"\n`{CODEQL}` is failure, and {wording}."
             )
             self.assertEqual(judge(text, red=(CODEQL,)), [], wording)
+
+    def test_local_and_extended_context_names_do_not_count(self):
+        row = "Lint workflows and shell"
+        text = message(
+            paragraph(row, red_extra=f"`{row} (experimental)` is success."),
+            f"Checks: `{row}` passed locally.",
+        )
+        problems = judge(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"required row {row!r} is not named", problems[0])
+
+    def test_another_row_in_the_sentence_cannot_excuse_codeql(self):
+        text = message(paragraph(red_extra="CodeQL failed, but Workers Builds is not required."))
+        problems = judge(text, red=(CODEQL,))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(CODEQL, problems[0])
+
+    def test_one_workers_row_cannot_excuse_its_sibling(self):
+        text = message(paragraph(excused="", red_extra=f"`{WORKERS_ONE}` is not required."))
+        problems = judge(text)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(WORKERS_TWO, problems[0])
 
     def test_a_required_row_that_is_red_is_reported(self):
         text = message(paragraph("Validate release package"))
@@ -247,6 +271,11 @@ class Answers(unittest.TestCase):
         # could not judge must say so in the line that step reads.
         self.assertEqual(out, "state: incomplete\n")
 
+    def test_null_check_runs_is_incomplete_even_with_a_total(self):
+        code, out, _ = self.answer('{"total_count": 0, "check_runs": null}')
+        self.assertIn("the check list is not a list of runs", code)
+        self.assertEqual(out, "state: incomplete\n")
+
     def test_an_answer_that_is_not_json(self):
         code, out, _ = self.answer("{")
         self.assertIn("the answer is not JSON", code)
@@ -319,6 +348,40 @@ class Command(unittest.TestCase):
         # It judged, so the line says so even though it failed: the issue step reports the
         # failure and does not take it for a read that could not answer.
         self.assertTrue(out.endswith("state: complete\n"), out)
+
+    def test_head_resolves_once_for_both_reads(self):
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=HERE, encoding="utf-8"
+        ).strip()
+        with mock.patch.object(check_merge_message, "read", return_value=(
+            '{"check_runs": []}', None
+        )) as read, mock.patch.object(
+            check_merge_message, "message_from", return_value=paragraph().replace("1255323", sha)
+        ) as read_message:
+            code, out, _ = self.run_main(["HEAD"])
+        read.assert_called_once_with(sha)
+        read_message.assert_called_once_with(sha, None)
+        self.assertIsNone(code)
+        self.assertTrue(out.endswith("state: complete\n"))
+
+    def test_only_other_required_pending_rows_defer_judgement(self):
+        audit = check_merge_message.AUDIT_CHECK
+        required = (*REQUIRED, audit)
+        text = paragraph() + f" `{audit}` will conclude when this audit ends."
+        for name, expected in ((REQUIRED[0], "incomplete"), ("Other check", "complete")):
+            with self.subTest(name=name):
+                answer = json.dumps({"check_runs": [
+                    {"name": row, "conclusion": None} for row in (audit, name)
+                ]})
+                with mock.patch.object(check_merge_message, "read", return_value=(answer, None)), (
+                    mock.patch.object(check_merge_message, "required_rows", return_value=required)
+                ), mock.patch.object(check_merge_message, "message_from", return_value=text):
+                    code, out, _ = self.run_main([COMMIT])
+                self.assertTrue(out.endswith(f"state: {expected}\n"), out)
+                if expected == "incomplete":
+                    self.assertIn(name, code)
+                else:
+                    self.assertIsNone(code)
 
     def test_a_rows_file_that_cannot_be_read_is_incomplete(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -285,6 +285,11 @@ jobs:
     name: Required checks on the tip of main are not red
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Keep the issue lookup and write in one serial job. Queue pending audits so a
+    # dispatch, scheduled run or push does not replace one already waiting.
+    concurrency:
+      group: main-health-audit
+      queue: max
     env:
       # One title for both issue steps. Each finds the issue by it, so a second copy in a
       # step could drift by a character and leave the closer with nothing to find.
@@ -304,8 +309,6 @@ jobs:
       # log that step reads: under the real title a staged mismatch would read as a message
       # nobody can fix, and the staged match beside it would close that false finding.
       MERGE_MESSAGE_DRILL_ISSUE: 'Main health: a drill of the merge-message issue step (nothing was read)'
-    # No concurrency group: a dispatch, a scheduled run and a push are not three attempts
-    # at one commit, and none of them should replace another while it waits.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -828,11 +831,8 @@ jobs:
           # canned merge-message match: this state is staged, not read from the tip
           printf 'commit: 0000000 | rows: 22 | required: 8\nstate: complete\n' > merge-message.log
 
-      # One issue, found by its title, and the body replaced when the lines it quotes
-      # differ: the message on a merged commit stays as it is, so the same finding arrives
-      # on every run until the next merge, and a comment per run would bury it. A run whose
-      # message matches closes the issue, so one left behind by the merge that repaired it
-      # does not read as current. A judgement that was not made is not a clear, so the
+      # Each confirmed mismatch refreshes the one issue's body and run URL, even when
+      # the findings repeat. A run whose message matches closes the issue. A judgement that was not made is not a clear, so the
       # script's `state: incomplete` leaves the issue open for a run that can make one.
       - name: File one issue for a merge message that does not match its rows
         if: success()
@@ -846,14 +846,26 @@ jobs:
           # status: without pipefail a refused lookup reads as "no issue open", the step
           # exits 0, and the issue is filed again on the next run.
           set -o pipefail
-          # The same read every closer makes, and for the same reason: a merge whose
-          # message matches closes the issue only when no newer run has written on it, so
-          # a run that finished after a newer report cannot take that report away.
           run_id=${{ github.run_id }}
+          run_base="${{ github.server_url }}/${{ github.repository }}/actions/runs/"
+          run_url="$run_base$run_id"
+          # Both lookups restrict authors to the Actions bot. Only its report footer
+          # can supply ordering metadata; issue comments are never reports.
           read_runs() {
-            issue_body=$(gh issue view "$1" --json body --jq '.body')
-            issue_comments=$(gh api --paginate "repos/${{ github.repository }}/issues/$1/comments" --jq '.[].body')
-            reported=$(printf '%s\n%s\n' "$issue_body" "$issue_comments" | grep -o 'actions/runs/[0-9]*' | awk -F/ '{print $NF}' | sort -n | tail -1 || true)
+            local footer prefix suffix candidate workflow
+            reported=''
+            footer=$(gh issue view "$1" --json body --jq '.body' | tail -n 1)
+            prefix="The lines came from $run_base"
+            suffix=', where the message and the rows are read.'
+            candidate=${footer#"$prefix"}
+            candidate=${candidate%"$suffix"}
+            if [[ "$footer" == "$prefix$candidate$suffix" && "$candidate" =~ ^[1-9][0-9]{0,17}$ ]] &&
+               [ "$candidate" -gt "$run_id" ]; then
+              workflow=$(gh api "repos/$GH_REPO/actions/runs/$candidate" --jq '.path')
+              if [ "$workflow" = '.github/workflows/main-health-audit.yml' ]; then
+                reported="$candidate"
+              fi
+            fi
           }
           problems=$(grep '^FAIL: ' merge-message.log || true)
           state=$(sed -n 's/^state: \([a-z]*\).*/\1/p' merge-message.log | head -1)
@@ -868,8 +880,9 @@ jobs:
             drilled='true'
           fi
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
-          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          if [ -n "$problems" ]; then
+          if [ "$state" != 'complete' ]; then
+            echo "::notice::the merge message or its rows could not be judged on this run"
+          elif [ -n "$problems" ]; then
             list=$(printf '%s\n' "$problems" | sed 's/^FAIL: /- /')
             # A staged mismatch judged nothing, so the sentence saying so goes first; the
             # body is otherwise the one a real finding files, which is what the drill is
@@ -884,26 +897,19 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$MERGE_MESSAGE_ISSUE" --body "$body"
             else
-              # `grep` exits nonzero over a body that carries no bullet, and that is a body
-              # to replace rather than a read to fail: `set -o errexit` would end the step
-              # there and leave the stale set in place.
-              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
-              if [ "$open" != "$list" ]; then
+              read_runs "$number"
+              if [ -z "$reported" ]; then
                 gh issue edit "$number" --body "$body"
               fi
             fi
           elif [ -n "$number" ]; then
-            if [ "$state" != 'complete' ]; then
-              echo "::notice::the merge message or its rows could not be read on this run, so no mismatch here is not a clear: the merge-message issue stays open for a run that can judge it"
+            read_runs "$number"
+            if [ -n "$reported" ]; then
+              printf 'run %s reported on issue #%s after this run started, so the issue stays open\n' "$reported" "$number"
+            elif [ "$drilled" = 'true' ]; then
+              gh issue close "$number" --comment "The main health audit was drilled with simulate_merge_clear on run $run_url: the match it staged was cleared, so the drill's issue closes. No merge message was read by that drill."
             else
-              read_runs "$number"
-              if [ -n "$reported" ] && [ "$reported" -gt "$run_id" ]; then
-                printf 'run %s reported on issue #%s after this run started, so the issue stays open\n' "$reported" "$number"
-              elif [ "$drilled" = 'true' ]; then
-                gh issue close "$number" --comment "The main health audit was drilled with simulate_merge_clear on run $run_url: the match it staged was cleared, so the drill's issue closes. No merge message was read by that drill."
-              else
-                gh issue close "$number" --comment "The main health audit on run $run_url found the message of the tip of main naming every check row the ruleset requires, so this issue closes. Another merge whose message does not files a new issue."
-              fi
+              gh issue close "$number" --comment "The main health audit on run $run_url found the message of the tip of main naming every check row the ruleset requires, so this issue closes. Another merge whose message does not files a new issue."
             fi
           fi
           # A drill's issue is closed by the next successful run that is not a drill, so one
@@ -913,7 +919,10 @@ jobs:
             MERGE_MESSAGE_ISSUE="$MERGE_MESSAGE_DRILL_ISSUE"
             number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$MERGE_MESSAGE_ISSUE\" and .author.login == \"github-actions[bot]\") | .number" | head -1)
             if [ -n "$number" ]; then
-              gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url judged the message of the tip of main for real, and the drill that filed this staged a mismatch rather than finding one. No message was read by that drill."
+              read_runs "$number"
+              if [ -z "$reported" ]; then
+                gh issue close "$number" --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url judged the message of the tip of main for real, and the drill that filed this staged a mismatch rather than finding one. No message was read by that drill."
+              fi
             fi
           fi
 

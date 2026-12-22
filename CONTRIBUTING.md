@@ -1296,9 +1296,10 @@ later in `git log`, with no pull request to open beside it. Write it in five par
 - **Footer.** `🤖 Generated with Codebuff`, then
   `Co-Authored-By: Codebuff <noreply@codebuff.com>`, as the last two lines.
 
-The `Checks:` paragraph has one job: to let a reader judge the commit without opening it.
+The first `Checks:` paragraph lets a reader judge the commit without opening it.
 So it names the commit its rows were read on, names every row the ruleset requires as the
-ruleset spells it, and gives each red row a sentence saying whether anything requires it.
+ruleset spells it (put each full context name in backticks), and gives each red row a
+sentence saying whether anything requires that row or row family.
 `The two Workers Builds: rows are failure, which this repo never requires, and they are the
 only red rows` is that sentence. A grouped phrase is not a name: `both Validate legs` leaves
 the reader to guess which two, and a third `Validate` row sits beside them. A count is not
@@ -1307,19 +1308,20 @@ enough either, since it cannot show that a required row is missing from the list
 
 Read the rows on the commit the message will be attached to. For a pull request that is the
 head; for `main` it is the merge commit, and that commit's run lists a different set. A push
-to `main` adds the audits that run only there — the pinned-action, release verification and
-ruleset audits and two rows that judge the tip of `main` — and drops `CodeQL`,
-`dependency-review` and the review apps, which read pull requests only. On #398 the head
-and its merge `1255323` held different sets, so a count taken from the head is not the
-merge's count. When you write the paragraph before the merge, name the head and say that
-the merge's own run adds the rows that only a push to `main` starts.
+to `main` adds audits that run only there, including the pinned-action, release
+verification and ruleset audits and two rows that judge the tip of `main`. CodeQL runs
+on both pull requests and pushes to `main`. The `dependency-review` check and pull
+request review apps are scoped to pull requests. The two sets differed on PR #398 and its
+merge `1255323`, so a count taken from the head is not the merge's count. When you write
+the paragraph before the merge, name the head and say that the merge's own run adds the
+rows that only a push to `main` starts.
 
 The second `Checks:` paragraph is the local run on the same commit: how many files
 `Tools/run-tests.py` passed and how many it left elsewhere, any focused test by name, and
 each gate that exits 0. It is not a copy of the CI rows, and it is the only place a check
 that CI cannot run is recorded.
 
-`Tools/check-merge-message.py <commit>` reads that commit's rows and says when the
+`python3 Tools/check-merge-message.py <commit>` reads that commit's rows and says when the
 paragraph names another commit without saying the merge's own run adds the rows only a
 push to `main` starts, which required row it leaves out and which red row it does not
 call out as not required, so a message is judged by a command rather than by a
@@ -1327,7 +1329,10 @@ reader's memory. `--message` takes a draft,
 `--rows` a saved answer, and the self-test beside the script holds what the judgement
 means. The message has no file in the tree, so no run reads a draft before the merge.
 `main-health-audit.yml` judges the message on the tip of `main` on every run, and files
-one issue when its paragraph does not match its rows.
+one issue when its CI paragraph does not match its rows. It waits to judge while a
+required check row is still pending, except for the audit's own check. Each confirmed
+mismatch updates the issue with the latest run even if the findings are the same. The
+audit job queues runs so they cannot update or close the issue at the same time.
 
 ## Version bumps
 

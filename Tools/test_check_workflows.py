@@ -3695,9 +3695,8 @@ class MainHealthNewestReportRule(unittest.TestCase):
     covered by nothing in this file even though the workflow carried them. Each step is now
     dropped one of the three pinned lines in turn, and the rule must name that step.
 
-    The pass closer reads the issue under `body` and `comments`, the three other steps under
-    `issue_body` and `issue_comments`, because each composes a body of its own in `$body`.
-    The rule takes one of those two reads and never neither.
+    The merge-message reporter reads its issue footer. The other steps retain their
+    own forms for reading the latest report.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -3766,10 +3765,13 @@ class MainHealthNewestReportRule(unittest.TestCase):
             list(self.STEPS),
         )
 
+    def report_read_forms(self, name):
+        if name == "File one issue for a merge message that does not match its rows":
+            return (check_workflows.MERGE_MESSAGE_LAST_RUN,)
+        return check_workflows.ISSUE_LAST_RUN_FORMS
+
     @unittest.skipUnless(HAVE_YAML, PATTERN)
-    def test_each_closing_step_carries_one_of_the_two_reads(self):
-        # The read is one of the two pinned lines: the closer's, or the one the three steps
-        # that compose a body of their own use. A step with neither is named below.
+    def test_each_closing_step_reads_its_report(self):
         for name in self.STEPS:
             with self.subTest(step=name):
                 run = self.step(self.shipped(), name)["run"]
@@ -3777,7 +3779,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     len(
                         [
                             form
-                            for form in check_workflows.ISSUE_LAST_RUN_FORMS
+                            for form in self.report_read_forms(name)
                             if form in run
                         ]
                     ),
@@ -3794,7 +3796,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
                     step,
                     [
                         form
-                        for form in check_workflows.ISSUE_LAST_RUN_FORMS
+                        for form in self.report_read_forms(name)
                         if form in step["run"]
                     ],
                 )
@@ -3819,7 +3821,13 @@ class MainHealthNewestReportRule(unittest.TestCase):
         for name in self.STEPS:
             with self.subTest(step=name):
                 data = self.shipped()
-                self.without(self.step(data, name), [check_workflows.ISSUE_NEWER_REPORT])
+                step = self.step(data, name)
+                comparison = (
+                    check_workflows.MERGE_MESSAGE_NEWER_REPORT
+                    if check_workflows.MERGE_MESSAGE_LOG in step["run"]
+                    else check_workflows.ISSUE_NEWER_REPORT
+                )
+                self.without(step, [comparison])
                 self.assertIn(
                     f"the step {name!r} closes the issue without comparing that run",
                     "\n".join(self.failures(data)),
@@ -4970,6 +4978,43 @@ class MergeMessageRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("held to its checks by nothing but a reader", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_pipeline_in_a_comment_is_not_a_judgement(self):
+        data = self.shipped()
+        step = self.reading(data)
+        step["run"] = step["run"].replace("python3 Tools/", "# python3 Tools/")
+        self.assertTrue(any("no step runs" in problem for problem in self.failures(data)))
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_separate_pipeline_cannot_supply_log_capture(self):
+        data = self.shipped()
+        step = self.reading(data)
+        step["run"] = step["run"].replace("2>&1 |", "\necho placeholder |")
+        self.assertTrue(any("does not write" in problem for problem in self.failures(data)))
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_drill_staging_must_precede_reporter_in_the_same_job(self):
+        for misplaced in ("after reporter", "other job"):
+            with self.subTest(misplaced=misplaced):
+                check_workflows.problems.clear()
+                data = self.shipped()
+                steps = self.steps(data)
+                stage = self.stage(data)
+                steps.remove(stage)
+                if misplaced == "after reporter":
+                    steps.insert(steps.index(self.issue(data)) + 1, stage)
+                    expected = "sits after the reporter"
+                else:
+                    data["jobs"]["other"] = {"steps": [stage]}
+                    expected = "must share the judgement"
+                self.assertTrue(any(expected in problem for problem in self.failures(data)))
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_the_reporter_requires_a_queue(self):
+        data = self.shipped()
+        next(iter(data["jobs"].values())).pop("concurrency")
+        self.assertTrue(any("shared main-health-audit queue" in p for p in self.failures(data)))
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_judgement_that_ends_on_the_script_exit_is_named(self):

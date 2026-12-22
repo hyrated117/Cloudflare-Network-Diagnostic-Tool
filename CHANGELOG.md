@@ -14,8 +14,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
-- `Tools/check-merge-message.py` judges the `Checks:` paragraph of a squash-merge message
-  against the check rows on its commit: it fails when the paragraph names neither the
+- `Tools/check-merge-message.py` judges the first `Checks:` paragraph of a squash-merge
+  message against the check rows on its commit: it fails when the paragraph names neither the
   commit the rows were read on nor the head with a sentence saying the merge's own run
   adds the rows only a push to `main` starts, when a required row is not named as the
   ruleset spells it, or when a red row is not called out in a sentence as not required,
@@ -27,7 +27,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every run and files one issue when it does not match its rows, and `CONTRIBUTING.md`
   gives the command. `Tools/check-workflows.py` holds both steps there as its 31st rule,
   with a self-test case for each way they can stop reporting. The self-test beside the
-  script pins the `state: ` line the issue step reads.
+  script pins the `state: ` line the issue step reads. A pending required row postpones
+  judgement, except for the audit's own check. Audit runs queue updates to the issue,
+  and each confirmed mismatch refreshes the run recorded there.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's

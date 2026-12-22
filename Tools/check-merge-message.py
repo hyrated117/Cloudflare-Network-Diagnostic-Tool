@@ -66,14 +66,12 @@ TIMEOUT = 30
 # The conclusions GitHub calls red: the row did not pass, and a merge waits on it if
 # anything requires it.
 RED = ("failure", "timed_out", "cancelled", "action_required", "startup_failure")
+AUDIT_CHECK = "Required checks on the tip of main are not red"
 # The ways a message says a row is not required. `never requires` is the wording the
 # #398 message uses for the Workers Builds rows, and the check that ruleset 27486599
 # carries would not change it.
-NOT_REQUIRED = re.compile(
-    r"\bnot required\b|\bnot a required\b|\bnever requires?\b|\bdoes not require\b"
-    r"|\bdo not require\b",
-    re.IGNORECASE,
-)
+NOT_REQUIRED = r"not required|not a required (?:check|row|context)"
+DOES_NOT_REQUIRE = r"never requires?|does not require|do not require"
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
 # A row named by the part before its first colon, which is how a message names two rows of
 # one family at once: `the two Workers Builds: rows`. The part has to be long enough to be
@@ -173,8 +171,10 @@ def rows_from(text):
             % (message or "no check_runs key")
         )
     runs = data["check_runs"]
+    if not isinstance(runs, list):
+        incomplete("no check rows for that commit: the check list is not a list of runs")
     total = data.get("total_count", len(runs))
-    if not isinstance(runs, list) or not isinstance(total, int):
+    if not isinstance(total, int):
         incomplete("no check rows for that commit: the check list is not a list of runs")
     if total > len(runs):
         incomplete(
@@ -196,10 +196,8 @@ def paragraphs(message):
 
 
 def checks_paragraph(message):
-    """Every paragraph that opens with `Checks:`, joined, which is what is judged."""
-    return "\n\n".join(
-        part for part in paragraphs(message) if part.startswith("Checks:")
-    )
+    """The first `Checks:` paragraph describes CI; subsequent ones describe local runs."""
+    return next((part for part in paragraphs(message) if part.startswith("Checks:")), "")
 
 
 def name_forms(name):
@@ -219,12 +217,12 @@ def commit_sha(ref):
     first, in this tree, where the commit is present. A full sha is returned as it is, since
     the rows may be read on a commit a shallow clone does not hold.
     """
-    given = ref.strip().lower()
-    if re.fullmatch(r"[0-9a-f]{40}", given):
-        return given
+    given = ref.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", given):
+        return given.lower()
     try:
         answer = subprocess.run(
-            ["git", "rev-parse", f"{given}^{{commit}}"],
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{given}^{{commit}}"],
             cwd=HERE.parent,
             capture_output=True,
             text=True,
@@ -274,9 +272,27 @@ def other_commits(checks, commit):
 
 def called_out(sentence, name):
     """Whether one sentence names the row and says nothing requires it."""
-    if not NOT_REQUIRED.search(sentence):
-        return False
-    return any(form in sentence for form in name_forms(name))
+    for form in name_forms(name):
+        escaped = re.escape(form)
+        if form == name:
+            subject = rf"(?:`{escaped}`|(?<![\w`]){escaped}(?![\w`]))"
+        else:
+            subject = rf"(?:`{escaped}:?`|(?<![\w`]){escaped}:?)\s+rows\b"
+        # A direct claim or a clause referring back to the reported failure.
+        failure = r"(?:\s+(?:is|are|concluded)\s+failure|\s+failed)?"
+        link = r",?\s+(?:and|but|which)\s+"
+        repo = r"(?:this (?:repo|repository)|the ruleset)"
+        claims = (
+            rf"{subject}\s+(?:is|are)\s+(?:{NOT_REQUIRED})\b",
+            rf"{subject}{failure}{link}(?:(?:(?:it|they)\s+)?(?:is|are)\s+)?"
+            rf"(?:{NOT_REQUIRED})\b",
+            rf"{subject}{failure}{link}{repo}\s+(?:{DOES_NOT_REQUIRE})"
+            r"(?:\s+(?:it|them)\b|(?=\s*[,.;!?]|$))",
+            rf"\b{repo}\s+(?:{DOES_NOT_REQUIRE})\s+{subject}(?=\s*[,.;!?]|$)",
+        )
+        if any(re.search(claim, sentence) for claim in claims):
+            return True
+    return False
 
 
 def judge(rows, message, required, commit):
@@ -323,8 +339,9 @@ def judge(rows, message, required, commit):
                 f"{row!r} concluded {conclusion}, and the `Checks:` paragraph does not "
                 "call it out as not required"
             )
+    named_rows = set(re.findall(r"`([^`\n]+)`", checks))
     for row in required:
-        if row not in checks:
+        if row not in named_rows:
             problems.append(
                 f"required row {row!r} is not named in the `Checks:` paragraph, as the "
                 "ruleset spells it"
@@ -378,24 +395,32 @@ def main(argv=None):
         help="a saved check-runs answer to judge instead of asking GitHub",
     )
     args = parser.parse_args(argv)
-    if args.rows:
-        try:
-            text = Path(args.rows).read_text(encoding="utf-8")
-        except OSError as error:
-            incomplete(f"cannot read the rows file {args.rows}: {error}")
-    else:
-        text, problem = read(args.commit)
-        if text is None:
-            incomplete(f"no check rows for that commit: {problem}")
-    rows = [(row["name"], row["conclusion"]) for row in rows_from(text)]
-    message = message_from(args.commit, args.message)
     commit = commit_sha(args.commit)
     if commit is None:
         incomplete(
             f"cannot name the commit {args.commit}: git could not resolve it in this tree, "
             "so the commit the `Checks:` paragraph should name is unknown; pass the full sha"
         )
+    if args.rows:
+        try:
+            text = Path(args.rows).read_text(encoding="utf-8")
+        except OSError as error:
+            incomplete(f"cannot read the rows file {args.rows}: {error}")
+    else:
+        text, problem = read(commit)
+        if text is None:
+            incomplete(f"no check rows for that commit: {problem}")
+    rows = [(row["name"], row["conclusion"]) for row in rows_from(text)]
     required = required_rows()
+    pending = sorted(
+        {
+            row for row, conclusion in rows
+            if not conclusion and row in required and row != AUDIT_CHECK
+        }
+    )
+    if pending:
+        incomplete("required check rows have not concluded: " + ", ".join(pending))
+    message = message_from(commit, args.message)
     problems = judge(rows, message, required, commit)
     red = [row for row, conclusion in rows if conclusion in RED and row not in required]
     print(f"commit: {args.commit} | rows: {len(rows)} | required: {len(required)}")

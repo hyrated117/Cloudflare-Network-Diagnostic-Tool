@@ -4591,5 +4591,107 @@ class Merges(unittest.TestCase):
         self.assertNotIn("tip of main", out)
 
 
+class Redirects(unittest.TestCase):
+    """The API reads refuse a redirect to HTTP or another host before they follow it."""
+
+    URL = "https://api.github.com/repos/owner/name/actions/workflows/pin-audit.yml/runs"
+
+    def setUp(self):
+        self.handlers = []
+        self.addCleanup(mock.patch.stopall)
+
+    def patched(self, error=None):
+        opener = mock.MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = (
+            b'{"workflow_runs": []}'
+        )
+
+        def build_opener(*handlers):
+            self.handlers.extend(handlers)
+            return opener
+
+        if error is not None:
+            opener.open.side_effect = error
+        mock.patch.object(
+            check_audit_runs.urllib.request, "build_opener", build_opener
+        ).start()
+        return opener
+
+    def handler(self):
+        self.patched()
+        body, problem = check_audit_runs.ask(self.URL, "a-token")
+        self.assertEqual((body, problem), ({"workflow_runs": []}, None))
+        self.assertEqual(len(self.handlers), 1)
+        self.assertIsInstance(self.handlers[0], check_audit_runs.HTTPSOnlyRedirects)
+        return self.handlers[0]
+
+    def test_ask_refuses_a_downgrade_redirect(self):
+        handler = self.handler()
+        request = check_audit_runs.urllib.request.Request(self.URL)
+        with self.assertRaisesRegex(LookupError, "refused redirect to non-HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://api.github.com/other"
+            )
+
+    def test_an_https_redirect_on_the_same_host_is_followed(self):
+        handler = self.handler()
+        request = check_audit_runs.urllib.request.Request(self.URL)
+        redirect = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://api.github.com/other"
+        )
+        self.assertEqual(redirect.full_url, "https://api.github.com/other")
+
+    def test_a_cross_host_https_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_audit_runs.urllib.request.Request(self.URL)
+        with self.assertRaisesRegex(LookupError, "another host"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://other.test/runs"
+            )
+
+    def test_a_refused_redirect_hides_url_userinfo_and_query(self):
+        handler = self.handler()
+        request = check_audit_runs.urllib.request.Request(self.URL)
+        with self.assertRaises(LookupError) as caught:
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://alice:hunter2@other.test/runs?token=s3cret",
+            )
+        message = str(caught.exception)
+        self.assertIn("refused redirect to non-HTTPS URL http://other.test/", message)
+        for secret in ("alice", "hunter2", "s3cret"):
+            self.assertNotIn(secret, message)
+
+    def test_ask_reports_a_refused_redirect_without_the_token(self):
+        opener = self.patched(
+            error=LookupError(
+                "refused redirect to non-HTTPS URL http://other.test/"
+            )
+        )
+        body, problem = check_audit_runs.ask(self.URL, "s3cret-token")
+        self.assertIsNone(body)
+        self.assertEqual(
+            problem, "refused redirect to non-HTTPS URL http://other.test/"
+        )
+        self.assertEqual(opener.open.call_count, 1)
+        self.assertNotIn("s3cret-token", problem)
+
+    def test_submit_reports_a_refused_redirect_without_the_token(self):
+        opener = self.patched(
+            error=LookupError("refused redirect to another host https://other.test/")
+        )
+        problem = check_audit_runs.submit(self.URL, "main", "s3cret-token")
+        self.assertEqual(
+            problem, "refused redirect to another host https://other.test/"
+        )
+        self.assertIsInstance(self.handlers[0], check_audit_runs.HTTPSOnlyRedirects)
+        self.assertEqual(opener.open.call_count, 1)
+        self.assertNotIn("s3cret-token", problem)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

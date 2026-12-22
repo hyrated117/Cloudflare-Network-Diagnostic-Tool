@@ -55,7 +55,7 @@ All diagnostics use the standard library or the operating system's utilities:
 
 | Tool | Mechanism | Timeout |
 |---|---|---|
-| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first | resolver default |
+| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first. With `record_type`: `dns.promises.Resolver` (Node) or a UDP/TCP DNS query to the system resolvers (Python) | resolver default (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | `fetch` (Node), `urllib` (Python) | 5 s |
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
@@ -125,7 +125,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
   which the two IDNA standards encode differently and the test pins as deliberate, plus
   structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. DoH is served by a loopback fixture, so the success and
+  one shared message. MX, NS, SOA and TXT answers are stubbed from one record table — the
+  Python stub answers the server's wire query through a socket fake — and every record
+  answer is asserted for shape, sort order and de-duplication. DoH is served by a loopback
+  fixture, so the success and
   error results that normally need a network are compared and asserted too. Timestamps are
   compared by shape (`YYYY-MM-DDTHH:MM:SS.mmmZ`) rather than ignored, each `doh_test`
   result's `url` is compared with the string that was sent, including a fixture endpoint

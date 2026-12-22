@@ -20,7 +20,7 @@ SERVERS = (
 STREAMS = (("stdout", ""), ("stderr", " >&2"))
 
 
-def find_executable(runtime, source):
+def find_executable(runtime):
     executable = runtime[0]
     if executable != "node":
         return executable
@@ -38,7 +38,7 @@ def prepare_servers(work):
         if old not in text:
             raise AssertionError(f"{source} no longer declares {old}")
         (work / copy).write_text(text.replace(old, new), encoding="utf-8")
-        prepared.append((find_executable(runtime, source), source, copy))
+        prepared.append((find_executable(runtime), source, copy))
     return prepared
 
 

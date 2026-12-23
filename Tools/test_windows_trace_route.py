@@ -38,7 +38,9 @@ a Windows host. `Validate` runs this as `Test the Windows tracert branch`.
 Stdlib plus node, which `Validate` sets up.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -91,20 +93,28 @@ def shim(directory, body):
     return path
 
 
-def trace_with_python(platform="win32"):
-    """`trace_route` from the Python server, with the platform forced for the call."""
+def trace_with_python_captured(platform="win32"):
+    """`trace_route` from the Python server, with its stderr and platform forced."""
     spec = importlib.util.spec_from_file_location("diagnostic_server", SERVER_PY)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     original = sys.platform
+    stderr = io.StringIO()
     sys.platform = platform
     try:
-        return module.DiagnosticServer().trace_route(DESTINATION)
+        with contextlib.redirect_stderr(stderr):
+            result = module.DiagnosticServer().trace_route(DESTINATION)
     finally:
         sys.platform = original
+    return result, stderr.getvalue()
 
 
-def trace_with_node(directory):
+def trace_with_python(platform="win32"):
+    """`trace_route` from the Python server, with the platform forced for the call."""
+    return trace_with_python_captured(platform)[0]
+
+
+def trace_with_node(directory, with_stderr=False):
     harness = directory / "harness.mjs"
     harness.write_text(
         "import DiagnosticServer from "
@@ -129,7 +139,9 @@ def trace_with_node(directory):
         raise RuntimeError(
             f"node harness exited {completed.returncode}: {completed.stderr.strip()[:400]}"
         )
-    return json.loads(completed.stdout)
+    result = json.loads(completed.stdout)
+    return (result, completed.stderr) if with_stderr else result
+
 
 
 def load_module(name, path):

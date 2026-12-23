@@ -690,6 +690,18 @@ VERIFY_CLOSED = "if [ \"$state\" = 'CLOSED' ]; then"
 # again.
 VERIFY_AUDIT_WORKFLOW = "verify-release-audit.yml"
 VERIFY_AUDIT_SCRIPT = "Tools/check-verify-release.py"
+# The verification jobs' names as the jobs API reports them. The release audit reads these
+# two jobs' conclusions instead of the workflow's conclusion, so a renamed job would make
+# verified bytes look unverified. The workflow rule and the audit's self-test pin both.
+VERIFY_RELEASE_JOBS = {
+    "verify": "Verify published assets",
+    "verify-windows": "Verify published assets (Windows)",
+}
+# The run name that binds a verification run to the exact release tag. The API returns it
+# as `display_title`, which the release audit compares with the tag before counting the run.
+VERIFY_RELEASE_RUN_NAME = (
+    "Verify release ${{ github.event.release.tag_name || inputs.tag }}"
+)
 # The workflow whose jobs report the checks `main` requires besides the pin review, and
 # those checks: a matrix job's `name:` with the leg filled in, and — for the job that calls
 # the shared workflow — the called job's name in front. A leg renamed or dropped, or a job
@@ -3346,6 +3358,12 @@ def check_verify_report(label, data):
     files a second issue; an uncapped body GitHub refuses with a 422; and no closer, which
     leaves the issue open over a release that verifies again.
 
+    The two verification jobs must keep the names `VERIFY_RELEASE_JOBS` pins, and the
+    workflow must set the top-level `run-name` to `VERIFY_RELEASE_RUN_NAME`: the release
+    audit reads those job names from the jobs API and compares the run's `display_title`
+    with the tag, so a rename or another run name would make verified bytes read as
+    unchecked.
+
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
     release, so it must still be `required: true`.
@@ -3368,6 +3386,26 @@ def check_verify_report(label, data):
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return fail(f"{label} has no jobs mapping")
+    run_name = data.get("run-name")
+    if run_name != VERIFY_RELEASE_RUN_NAME:
+        return fail(
+            f"{label}: top-level run-name is {run_name!r}; it must be "
+            f"{VERIFY_RELEASE_RUN_NAME!r} so the release audit can bind a run to the "
+            "exact tag through the API's display_title"
+        )
+    for job_id, expected_name in VERIFY_RELEASE_JOBS.items():
+        entry = jobs.get(job_id)
+        if not isinstance(entry, dict):
+            return fail(
+                f"{label}: has no {job_id!r} job; the release audit reads both "
+                "verification job names from the jobs API to confirm the bytes were checked"
+            )
+        if entry.get("name") != expected_name:
+            return fail(
+                f"{label}: job {job_id!r} is named {entry.get('name')!r}; the release "
+                f"audit reads {expected_name!r} from the jobs API, so a rename makes both "
+                "verification jobs look unrun and reports verified bytes as unchecked"
+            )
 
     filers, closers = [], []
     for name, job in jobs.items():

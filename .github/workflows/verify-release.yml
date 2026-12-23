@@ -1,4 +1,8 @@
 name: Verify release
+# The release audit binds a run to the exact release tag through this run name, which
+# GitHub returns as `display_title`. The ref cannot do that: a dispatch runs on the default
+# branch on purpose, so a fixed verifier applies to an already published release.
+run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}
 
 # The publishing job proves the archive is good *before* upload. Nothing proved the
 # bytes GitHub then served: a truncated upload, a replaced asset or a checksum file

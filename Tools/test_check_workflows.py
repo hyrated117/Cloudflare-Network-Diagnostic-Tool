@@ -3441,14 +3441,17 @@ class VerifyReportRule(unittest.TestCase):
         }
         download = {"run": 'gh release download "$RELEASE_TAG" --dir dist/v1'}
         return {
+            "run-name": check_workflows.VERIFY_RELEASE_RUN_NAME,
             "on": {"workflow_dispatch": {"inputs": inputs}},
             "jobs": {
                 "verify": {
+                    "name": check_workflows.VERIFY_RELEASE_JOBS["verify"],
                     "outputs": dict(outputs),
                     "steps": [drill_step, dict(download), dict(asset_step),
                               {"run": "Tools/check-release-assets.sh"}, dict(stamp)],
                 },
                 "verify-windows": {
+                    "name": check_workflows.VERIFY_RELEASE_JOBS["verify-windows"],
                     "outputs": dict(outputs),
                     "steps": [dict(download), dict(asset_step),
                               {"run": "python Tools/check-archive.py"},
@@ -3465,6 +3468,30 @@ class VerifyReportRule(unittest.TestCase):
 
     def test_the_report_job_passes(self):
         self.assertEqual(self.failures(self.workflow()), [])
+
+    def test_a_workflow_without_a_tagged_run_name_fails(self):
+        for value in (None, "Verify release", "Verify release ${{ inputs.tag }}"):
+            with self.subTest(value=value):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                if value is None:
+                    data.pop("run-name")
+                else:
+                    data["run-name"] = value
+                self.assert_fails(data, "top-level run-name")
+
+    def test_a_missing_verification_job_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job_id=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                del data["jobs"][job_id]
+                self.assert_fails(data, f"has no {job_id!r} job")
+
+    def test_a_renamed_verification_job_fails(self):
+        data = self.workflow()
+        data["jobs"]["verify"]["name"] = "Verify assets"
+        self.assert_fails(data, "release audit reads ")
 
     def test_a_workflow_without_jobs_fails(self):
         self.assert_fails({}, "has no jobs mapping")

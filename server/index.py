@@ -63,10 +63,6 @@ DOH_REQUEST_FAILED_MESSAGE = "Request failed"
 # origin in a test run, so both servers get one answer shape from one endpoint.
 DNS_LOOKUP_FAILED = "DNS lookup failed"
 DNSSEC_BOGUS = "DNSSEC validation failed"
-# A trace that failed for a reason the caller cannot act on: the detail is logged to
-# stderr when CNDT_DEBUG is set and the result carries this fixed message. Mirrored in
-# server/index.js.
-REQUEST_FAILED_MESSAGE = "Request failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
@@ -1260,7 +1256,7 @@ class DiagnosticServer:
                 if os.environ.get("CNDT_DEBUG", "").strip():
                     with contextlib.suppress(Exception):
                         write_debug(f"trace_route failed: {exc}")
-                return {"tool": "trace_route", "destination": destination, "status": "error", "error": REQUEST_FAILED_MESSAGE, "timestamp": now()}
+                return {"tool": "trace_route", "destination": destination, "status": "error", "error": DOH_REQUEST_FAILED_MESSAGE, "timestamp": now()}
             output = completed.stdout.strip() or completed.stderr.strip() or "No output captured"
             return {"tool": "trace_route", "destination": destination, "status": "ok" if completed.returncode == 0 else "error", "returnCode": completed.returncode, "output": output, "timestamp": now()}
         return {"tool": "trace_route", "destination": destination, "status": "unavailable", "message": "No traceroute, tracepath or tracert utility available on this system.", "timestamp": now()}

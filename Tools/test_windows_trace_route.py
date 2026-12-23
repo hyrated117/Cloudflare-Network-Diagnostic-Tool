@@ -273,7 +273,7 @@ def spawn_failure_checks():
 
     def expect_shared(result, label):
         expect(
-            result.get("status") == "error" and result.get("error") == server.REQUEST_FAILED_MESSAGE,
+            result.get("status") == "error" and result.get("error") == server.DOH_REQUEST_FAILED_MESSAGE,
             label,
             json.dumps(result),
         )

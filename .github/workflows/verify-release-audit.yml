@@ -23,8 +23,9 @@ name: Verify release audit
 #
 # A scheduled run that fails is a red row in that same list, so a failure is also written
 # where it will be read: one issue, kept open and refreshed with each new failure rather than
-# a fresh issue per run, carrying the `FAIL` lines the audit printed. That is why this
-# workflow asks for `issues: write` alongside a read-only checkout. A later failure replaces
+# a fresh issue per run, carrying the `FAIL: release` lines the audit printed and any
+# `ERROR` lines from API reads that failed. That is why this workflow asks for `issues:
+# write` alongside a read-only checkout. A later failure replaces
 # the body instead of commenting below it, because a comment per run leaves the body naming
 # the release that filed it while every release published since is read in the thread under
 # it. The body is replaced on every newer failure, even when the findings are the same, so
@@ -150,7 +151,9 @@ jobs:
           # errexit, filing nothing for the failure that most needs reporting.
           output=$(cat verify-release-audit.log 2>/dev/null || true)
           failures=$(printf '%s\n' "$output" | grep '^FAIL' || true)
-          count=$(printf '%s\n' "$failures" | grep -c '^FAIL' || true)
+          release_failures=$(printf '%s\n' "$failures" | grep '^FAIL: release ' || true)
+          count=$(printf '%s\n' "$release_failures" | grep -c '^FAIL: release ' || true)
+          problems=$(printf '%s\n' "$output" | grep '^ERROR: ' || true)
           # The issue names the trigger this run actually had, so a merge and a hand dispatch
           # are not reported as a scheduled failure: the three triggers are read from
           # `github.event_name`, and any other event says its own name rather than borrowing
@@ -179,8 +182,9 @@ jobs:
             closing='The audit stopped without naming a release, so the run log and the output above are where the cause is. A refused API request reads this way, and the token the job passes is what makes it unlikely.'
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
-            detail=$failures
-            closing='Each line names the release, when it was published and what the verifier runs created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
+            sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
+            detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
+            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line

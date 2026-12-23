@@ -25,6 +25,10 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
   - `dnssec_check` asks for the A record and reports the resolver's Authenticated Data
     flag as `validated`. A failed validation returns `DNSSEC validation failed`; a name
     that does not resolve returns `domain does not resolve`.
+- **DNS record lookups from `dns_check`.** `dns_check` takes an optional `record_type` of
+  `MX`, `NS`, `SOA` or `TXT` on both servers. A record query skips the hosts file and
+  returns `recordType` and a sorted, de-duplicated `records` list instead of `addresses`;
+  any other value is refused with `-32602`.
 - **npm and PyPI packages.** The Node.js server is published as
   `cloudflare-network-diagnostic-tool-server` and the Python server as
   `cloudflare-network-diagnostic-tool`. Both install the
@@ -55,10 +59,11 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
   `Infinity` are read as raw text, as Node's JSON parser does, and an overflow such as
   `1e999` is written as `null`. A request line carrying `NaN` gets a Parse error on both
   servers.
-- The scheduled audit reporters and closers no longer lose a newer failure report when an
-  older run finishes late. They compare the run id, attempt and observation time, keep
-  only comments from the Actions bot, and reopen an issue when a newer failure appears
-  after a close.
+- The scheduled audit workflows now close their issues through `Tools/issue-newest.py`,
+  and the audits that rewrite an issue body use the same helper for that edit. The helper
+  reads the newest run id from the opening issue body or the paged `github-actions[bot]`
+  comments, ignores comments from other accounts and run ids longer than 18 digits, and
+  leaves a newer report alone when an older run finishes late.
 - Scheduled audits keep one shared concurrency group with `cancel-in-progress: false` and
   `queue: max`, so overlapping runs cannot replace a newer finding's marker with an older
   one.
@@ -67,7 +72,13 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
 - `Tools/check-workflow-keys.py` retries a temporary workflow schema read failure instead
   of opening an issue for one failed request.
 - `Tools/check-verify-release.py` reports API read problems as `ERROR:` lines, not as
-  unverified releases.
+  unverified releases, and `verify-release-audit.yml` counts only `FAIL: release ` lines
+  as unverified releases.
+- `Tools/check-verify-release.py` binds a verification run to its release tag through the
+  workflow's `run-name`, accepts a run whose two verification jobs passed even when the
+  report job failed, fails closed when the runs history reaches the page limit, keeps the
+  verdicts of other releases when one read fails, and redacts credentials from API error
+  bodies. `Tools/check-workflows.py` pins the `run-name` and both verification job names.
 - The PowerShell installers are still checked for a byte order mark and for a Python that
   actually runs. The installer checks now expect nine tools.
 
@@ -84,8 +95,8 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
 ### Checks and packaging
 
 - `Tools/check-conformance.py` and `Tools/test_parity.py` cover the four new tools against
-  loopback fixtures. The conformance check compares 48 responses, and the parity check
-  compares 374 responses on a seeded corpus.
+  loopback fixtures. The conformance check compares 49 responses, and the parity check
+  compares 406 responses on a seeded corpus.
 - `Tools/test_request_line.py` checks the 1 MiB request-line cap on both servers,
   including a line exactly at the cap, one byte past it, and a multibyte line whose byte
   count exceeds the cap while its character count does not.

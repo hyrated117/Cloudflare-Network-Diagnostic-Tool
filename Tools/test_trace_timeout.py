@@ -13,8 +13,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REQUEST = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "trace_route", "arguments": {"destination": "example.test"}}}) + "\n"
 SERVERS = (
-    ([sys.executable], "index.py", "index.py", "TRACE_TIMEOUT_SECONDS = 20", "TRACE_TIMEOUT_SECONDS = 2"),
-    (["node"], "index.js", "index.mjs", "TRACE_TIMEOUT_MS = 20000", "TRACE_TIMEOUT_MS = 2000"),
+    ([sys.executable], "index.py", "index.py", 'timeout_setting("CNDT_TRACE_TIMEOUT_MS", 20000)', 'timeout_setting("CNDT_TRACE_TIMEOUT_MS", 2000)'),
+    (["node"], "index.js", "index.mjs", "timeoutSetting('CNDT_TRACE_TIMEOUT_MS', 20000)", "timeoutSetting('CNDT_TRACE_TIMEOUT_MS', 2000)"),
 )
 
 

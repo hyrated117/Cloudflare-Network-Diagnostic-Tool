@@ -14,10 +14,27 @@ const PROTOCOL_VERSION = '2024-11-05';
 // and answers with it for anything else, so a client is never told a version the server
 // cannot speak.
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
-const TRACE_TIMEOUT_MS = 20000;
+// Bounds every `CNDT_*_TIMEOUT_MS` setting must fall inside; server/index.py holds the same.
+const TIMEOUT_MIN_MS = 100;
+const TIMEOUT_MAX_MS = 120000;
+// A timeout read from `name` in whole milliseconds, or `fallback` when it is unset or blank.
+// Only ASCII digits inside the bounds are accepted, and only spaces and tabs are trimmed,
+// so both runtimes read the same string the same way. Anything else is reported once on
+// stderr, in the same words server/index.py uses, and the default is kept: a typo in a
+// client config must not stop the server starting, nor silently mean "no timeout".
+const timeoutSetting = (name, fallback, env = process.env) => {
+  const raw = String(env[name] ?? '').replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!raw) return fallback;
+  const value = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (value >= TIMEOUT_MIN_MS && value <= TIMEOUT_MAX_MS) return value;
+  console.error(`${name} ignored: expected whole milliseconds from ${TIMEOUT_MIN_MS} to ${TIMEOUT_MAX_MS}; using ${fallback}`);
+  return fallback;
+};
+const TRACE_TIMEOUT_MS = timeoutSetting('CNDT_TRACE_TIMEOUT_MS', 20000);
 const MAX_DOH_BYTES = 65536;
 // health_score runs three checks at once. A passing check adds its weight to the score.
-const HEALTH_CHECK_MS = 3000;
+// The TCP connect, the DoH check and the shared deadline all use this, so CNDT_HEALTH_TIMEOUT_MS tunes them.
+const HEALTH_CHECK_MS = timeoutSetting('CNDT_HEALTH_TIMEOUT_MS', 3000);
 const HEALTH_DNS_NAME = 'cloudflare.com';
 const HEALTH_DOH_URL = 'https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A';
 const HEALTH_WEIGHTS = { tcp: 40, dns: 30, doh: 30 };
@@ -35,7 +52,7 @@ const REQUEST_LINE_MESSAGE = 'request line exceeded 1 MiB limit';
 // same body gets the same answer).
 const MAX_DOH_JSON_DEPTH = 100;
 // The whole request, connect and headers included; the same deadline server/index.py runs.
-const DOH_TIMEOUT_MS = 5000;
+const DOH_TIMEOUT_MS = timeoutSetting('CNDT_DOH_TIMEOUT_MS', 5000);
 // One message, and the same string in server/index.py, for a request over its deadline.
 const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} seconds`;
 // A body that stops before it is complete: a Content-Length it does not fill, a chunked
@@ -211,7 +228,7 @@ class BlockedDoHTarget extends TypeError {}
 // reach; the transport looks the name up again when it connects, and the address that
 // actually connects is the one checked before anything is written (`requestDoh`).
 // `dns.lookup` has no timeout of its own, so resolution is bounded by the system resolver,
-// as `dns_check` is: the request's five seconds start after it (docs/Modules.md).
+// as `dns_check` is: the request's deadline starts after it (docs/Modules.md).
 const lookupDoh = async (host) => {
   try {
     const answers = await dns.promises.lookup(host, { all: true, verbatim: true });
@@ -482,7 +499,7 @@ const canonicalAddress = (address) => {
 };
 
 // Windows ships tracert rather than traceroute. -d skips reverse DNS and -h/-w
-// bound a full run well inside the timeout.
+// bound a full run (at most about 14 seconds) inside the default timeout.
 const traceCandidates = (platform = process.platform) => (platform === 'win32'
   ? [['tracert', ['-d', '-h', '15', '-w', '300']]]
   : [['traceroute', ['-n', '-m', '15', '-w', '1', '-q', '1', '--']], ['tracepath', ['-n', '-m', '15', '--']]]);

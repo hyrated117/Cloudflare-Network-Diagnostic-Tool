@@ -138,7 +138,9 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   rather than leaving it to the platform's resolver.
 - Sends `Accept: application/dns-json`, `Accept-Encoding: identity` and
   `User-Agent: Cloudflare-Diagnostic-Tool/1.0`.
-- 5 second deadline over the connection, the TLS handshake an `https` target makes, the
+- 5 second deadline by default (`CNDT_DOH_TIMEOUT_MS`, see [Timeouts](#timeouts); the
+  message below names the configured value) over the connection, the TLS handshake an
+  `https` target makes, the
   status line, the headers and the body. It starts once the name is resolved, because
   resolution is the system resolver's to bound, as it is for `dns_check`: `getaddrinfo` and
   `dns.lookup` have no timeout of their own, so a resolver that never answers can hold the
@@ -238,7 +240,8 @@ Linux/macOS, with numeric output and at most 15 hops (`traceroute` also sends on
 a hop and waits one second), passing `--` before the destination, and
 `tracert -d -h 15 -w 300` on Windows.
 
-- 20 second timeout, argv array (no shell), destination must contain no whitespace
+- 20 second timeout by default (`CNDT_TRACE_TIMEOUT_MS`, see [Timeouts](#timeouts)),
+  argv array (no shell), destination must contain no whitespace
   and must not start with `-`.
 - `status: "unavailable"` when the platform's utility is missing.
 
@@ -250,7 +253,8 @@ timeout, or a binary that cannot be executed — the result is `status: "error"`
 
 ## health_score
 
-Three checks run at the same time and share a 3-second deadline:
+Three checks run at the same time and share a deadline (3 seconds by default,
+`CNDT_HEALTH_TIMEOUT_MS`, see [Timeouts](#timeouts)):
 
 | Check | What it does | Weight |
 |---|---|---|
@@ -316,6 +320,33 @@ resolve`; a failed request returns `DNS lookup failed`. `validated` is always pr
 is `false` on an error.
 
 ---
+
+## Timeouts
+
+Each bound is read once at startup from the server's environment, in whole milliseconds:
+
+| Variable | Bounds | Default |
+| --- | --- | --- |
+| `CNDT_DOH_TIMEOUT_MS` | `doh_test`, everything after the name is resolved | `5000` |
+| `CNDT_TRACE_TIMEOUT_MS` | `trace_route`, the whole tracer run | `20000` |
+| `CNDT_HEALTH_TIMEOUT_MS` | `health_score`, the TCP connect to `1.1.1.1:443` | `3000` |
+
+Set them in the client config's `env` block beside `PYTHONUNBUFFERED`, for example
+`"env": {"CNDT_TRACE_TIMEOUT_MS": "45000"}`. Both servers read a value the same way:
+spaces and tabs around it are trimmed, an unset or blank value is the default, and anything
+else must be ASCII digits from `100` to `120000`. A value outside that rule — `1.5`, `5s`,
+`0`, `-1`, `200000` — keeps the default and writes one line to stderr, identical from both
+servers, for example
+`CNDT_DOH_TIMEOUT_MS ignored: expected whole milliseconds from 100 to 120000; using 5000`.
+The server still starts, so a typo cannot take the tools away, and no value means "no
+timeout". The DoH message names the configured value: `2500` reports
+`DoH request exceeded 2.5 seconds` on both servers.
+
+On Windows, `tracert -d -h 15 -w 300` can take about 14 seconds on its own, so a trace
+timeout below that may end a run that would have completed. The Node server runs the
+tracer synchronously, so a longer trace timeout also holds later requests in the session
+for that long. `Tools/test_timeout_config.py` holds the two parsers to each other and
+checks that a short DoH and trace timeout really end a stalled call on both servers.
 
 ## Behavioural differences between the two servers
 

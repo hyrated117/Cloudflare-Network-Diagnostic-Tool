@@ -28,9 +28,6 @@ PROTOCOL_VERSION = "2024-11-05"
 # server cannot speak.
 SUPPORTED_PROTOCOL_VERSIONS = (PROTOCOL_VERSION,)
 MAX_DOH_BYTES = 65536
-TRACE_TIMEOUT_SECONDS = 20
-# health_score runs three checks at once. A passing check adds its weight to the score.
-HEALTH_CHECK_SECONDS = 3
 HEALTH_DNS_NAME = "cloudflare.com"
 HEALTH_DOH_URL = "https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A"
 HEALTH_WEIGHTS = {"tcp": 40, "dns": 30, "doh": 30}

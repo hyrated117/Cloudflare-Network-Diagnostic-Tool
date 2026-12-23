@@ -33,7 +33,7 @@ const timeoutSetting = (name, fallback, env = process.env) => {
 const TRACE_TIMEOUT_MS = timeoutSetting('CNDT_TRACE_TIMEOUT_MS', 20000);
 const MAX_DOH_BYTES = 65536;
 // health_score runs three checks at once. A passing check adds its weight to the score.
-// The TCP connect and the shared deadline both use this, so CNDT_HEALTH_TIMEOUT_MS tunes them.
+// The TCP connect, the DoH check and the shared deadline all use this, so CNDT_HEALTH_TIMEOUT_MS tunes them.
 const HEALTH_CHECK_MS = timeoutSetting('CNDT_HEALTH_TIMEOUT_MS', 3000);
 const HEALTH_DNS_NAME = 'cloudflare.com';
 const HEALTH_DOH_URL = 'https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A';

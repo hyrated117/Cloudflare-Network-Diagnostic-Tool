@@ -19,7 +19,7 @@ set for a `doh_test` that failed with an unexpected transport error.
 
 | Tool | Arguments | Result status values |
 |---|---|---|
-| `dns_check` | `domain` (string, required) | `ok`, `error` |
+| `dns_check` | `domain` (string, required), `record_type` (`MX`\|`NS`\|`SOA`\|`TXT`, optional) | `ok`, `error` |
 | `doh_test` | `url` (HTTP(S) URL, required) | `ok`, `error` |
 | `trace_route` | `destination` (host or IP, required) | `ok`, `error`, `unavailable` |
 | `health_score` | none | `healthy`, `degraded`, `down` |
@@ -38,7 +38,8 @@ ignoring the field.
 
 ## dns_check
 
-Resolves a domain to IPv4 and IPv6 addresses.
+Resolves a domain to IPv4 and IPv6 addresses, or with `record_type` queries one DNS
+record type: `MX`, `NS`, `SOA` or `TXT`.
 
 - **Node:** `dns.promises.lookup` with `all` returns both families in one answer, the
   same `getaddrinfo` call Python makes; addresses are de-duplicated and sorted.
@@ -57,11 +58,33 @@ Resolves a domain to IPv4 and IPv6 addresses.
   resolver rejects it and the labels are malformed (an empty label, one over 63
   characters), both servers report the same `domain is not a valid hostname` result
   instead of the resolver's own wording, which differs between the two runtimes.
-- Resolution is the system resolver's and carries no deadline of its own: a resolver that
-  never answers holds the call for that resolver's timeout. The lever is the same one
-  `doh_test` documents below — glibc's `RES_OPTIONS`, where `RES_OPTIONS=timeout:2
-  attempts:1` caps the wait at about two seconds — and Windows and macOS have no
-  equivalent, so there the resolver's default stands.
+- With `record_type`, the name is converted exactly as above, then queried over DNS
+  only — the hosts file is not consulted. **Node:** a `dns.promises.Resolver`
+  (`resolveMx`, `resolveNs`, `resolveSoa`, `resolveTxt`) with a 5 second timeout and one
+  try; c-ares follows a CNAME chain. **Python:** the same query is built and sent over
+  UDP to the system resolvers (`/etc/resolv.conf` on macOS/Linux, the TCP/IP registry
+  values on Windows), retried over TCP when the answer is truncated, with a 5 second
+  deadline, and a CNAME chain is followed up to eight hops. Both return one normalised
+  shape: names are lower-case without a trailing dot, and records are de-duplicated and
+  sorted.
+- A `record_type` result carries `recordType` and a `records` list, and no `addresses`
+  field. `MX` items are `{"priority": number, "exchange": string}` sorted by priority then
+  exchange — a null MX (RFC 7505) is `{"priority": 0, "exchange": ""}`. `NS` items are
+  names sorted in name order. `SOA` is one object with `nsname`, `hostmaster`, `serial`,
+  `refresh`, `retry`, `expire` and `minttl`. `TXT` items are lists of character-string
+  chunks, one list per record, compared chunk by chunk as UTF-8 bytes. A name with no
+  record of that type, an NXDOMAIN, a resolver failure or a timeout is `status: "error"`
+  with `records: []` and the shared `domain does not resolve`; a malformed name gets
+  `domain is not a valid hostname`. A literal IP address has no record of these types and
+  answers `domain does not resolve` (or `domain is not a valid hostname` where the label
+  rules reject it, such as `::1`). Any other `record_type` value is refused with `-32602`
+  and `record_type must be 'MX', 'NS', 'SOA' or 'TXT'` before any lookup.
+- Resolution without `record_type` is the system resolver's and carries no deadline of
+  its own: a resolver that never answers holds the call for that resolver's timeout. The
+  lever is the same one `doh_test` documents below — glibc's `RES_OPTIONS`, where
+  `RES_OPTIONS=timeout:2 attempts:1` caps the wait at about two seconds — and Windows and
+  macOS have no equivalent, so there the resolver's default stands. A `record_type`
+  query is bounded by the shared five second deadline described above.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -81,7 +104,20 @@ a DNS query — `0.0.0.0`, `127.0.0.1` and `::1` all report `ok`, an IPv6 litera
 canonical form (`2001:DB8::1` is reported as `2001:db8::1`). Both servers consult the hosts
 file before DNS, as the system resolver does, so `localhost` and a hosts-file alias resolve
 on both.
-Only A/AAAA lookups are performed here; the record lookups below query MX, NS and SOA.
+An MX query and its normalised result:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"dns_check","arguments":{"domain":"example.com","record_type":"MX"}}}
+```
+
+```json
+{"tool":"dns_check","domain":"example.com","recordType":"MX","status":"ok",
+ "records":[{"priority":0,"exchange":""}],"timestamp":"2026-11-24T23:10:02.578Z"}
+```
+
+Without `record_type`, only A/AAAA lookups are performed here; the `mx_lookup`,
+`ns_lookup` and `soa_lookup` tools below also query MX, NS and SOA records.
 
 ## doh_test
 
@@ -299,7 +335,8 @@ The JSON one is the document `export_results` returns for `format: json`: a floa
 written as `1.0` in Python is `1` in Node. Node also parses every request number as a
 double, so an integer above 2^53 has lost precision before a tool sees it. The CSV form
 matches on both servers cell for cell, nested objects included — see
-[Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check).
+[Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check) and
+applies to a `record_type` query as well, because the name is converted before the query.
 
 Error text a failed call passes through from the resolver or the operating system is
 returned verbatim, so it differs between the runtimes and the parity corpus only compares

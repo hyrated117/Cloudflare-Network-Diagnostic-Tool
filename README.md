@@ -122,7 +122,7 @@ printf '%s\n' \
 
 | Tool | Purpose |
 |---|---|
-| `dns_check` | Resolve IPv4 and IPv6 addresses for a domain |
+| `dns_check` | Resolve IPv4/IPv6 addresses, or MX/NS/SOA/TXT records, for a domain |
 | `doh_test` | Send a request to a DNS-over-HTTPS endpoint |
 | `trace_route` | Run the system `traceroute`, `tracepath` or `tracert` |
 | `health_score` | Weighted score from TCP, DNS and DoH checks against Cloudflare |

@@ -28,8 +28,8 @@ The repository ships two MCP stdio servers, their installers and documentation â
 - [x] Node/Python differences documented and intentional (the "Behavioural differences
   between the two servers" section of [docs/Modules.md](./docs/Modules.md))
 - [x] Protocol frames on stdout only; no logging calls, stderr silent except startup errors
-- [x] DoH (5 s), trace (20 s) and TCP probe (3 s) timeouts in place; DNS uses resolver
-      defaults
+- [x] DoH (5 s), trace (20 s), TCP probe (3 s) and `record_type` DNS (5 s) timeouts in
+      place; A/AAAA DNS uses resolver defaults
 - [x] No runtime dependencies in `server/package.json`
 
 ## 3. Installers

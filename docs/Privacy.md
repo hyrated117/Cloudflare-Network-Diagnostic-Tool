@@ -6,7 +6,7 @@ The MCP servers are local processes. They transmit only what a tool call asks fo
 
 | Tool | Network activity |
 |---|---|
-| `dns_check` | A/AAAA resolution for the supplied domain via the system resolver |
+| `dns_check` | A/AAAA resolution, or MX/NS/SOA/TXT queries with `record_type`, for the supplied domain via the system resolver |
 | `doh_test` | A single GET to the supplied HTTP(S) DNS-over-HTTPS URL |
 | `trace_route` | The route probes performed by the system `traceroute`/`tracepath`/`tracert` |
 | `health_score` | A TCP connection to `1.1.1.1:443`, system-resolver lookups of `cloudflare.com` and `cloudflare-dns.com`, and one GET to `https://cloudflare-dns.com/dns-query?name=cloudflare.com&type=A` |

@@ -60,6 +60,18 @@ entries have been removed. The first version in this repository is `1.0.0`.
   validating resolver set the Authenticated Data flag. `Tools/check-conformance.py` and
   `Tools/test_parity.py` cover the new tools against loopback fixtures, and the docs and
   counts now name nine tools.
+- `dns_check` accepts an optional `record_type` of `MX`, `NS`, `SOA` or `TXT` on both
+  servers. A record query goes to DNS only (not the hosts file) with a 5 second deadline:
+  Node uses a `dns.promises.Resolver` and Python sends the DNS wire query to the system
+  resolvers, over TCP when the answer is truncated, and follows a CNAME chain. Both return
+  `recordType` and a `records` list instead of `addresses`, with names lower-case and
+  without a trailing dot: MX objects sorted by priority then exchange (a null MX is
+  `{"priority":0,"exchange":""}`), NS names sorted, TXT chunk lists sorted as UTF-8
+  bytes, and SOA one object, all de-duplicated. Any other `record_type` is refused with
+  `-32602` before a lookup. `Tools/test_parity.py` stubs the answers from one record table
+  in both runtimes and asserts each shape, sort order and the refusal;
+  `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/Architecture.md`,
+  `docs/Privacy.md`, `SECURITY.md` and both roadmaps describe the lookups.
 - The Node.js server is now publishable to npm (`cloudflare-network-diagnostic-tool-server`)
   and the Python server to PyPI (`cloudflare-network-diagnostic-tool`), both installing
   the `cloudflare-network-diagnostic-tool` command. The release workflow publishes both

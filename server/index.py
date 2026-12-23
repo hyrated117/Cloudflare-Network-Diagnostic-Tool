@@ -14,6 +14,7 @@ import math
 import os
 import select
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -50,6 +51,14 @@ DNS_INVALID = "domain is not a valid hostname"
 # "Name or service not known" where c-ares says `queryA ENOTFOUND …`. One message for
 # "no addresses" keeps the two servers' answers identical.
 DNS_NO_ANSWER = "domain does not resolve"
+# MX, NS, SOA and TXT records are queried over DNS only (no hosts file): Node uses a
+# c-ares Resolver with one 5 second try, and Python sends the same query over UDP (TCP
+# when the answer is truncated) to the system resolvers with the same deadline.
+DNS_RECORD_TYPES = {"MX": 15, "NS": 2, "SOA": 6, "TXT": 16}
+DNS_RECORD_TIMEOUT_SECONDS = 5
+DNS_MAX_CNAME_HOPS = 8
+# Distinguishes an omitted `record_type` from an explicit null, as Node does.
+_MISSING = object()
 DOH_BLOCKED_MESSAGE = "url must not target a loopback, private or link-local address"
 # A body that stops before it is complete: a Content-Length it does not fill, or a chunked
 # stream that ends before its last chunk. Node's stream reports both as `aborted`; one
@@ -386,6 +395,338 @@ def valid_hostname(name):
         and all(ch.isalnum() or ch == "-" for ch in label)
         for label in labels
     )
+
+
+class DnsQueryError(Exception):
+    """A DNS query or response that did not yield records."""
+
+
+def windows_dns_servers():
+    """Name servers from the Windows TCP/IP registry values, as c-ares reads them."""
+    servers = []
+
+    def collect(text):
+        for part in str(text).replace(",", " ").split():
+            if part not in servers:
+                servers.append(part)
+
+    try:
+        import winreg
+    except ImportError:
+        return servers
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters") as key:
+            for name in ("NameServer", "DhcpNameServer"):
+                try:
+                    collect(winreg.QueryValueEx(key, name)[0])
+                except OSError:
+                    pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces") as interfaces:
+                for index in range(winreg.QueryInfoKey(interfaces)[0]):
+                    with winreg.OpenKey(interfaces, winreg.EnumKey(interfaces, index)) as key:
+                        for name in ("NameServer", "DhcpNameServer"):
+                            try:
+                                collect(winreg.QueryValueEx(key, name)[0])
+                            except OSError:
+                                pass
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return servers
+
+
+def system_dns_servers():
+    """The resolvers the system is configured with, in order.
+
+    Node's Resolver takes its servers from c-ares; Python reads the same configuration:
+    `/etc/resolv.conf` on macOS and Linux, the TCP/IP registry values on Windows. When no
+    server is named, `127.0.0.1` is the fallback, as the system resolver's own default is.
+    """
+    servers = windows_dns_servers() if os.name == "nt" else []
+    if os.name != "nt":
+        try:
+            with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as conf:
+                for line in conf:
+                    fields = line.split()
+                    if len(fields) > 1 and fields[0] == "nameserver":
+                        servers.append(fields[1])
+        except OSError:
+            servers = []
+    unique = []
+    for server in servers:
+        try:
+            ipaddress.ip_address(server.split("%", 1)[0])
+        except ValueError:
+            continue
+        if server not in unique:
+            unique.append(server)
+    return unique or ["127.0.0.1"]
+
+
+def dns_name(text):
+    """A DNS owner or target name as both servers report it: lower case, no final dot."""
+    name = str(text or "").lower()
+    return name[:-1] if name.endswith(".") else name
+
+
+def dns_encode_name(name):
+    """A DNS wire name: length-prefixed ASCII labels ending in a zero byte."""
+    text = name[:-1] if name.endswith(".") else name
+    out = bytearray()
+    labels = [] if text == "" else text.split(".")
+    for label in labels:
+        try:
+            data = label.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise DnsQueryError("name is not ASCII") from exc
+        if not data or len(data) > 63:
+            raise DnsQueryError("invalid label")
+        out.append(len(data))
+        out.extend(data)
+    out.append(0)
+    return bytes(out)
+
+
+def dns_read_name(packet, offset):
+    """The name at `offset` (decompressed) and the offset just past it."""
+    labels = []
+    end = None
+    jumps = 0
+    while True:
+        if offset >= len(packet):
+            raise DnsQueryError("truncated name")
+        length = packet[offset]
+        if length == 0:
+            if end is None:
+                end = offset + 1
+            break
+        if length & 0xC0 == 0xC0:
+            if offset + 2 > len(packet):
+                raise DnsQueryError("truncated pointer")
+            pointer = ((length & 0x3F) << 8) | packet[offset + 1]
+            if end is None:
+                end = offset + 2
+            jumps += 1
+            if jumps > 128:
+                raise DnsQueryError("name compression loop")
+            offset = pointer
+            continue
+        if length & 0xC0:
+            raise DnsQueryError("invalid label")
+        offset += 1
+        if offset + length > len(packet):
+            raise DnsQueryError("truncated label")
+        labels.append(packet[offset:offset + length].decode("ascii", errors="replace"))
+        offset += length
+    return ".".join(labels), end
+
+
+def dns_decode_rdata(packet, rtype, start, end):
+    """One answer record's value, in the shape both servers return."""
+    if rtype == 2:
+        name, _ = dns_read_name(packet, start)
+        return dns_name(name)
+    if rtype == 15:
+        if start + 2 > end:
+            raise DnsQueryError("truncated MX record")
+        priority = struct.unpack("!H", packet[start:start + 2])[0]
+        exchange, _ = dns_read_name(packet, start + 2)
+        return {"priority": priority, "exchange": dns_name(exchange)}
+    if rtype == 6:
+        nsname, offset = dns_read_name(packet, start)
+        hostmaster, offset = dns_read_name(packet, offset)
+        if offset + 20 > end:
+            raise DnsQueryError("truncated SOA record")
+        serial, refresh, retry, expire, minttl = struct.unpack("!IIIII", packet[offset:offset + 20])
+        return {
+            "nsname": dns_name(nsname),
+            "hostmaster": dns_name(hostmaster),
+            "serial": serial,
+            "refresh": refresh,
+            "retry": retry,
+            "expire": expire,
+            "minttl": minttl,
+        }
+    if rtype == 16:
+        chunks = []
+        offset = start
+        while offset < end:
+            length = packet[offset]
+            offset += 1
+            if offset + length > end:
+                raise DnsQueryError("truncated TXT record")
+            chunks.append(packet[offset:offset + length].decode("utf-8", errors="replace"))
+            offset += length
+        return chunks
+    raise DnsQueryError("unexpected record type")
+
+
+def dns_parse_answer(packet, query_id, qtype):
+    """The requested-type records and the CNAME map from one response packet."""
+    if len(packet) < 12:
+        raise DnsQueryError("short response")
+    response_id, flags, questions, answers, _, _ = struct.unpack("!HHHHHH", packet[:12])
+    if response_id != query_id:
+        raise DnsQueryError("response does not match the query")
+    if flags & 0x000F:
+        raise DnsQueryError("resolver returned an error")
+    offset = 12
+    for _ in range(questions):
+        _, offset = dns_read_name(packet, offset)
+        offset += 4
+    records = []
+    cnames = {}
+    for _ in range(answers):
+        owner, offset = dns_read_name(packet, offset)
+        if offset + 10 > len(packet):
+            raise DnsQueryError("truncated record")
+        rtype, rclass, _, rdlength = struct.unpack("!HHIH", packet[offset:offset + 10])
+        offset += 10
+        end = offset + rdlength
+        if end > len(packet):
+            raise DnsQueryError("truncated record data")
+        owner = dns_name(owner)
+        if rtype == 5:
+            target, _ = dns_read_name(packet, offset)
+            cnames[owner] = dns_name(target)
+        elif rtype == qtype and rclass == 1:
+            records.append(dns_decode_rdata(packet, rtype, offset, end))
+        offset = end
+    return records, cnames
+
+
+def dns_exchange_udp(family, server, packet, deadline):
+    sock = None
+    try:
+        sock = socket.socket(family, socket.SOCK_DGRAM)
+        sock.sendto(packet, (server, 53))
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            sock.settimeout(remaining)
+            response, _ = sock.recvfrom(65535)
+            if len(response) >= 12 and response[:2] == packet[:2]:
+                return response
+    except OSError:
+        return None
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def dns_exchange_tcp(family, server, packet, deadline):
+    sock = None
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(remaining)
+        sock.connect((server, 53))
+        sock.sendall(struct.pack("!H", len(packet)) + packet)
+
+        def read_exact(size):
+            data = bytearray()
+            while len(data) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OSError("deadline")
+                sock.settimeout(remaining)
+                chunk = sock.recv(size - len(data))
+                if not chunk:
+                    raise OSError("end of stream")
+                data.extend(chunk)
+            return bytes(data)
+
+        length = struct.unpack("!H", read_exact(2))[0]
+        response = read_exact(length)
+        if len(response) >= 12 and response[:2] == packet[:2]:
+            return response
+    except (OSError, struct.error):
+        return None
+    finally:
+        if sock is not None:
+            sock.close()
+    return None
+
+
+def dns_exchange(packet, deadline, servers):
+    """Send one query to the system resolvers. A truncated answer is retried over TCP;
+    None means no server answered before the deadline."""
+    for server in servers:
+        try:
+            version = ipaddress.ip_address(server.split("%", 1)[0]).version
+        except ValueError:
+            continue
+        family = socket.AF_INET6 if version == 6 else socket.AF_INET
+        if deadline - time.monotonic() <= 0:
+            break
+        response = dns_exchange_udp(family, server, packet, deadline)
+        if response is None:
+            continue
+        flags = struct.unpack("!H", response[2:4])[0]
+        if flags & 0x0200:
+            response = dns_exchange_tcp(family, server, packet, deadline)
+            if response is None:
+                continue
+        return response
+    return None
+
+
+def lookup_dns_records(name, qtype):
+    """The records of one type for `name`, following a CNAME chain up to a hop limit.
+
+    Returns [] on any failure or an empty answer, so the caller reports the shared
+    "no answer" message; Node's resolver follows the same chain inside c-ares.
+    """
+    servers = system_dns_servers()
+    deadline = time.monotonic() + DNS_RECORD_TIMEOUT_SECONDS
+    current = dns_name(name)
+    seen = set()
+    for _ in range(DNS_MAX_CNAME_HOPS + 1):
+        if not current or current in seen:
+            return []
+        seen.add(current)
+        query_id = int.from_bytes(os.urandom(2), "big")
+        try:
+            packet = struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
+            packet += dns_encode_name(current) + struct.pack("!HH", qtype, 1)
+        except (DnsQueryError, struct.error):
+            return []
+        response = dns_exchange(packet, deadline, servers)
+        if response is None:
+            return []
+        try:
+            records, cnames = dns_parse_answer(response, query_id, qtype)
+        except (DnsQueryError, struct.error):
+            return []
+        if records:
+            return records
+        target = cnames.get(current)
+        if not target or target == current:
+            return []
+        current = target
+    return []
+
+
+def format_dns_records(record_type, records):
+    """De-duplicated, sorted records in the shape both servers return."""
+    if not records:
+        return []
+    if record_type == "MX":
+        unique = {(record["priority"], record["exchange"]) for record in records}
+        return [{"priority": priority, "exchange": exchange} for priority, exchange in sorted(unique)]
+    if record_type == "NS":
+        return sorted(set(records))
+    if record_type == "TXT":
+        unique = {tuple(chunks) for chunks in records}
+        # Chunk by chunk as UTF-8 bytes, the same order the Node server sorts them in.
+        ordered = sorted(unique, key=lambda chunks: tuple(chunk.encode("utf-8") for chunk in chunks))
+        return [list(chunks) for chunks in ordered]
+    return [records[0]]
 
 
 # A cell a spreadsheet would evaluate as a formula starts with one of these. The payload
@@ -952,8 +1293,8 @@ class DiagnosticServer:
         self.name = "Cloudflare Network Diagnostic Tool"
         self.tools = {
             "dns_check": {
-                "description": "Resolve IPv4 and IPv6 addresses for a domain.",
-                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to resolve"}}, "required": ["domain"], "additionalProperties": False},
+                "description": "Resolve IPv4/IPv6 addresses, or MX, NS, SOA or TXT records, for a domain.",
+                "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to resolve"}, "record_type": {"type": "string", "enum": ["MX", "NS", "SOA", "TXT"], "description": "DNS record type to query"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.dns_check,
             },
             "doh_test": {
@@ -998,10 +1339,16 @@ class DiagnosticServer:
             },
         }
 
-    def dns_check(self, domain):
+    def dns_check(self, domain, record_type=_MISSING):
         typed, host = trim_domain(domain)
+        if record_type is not _MISSING and (not isinstance(record_type, str) or record_type not in DNS_RECORD_TYPES):
+            raise ValueError("record_type must be 'MX', 'NS', 'SOA' or 'TXT'")
         if not typed.isascii() and not valid_hostname(host):
+            if record_type is not _MISSING:
+                return {"tool": "dns_check", "domain": typed, "recordType": record_type, "status": "error", "records": [], "error": DNS_INVALID, "timestamp": now()}
             return {"tool": "dns_check", "domain": typed, "status": "error", "addresses": [], "error": DNS_INVALID, "timestamp": now()}
+        if record_type is not _MISSING:
+            return self.dns_record_check(host, record_type)
         try:
             addresses = sorted({entry[4][0] for entry in socket.getaddrinfo(host, None)})
             return {"tool": "dns_check", "domain": host, "status": "ok", "addresses": addresses, "timestamp": now()}
@@ -1053,6 +1400,19 @@ class DiagnosticServer:
         if error is not None:
             return {"tool": "dnssec_check", "domain": name, "status": "error", "error": error, "validated": False, "timestamp": now()}
         return {"tool": "dnssec_check", "domain": name, "status": "ok", "validated": answer.get("AD") is True, "timestamp": now()}
+
+    def dns_record_check(self, domain, record_type):
+        records = format_dns_records(
+            record_type,
+            lookup_dns_records(domain, DNS_RECORD_TYPES[record_type]),
+        )
+        if not records and not valid_hostname(domain):
+            return {"tool": "dns_check", "domain": domain, "recordType": record_type, "status": "error", "records": [], "error": DNS_INVALID, "timestamp": now()}
+        result = {"tool": "dns_check", "domain": domain, "recordType": record_type, "status": "ok" if records else "error", "records": records}
+        if not records:
+            result["error"] = DNS_NO_ANSWER
+        result["timestamp"] = now()
+        return result
 
     def doh_test(self, url, timeout=None):
         if not isinstance(url, str):

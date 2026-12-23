@@ -168,7 +168,7 @@ def doh_checks(directory):
     thread = threading.Thread(target=accept, daemon=True)
     thread.start()
     origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    env = {"CNDT_DOH_TEST_ORIGIN": origin, "CNDT_DOH_TIMEOUT_MS": "400"}
+    env = {"CNDT_ENV": "test", "CNDT_DOH_TEST_ORIGIN": origin, "CNDT_DOH_TIMEOUT_MS": "400"}
     url = origin + "/dns-query?name=example.com&type=A"
     try:
         py, py_elapsed = timed("python doh_test", lambda: call_python("doh_test", url, env))

@@ -807,7 +807,7 @@ def check_outcomes(label, normalized):
         "refresh": 7200,
         "retry": 3600,
         "expire": 1209600,
-        "minttl": 300,
+        "minimum": 300,
     }]
     txt_records = [["héllo 🙂"], ["part one ", "part two"], ["v=spf1 -all"]]
     for host in ("mx.records.test", "alias.records.test"):
@@ -939,7 +939,7 @@ def check_record_lists(label, normalized):
             if keys != ordered:
                 problems.append(f"{label}: {response.get('id')} returned TXT records {records!r}, expected them de-duplicated and sorted")
         elif record_type == "SOA":
-            required = {"nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minttl"}
+            required = {"nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minimum"}
             if len(records) != 1 or not isinstance(records[0], dict) or set(records[0]) != required:
                 problems.append(f"{label}: {response.get('id')} returned SOA records {records!r}, expected one complete object")
     return problems

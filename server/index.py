@@ -539,7 +539,7 @@ def dns_decode_rdata(packet, rtype, start, end):
         hostmaster, offset = dns_read_name(packet, offset)
         if offset + 20 > end:
             raise DnsQueryError("truncated SOA record")
-        serial, refresh, retry, expire, minttl = struct.unpack("!IIIII", packet[offset:offset + 20])
+        serial, refresh, retry, expire, minimum = struct.unpack("!IIIII", packet[offset:offset + 20])
         return {
             "nsname": dns_name(nsname),
             "hostmaster": dns_name(hostmaster),
@@ -547,7 +547,7 @@ def dns_decode_rdata(packet, rtype, start, end):
             "refresh": refresh,
             "retry": retry,
             "expire": expire,
-            "minttl": minttl,
+            "minimum": minimum,
         }
     if rtype == 16:
         chunks = []

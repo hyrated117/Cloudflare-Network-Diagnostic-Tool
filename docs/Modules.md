@@ -71,7 +71,7 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
   field. `MX` items are `{"priority": number, "exchange": string}` sorted by priority then
   exchange — a null MX (RFC 7505) is `{"priority": 0, "exchange": ""}`. `NS` items are
   names sorted in name order. `SOA` is one object with `nsname`, `hostmaster`, `serial`,
-  `refresh`, `retry`, `expire` and `minttl`. `TXT` items are lists of character-string
+  `refresh`, `retry`, `expire` and `minimum`. `TXT` items are lists of character-string
   chunks, one list per record, compared chunk by chunk as UTF-8 bytes. A name with no
   record of that type, an NXDOMAIN, a resolver failure or a timeout is `status: "error"`
   with `records: []` and the shared `domain does not resolve`; a malformed name gets

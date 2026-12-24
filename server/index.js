@@ -543,7 +543,7 @@ const resolveDnsRecords = async (host, recordType) => {
     refresh: Number(raw.refresh),
     retry: Number(raw.retry),
     expire: Number(raw.expire),
-    minttl: Number(raw.minttl),
+    minimum: Number(raw.minttl),
   }];
 };
 

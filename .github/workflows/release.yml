@@ -240,11 +240,12 @@ jobs:
       # that token creates, `release: published` included, so `verify-release.yml` never
       # started on tag day and the bytes it downloads went unread until someone
       # dispatched it by hand. Asking for the verification is part of publishing instead.
-      # It names the default branch, not the tag, because the verifier has to be the
-      # current one: a check fixed after a tag was cut still has to apply to the release
-      # that tag published. A refused dispatch exits non-zero, and `shell: bash` fails the
-      # step on it, so a release this run published cannot finish green with nothing
-      # having checked what users download.
+      # It names the default branch, not the tag, so the workflow and its reporter are
+      # current: a fix to reporting still applies to a release already published. The
+      # verifier's verification jobs then check out the release tag, so the release is
+      # judged by the rules it shipped with. A refused dispatch exits non-zero, and
+      # `shell: bash` fails the step on it, so a release this run published cannot finish
+      # green with nothing having checked what users download.
       - name: Dispatch verification for the tag
         shell: bash
         env:

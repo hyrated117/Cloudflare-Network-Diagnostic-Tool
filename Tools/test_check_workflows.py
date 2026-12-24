@@ -3015,8 +3015,9 @@ class ReleaseDispatchRule(unittest.TestCase):
         )
 
     def test_a_dispatch_on_the_tag_fails(self):
-        # The verifier is checked out from the branch dispatched, so the tag's copy is the
-        # one that cannot be fixed after the release is out.
+        # The workflow itself runs from the branch dispatched, so the tag's copy is the
+        # one that cannot receive a reporter fix after the release is out. The verification
+        # jobs then check out the tag for its rules even when the dispatch is on main.
         self.assert_fails(
             self.workflow(script=self.dispatch(ref="${{ github.ref_name }}")),
             "does not name the default branch",
@@ -3439,6 +3440,20 @@ class VerifyReportRule(unittest.TestCase):
             "id": "verified_assets",
             "run": 'echo "id=abc" >> "$GITHUB_OUTPUT"',
         }
+        resolve_step = {
+            "name": "Resolve the version",
+            "run": check_workflows.VERIFY_TAG_CHECK + "\n  exit 1\nfi",
+        }
+        def tag_checkout():
+            return {
+                "name": "Checkout the verifier at the release tag",
+                "uses": f"actions/checkout@{SHA}",
+                "with": {
+                    "ref": check_workflows.VERIFY_RULES_REF,
+                    "persist-credentials": False,
+                },
+            }
+
         download = {"run": 'gh release download "$RELEASE_TAG" --dir dist/v1'}
         return {
             "run-name": check_workflows.VERIFY_RELEASE_RUN_NAME,
@@ -3447,13 +3462,15 @@ class VerifyReportRule(unittest.TestCase):
                 "verify": {
                     "name": check_workflows.VERIFY_RELEASE_JOBS["verify"],
                     "outputs": dict(outputs),
-                    "steps": [drill_step, dict(download), dict(asset_step),
+                    "steps": [drill_step, dict(resolve_step), tag_checkout(),
+                              dict(download), dict(asset_step),
                               {"run": "Tools/check-release-assets.sh"}, dict(stamp)],
                 },
                 "verify-windows": {
                     "name": check_workflows.VERIFY_RELEASE_JOBS["verify-windows"],
                     "outputs": dict(outputs),
-                    "steps": [dict(download), dict(asset_step),
+                    "steps": [dict(resolve_step), tag_checkout(),
+                              dict(download), dict(asset_step),
                               {"run": "python Tools/check-archive.py"},
                               {"run": "./Tools/check-installers.ps1"}, dict(stamp)],
                 },
@@ -3492,6 +3509,88 @@ class VerifyReportRule(unittest.TestCase):
         data = self.workflow()
         data["jobs"]["verify"]["name"] = "Verify assets"
         self.assert_fails(data, "release audit reads ")
+
+    def checkout_step(self, data, job_id):
+        return next(
+            step
+            for step in data["jobs"][job_id]["steps"]
+            if "actions/checkout" in str(step.get("uses") or "")
+        )
+
+    def test_a_verification_job_without_a_tag_checkout_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job_id=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                steps = data["jobs"][job_id]["steps"]
+                steps.remove(self.checkout_step(data, job_id))
+                self.assert_fails(data, f"job {job_id!r} has no actions/checkout step")
+
+    def test_a_verification_job_that_checks_out_the_dispatch_ref_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            for ref in (None, "${{ github.ref }}", "refs/heads/main", "refs/tags/v1.0.1"):
+                with self.subTest(job_id=job_id, ref=ref):
+                    check_workflows.problems.clear()
+                    data = self.workflow()
+                    settings = self.checkout_step(data, job_id)["with"]
+                    if ref is None:
+                        settings.pop("ref")
+                    else:
+                        settings["ref"] = ref
+                    self.assert_fails(
+                        data, f"job {job_id!r} checks out {ref!r} instead of"
+                    )
+
+    def test_a_second_checkout_off_the_tag_fails(self):
+        data = self.workflow()
+        extra = self.checkout_step(data, "verify")
+        extra = {"uses": extra["uses"], "with": {"persist-credentials": False}}
+        data["jobs"]["verify"]["steps"].append(extra)
+        self.assert_fails(data, "job 'verify' checks out None instead of")
+
+    def test_a_tag_checkout_before_tag_validation_fails(self):
+        for job_id in ("verify", "verify-windows"):
+            with self.subTest(job_id=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                steps = data["jobs"][job_id]["steps"]
+                checkout = self.checkout_step(data, job_id)
+                steps.remove(checkout)
+                steps.insert(0, checkout)
+                self.assert_fails(
+                    data,
+                    f"job {job_id!r} checks out the release tag before validating it",
+                )
+
+    def test_a_tag_validation_without_the_format_check_fails(self):
+        data = self.workflow()
+        for job_id in ("verify", "verify-windows"):
+            for step in data["jobs"][job_id]["steps"]:
+                if check_workflows.VERIFY_TAG_CHECK in str(step.get("run") or ""):
+                    step["run"] = "echo verify"
+        self.assert_fails(
+            data, "job 'verify' checks out the release tag before validating it"
+        )
+
+    def test_a_check_before_the_tag_checkout_fails(self):
+        for job_id, check in (
+            ("verify", "Tools/check-release-assets.sh"),
+            ("verify-windows", "python Tools/check-archive.py"),
+        ):
+            with self.subTest(job_id=job_id):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                steps = data["jobs"][job_id]["steps"]
+                check_step = next(
+                    step for step in steps if step.get("run") == check
+                )
+                steps.remove(check_step)
+                steps.insert(0, check_step)
+                self.assert_fails(
+                    data,
+                    f"job {job_id!r} runs a verification check before checking out "
+                    "the release tag",
+                )
 
     def test_a_workflow_without_jobs_fails(self):
         self.assert_fails({}, "has no jobs mapping")

@@ -34,7 +34,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reaches the page limit, keeps the verdicts of other releases when one release read fails,
   and redacts credentials from API error bodies before they reach a log or an issue.
   `Tools/check-workflows.py` pins the `run-name` and both verification job names, and
-  `Tools/test_check_verify_release.py` covers the new cases.
+  `Tools/test_check_verify_release.py` and `Tools/test_check_workflows.py` cover the new
+  cases.
 - `Tools/check-verify-release.py` now reports API read problems as `ERROR:` lines instead
   of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
   `FAIL: release ` lines as unverified releases while including the `ERROR:` lines in the

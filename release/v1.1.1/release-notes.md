@@ -32,21 +32,13 @@ and fixes the release audit that checks published release bytes.
   now sets the top-level run name to `Verify release <tag>`, and
   `Tools/check-verify-release.py` accepts a run only when its display title names the exact
   release tag. It accepts a run whose two verification jobs passed even when the workflow
-  run failed or was cancelled, fails closed when the runs history reaches the page limit,
-  keeps the verdicts of other releases when one release read fails, and redacts credentials
-  from API error bodies.
+  run failed or was cancelled. It fails closed when the runs history reaches the page
+  limit, keeps the verdicts of other releases when one release read fails, and redacts
+  credentials from API error bodies.
 - **The verify release audit separates read errors from failed releases.**
   `Tools/check-verify-release.py` prints API read problems as `ERROR:` lines, and
   `verify-release-audit.yml` counts and files only `FAIL: release ` lines as unverified
-  releases while keeping the `ERROR:` lines in the issue body. `Tools/check-workflows.py`
-  pins the `run-name` and both verification job names, and the self-tests cover the new
-  cases.
-
-### Documentation
-
-- The v1.1.0 changelog and release notes are corrected to match the released code: the
-  conformance check compares 49 responses, the parity check compares 406 responses,
-  `dns_check` documents `record_type`, and the audit issue helper is described accurately.
+  releases while keeping the `ERROR:` lines in the issue body.
 
 ## Upgrade notes
 

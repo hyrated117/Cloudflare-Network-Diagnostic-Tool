@@ -13,6 +13,34 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-24
+
+### Changed
+- `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
+  The job has `id-token: write`, runs Node 24 with the package cache off, and installs
+  `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.
+- The package metadata now points at the canonical GitHub repository
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool`: `server/package.json`'s `repository.url`
+  and `homepage`, and `pyproject.toml`'s `Homepage`, `Source` and `Issues`. This lets npm
+  trusted publishing match the repository.
+- `verify-release.yml` now sets the top-level
+  `run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}` so the
+  release audit can bind each verification run to its exact release tag.
+
+### Fixed
+- `Tools/check-verify-release.py` now accepts a verification run when both verification
+  jobs concluded `success`, even when the workflow run itself failed or was cancelled, and
+  refuses a run whose display title names another tag. It fails closed when the runs list
+  reaches the page limit, keeps the verdicts of other releases when one release read fails,
+  and redacts credentials from API error bodies before they reach a log or an issue.
+  `Tools/check-workflows.py` pins the `run-name` and both verification job names, and
+  `Tools/test_check_verify_release.py` and `Tools/test_check_workflows.py` cover the new
+  cases.
+- `Tools/check-verify-release.py` now reports API read problems as `ERROR:` lines instead
+  of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
+  `FAIL: release ` lines as unverified releases while including the `ERROR:` lines in the
+  issue body.
+
 ## [1.1.0] - 2026-12-22
 
 ### Security

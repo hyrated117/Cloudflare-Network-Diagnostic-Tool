@@ -18,9 +18,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
-Source = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
-Issues = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/issues"
+Homepage = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool"
+Source = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool"
+Issues = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issues"
 
 [project.scripts]
 cloudflare-network-diagnostic-tool = "index:main"

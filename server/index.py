@@ -75,6 +75,10 @@ DNSSEC_BOGUS = "DNSSEC validation failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
+# On Windows a socket timeout during the TLS handshake can raise another error type before
+# the guard timer fires. While the handshake runs, anything within this many seconds of the
+# deadline counts as the timeout; once it is done, only a passed deadline does.
+DOH_DEADLINE_GRACE_SECONDS = 0.5
 # A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
 # `http.client` error quotes) stays one short line.
 MAX_DEBUG_CHARS = 1024
@@ -235,6 +239,7 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
     deadline = None
     fixture = False
     guard = None
+    tls_handshake = False
 
     def open_socket(self, timeout):
         """A connected TCP socket: a literal dialed as itself,
@@ -287,7 +292,9 @@ class CheckedHTTPSConnection(CheckedHTTPConnection, http.client.HTTPSConnection)
         if remaining <= 0:
             raise TimeoutError(doh_timeout_message())
         self.sock.settimeout(remaining)
+        self.tls_handshake = True
         self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        self.tls_handshake = False
 
 
 class DeadlineGuard:
@@ -296,13 +303,12 @@ class DeadlineGuard:
     A socket timeout bounds one blocking call, so an endpoint that sends a header byte
     every few seconds stays inside it indefinitely while the synchronous server answers
     nothing else. One timer closes the socket at the deadline, failing whichever connect,
-    header or body read is in flight; `expired` says the failure came from the clock
-    rather than from the endpoint, which is what the shared timeout message reports.
+    header or body read is in flight. `remaining()` tells a caller whether the clock has
+    passed the deadline, which is what the shared timeout message reports.
     """
 
     def __init__(self, expires):
         self.expires = expires
-        self.expired = False
         self._socket = None
         self._timer = None
 
@@ -317,7 +323,6 @@ class DeadlineGuard:
         self._timer.start()
 
     def _fire(self):
-        self.expired = True
         try:
             self._socket.shutdown(socket.SHUT_RDWR)
         except (AttributeError, OSError):
@@ -879,7 +884,7 @@ def fetch_dns_json(name, rtype):
         if response.status != 200:
             return None
         payload = read_with_deadline(response, deadline)
-        if guard.expired or len(payload) > MAX_DOH_BYTES:
+        if guard.remaining() <= 0 or len(payload) > MAX_DOH_BYTES:
             return None
         data = parse_doh_body(payload.decode("utf-8", errors="replace"))
         return data if isinstance(data, dict) else None
@@ -1508,9 +1513,9 @@ class DiagnosticServer:
                 # Report protocol switches and redirects without reading their bodies.
                 return self.doh_result(url, response.status, b"")
             payload = read_with_deadline(response, deadline)
-            if guard.expired:
-                # The guard closed the socket at the deadline; the read then sees the end of
-                # the stream, so a short body is a cut request rather than a complete one.
+            if guard.remaining() <= 0:
+                # The deadline has passed, whether or not its timer fired; a read that
+                # ends here is a cut request, not a complete answer.
                 raise TimeoutError(doh_timeout_message())
             return self.doh_result(url, response.status, payload)
         except http.client.InvalidURL as exc:
@@ -1527,9 +1532,9 @@ class DiagnosticServer:
             # The body stopped before it was complete: a Content-Length it did not fill, or a
             # chunked stream that ended before its last chunk. Both servers report that as a
             # failed request rather than a short success (docs/Modules.md). But when the
-            # deadline closed the socket mid-body, the cut is the clock's rather than the
-            # endpoint's, and the shared timeout message wins.
-            error = doh_timeout_message() if guard.expired else DOH_INCOMPLETE_MESSAGE
+            # deadline has passed, whether or not its timer fired, the cut is the clock's
+            # rather than the endpoint's, and the shared timeout message wins.
+            error = doh_timeout_message() if guard.remaining() <= 0 else DOH_INCOMPLETE_MESSAGE
             return {"tool": "doh_test", "url": url, "status": "error", "error": error, "timestamp": now()}
         except socket.gaierror:
             # The transport's own lookup failed — a name that stopped resolving, or one the
@@ -1542,7 +1547,12 @@ class DiagnosticServer:
             # off mid-read, a read that outlived the deadline — on a 200 or on an error
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
-            timed_out = guard.expired or isinstance(exc, (TimeoutError, socket.timeout))
+            # A socket timeout during the TLS handshake on Windows can raise ssl.SSLError
+            # or OSError rather than socket.timeout, and the guard timer may not have
+            # fired yet. Only the handshake gets the grace window; after it, only a passed
+            # deadline turns another error into the timeout message.
+            grace = DOH_DEADLINE_GRACE_SECONDS if getattr(connection, "tls_handshake", False) else 0
+            timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or guard.remaining() <= grace
             if timed_out:
                 return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
             # The detail stays out of the caller's answer: it names the endpoint, the

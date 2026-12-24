@@ -428,6 +428,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unverified releases. A refused or unreadable API response lands in the read-failure
   branch rather than filing an issue that names it as an unverified release, and an API
   problem beside a real failure is listed with it.
+- `doh_test` now reports `DoH request exceeded 5 seconds` when a Windows TLS handshake
+  raises another error type, such as `ssl.SSLError` or `OSError`, within half a second of
+  the deadline, before the Python deadline timer fires. The half-second grace covers only
+  the TLS handshake: an error after the handshake is `Request failed` unless the deadline
+  has passed, and a body cut after the deadline reports the timeout rather than the
+  incomplete-body message. `Tools/test_doh_peer_check.py` pins the handshake error inside
+  and outside the grace window, a post-handshake error near the deadline, and the body
+  deadline cases, and the Windows CI job now runs that file.
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending
   before it takes the first match. `gh issue list` returns newest first, so a newer
   duplicate took updates meant for the older issue: #483 was updated while #454 stayed

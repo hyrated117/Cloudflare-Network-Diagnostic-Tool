@@ -27,7 +27,10 @@ before the request is written. What this file pins:
   shared timeout message rather than the generic one; a Windows TLS handshake error inside
   the half-second grace window keeps that message too, while the same error earlier or
   after the handshake is not called a timeout, and a body cut short or finished before the
-  deadline is not called a timeout.
+  deadline is not called a timeout;
+- a real loopback TLS listener that accepts TCP and stays silent is cut at the deadline
+  with the same timeout message, so the handshake timeout path itself is exercised and
+  not only a fake connection raising `ssl.SSLError`.
 
 The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
 Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
@@ -35,8 +38,8 @@ a blocked answer would put the URL's name on the wire before the peer check coul
 it. The Node section stubs both of its lookups from one table — public to the pre-flight,
 loopback to the dial — and asserts the refused listener receives nothing.
 
-Nothing here reaches the network: the fixture is a loopback HTTP server, and resolution is
-stubbed in each runtime, so every name answers from this file alone.
+Nothing here reaches the network: the fixtures are loopback servers and listeners, and
+resolution is stubbed in each runtime, so every name answers from this file alone.
 
 Usage: python3 Tools/test_doh_peer_check.py
 """
@@ -168,10 +171,13 @@ class ByteRecorder:
 
     A plain listener is the point: it completes no handshake, so whatever a TLS client
     writes is recorded as bytes. A refused TLS peer must write none at all, which is a
-    ClientHello that never reached the address the peer check blocked.
+    ClientHello that never reached the address the peer check blocked. `hold` is how long
+    it waits for the next byte, so a timeout check can keep the listener silent past the
+    request deadline instead of closing the connection early.
     """
 
-    def __init__(self):
+    def __init__(self, hold=2):
+        self.hold = hold
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server.bind(("127.0.0.1", 0))
@@ -189,7 +195,7 @@ class ByteRecorder:
             return
         self.accepted += 1
         try:
-            connection.settimeout(2)
+            connection.settimeout(self.hold)
             while True:
                 chunk = connection.recv(4096)
                 if not chunk:
@@ -207,7 +213,7 @@ class ByteRecorder:
     def __exit__(self, *exception):
         # The refused dial closes its socket, so the read loop ends on its own; the bound
         # only matters when the dial never reached this listener at all.
-        self.thread.join(5)
+        self.thread.join(max(5, self.hold + 2))
         self.server.close()
 
 
@@ -594,6 +600,45 @@ def check_tls_handshake_timeout(module, port):
         )
 
 
+def check_silent_tls_handshake(module):
+    """A real loopback TLS listener that stays silent is cut at the request deadline.
+
+    `check_tls_handshake_timeout` uses a fake connection that raises ssl.SSLError at a
+    chosen offset. Here the real `CheckedHTTPSConnection` dials a loopback listener that
+    accepts the TCP connection, receives the TLS ClientHello and never answers, so the
+    actual handshake blocks until the deadline ends it with the shared timeout message.
+    """
+    budget = 1.0
+    original_timeout = module.DOH_TIMEOUT_SECONDS
+    module.DOH_TIMEOUT_SECONDS = budget
+    try:
+        with ByteRecorder(hold=budget + 5) as listener:
+            origin = f"https://127.0.0.1:{listener.port}"
+            with with_origin(origin):
+                elapsed, error, result = timed(module, f"{origin}/dns-query")
+    finally:
+        module.DOH_TIMEOUT_SECONDS = original_timeout
+    expect(error is None, "a silent TLS listener is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "a silent TLS listener is an error result", json.dumps(result)[:200])
+    expect(
+        result.get("error") == f"DoH request exceeded {budget} seconds",
+        "a silent TLS handshake ends with the shared timeout message",
+        repr(result.get("error")),
+    )
+    expect(
+        listener.accepted == 1,
+        "the silent TLS listener accepts the TCP connection",
+        f"{listener.accepted} connections",
+    )
+    expect(
+        listener.received[:1] == b"\x16",
+        "the silent TLS listener receives the TLS ClientHello",
+        repr(listener.received[:16]),
+    )
+    expect(elapsed < 4, "the silent TLS handshake ends at the deadline, not later", f"{elapsed:.2f}s")
+
+
 class FakeSock:
     """The socket surface `doh_test` touches after a connection is up."""
 
@@ -893,6 +938,7 @@ def main():
         check_literal_not_resolved(module, port, fixture)
         check_tls_failure(module, port)
         check_tls_handshake_timeout(module, port)
+        check_silent_tls_handshake(module)
         check_incomplete_body_deadline(module, port)
         check_complete_body_deadline(module, port)
         check_post_handshake_error_deadline(module, port)

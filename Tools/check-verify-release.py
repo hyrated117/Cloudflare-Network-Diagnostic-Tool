@@ -103,6 +103,11 @@ VERIFICATION_JOBS = (
     "Verify published assets",
     "Verify published assets (Windows)",
 )
+# The step in each verification job that proves it judged the release by the rules the
+# tag shipped with, rather than by whatever the workflow ref carries. The audit reads
+# the jobs' steps and requires this step to have concluded `success`, so a verifier run
+# that never checked out the tag cannot count as having verified the bytes.
+CHECKOUT_STEP = "Checkout the verifier at the release tag"
 RUNNING_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")
 RUN_TITLE_PREFIX = "Verify release "
 API = "https://api.github.com/repos/{repo}"
@@ -402,6 +407,7 @@ def verification_jobs_passed(repo, run, token=None, read=None):
             "list, so no release was judged"
         )
     conclusions = {}
+    checkouts = {}
     for job in jobs:
         if not isinstance(job, dict):
             continue
@@ -410,7 +416,24 @@ def verification_jobs_passed(repo, run, token=None, read=None):
             conclusions[name] = str(job.get("conclusion") or "") or str(
                 job.get("status") or "not concluded"
             )
-    return all(conclusions.get(name) == "success" for name in VERIFICATION_JOBS)
+            # The run counts as verified only when the job actually checked out the
+            # release tag's own rules. A step missing or not successful means the job
+            # never applied the tag's checkout, so its green conclusion is not proof.
+            steps = job.get("steps")
+            checkouts[name] = any(
+                isinstance(step, dict)
+                and str(step.get("name") or "") == CHECKOUT_STEP
+                and (
+                    str(step.get("conclusion") or "")
+                    or str(step.get("status") or "")
+                )
+                == "success"
+                for step in (steps if isinstance(steps, list) else [])
+            )
+    return all(
+        conclusions.get(name) == "success" and checkouts.get(name, False)
+        for name in VERIFICATION_JOBS
+    )
 
 
 def verified_runs(repo, runs, token=None, read=None):

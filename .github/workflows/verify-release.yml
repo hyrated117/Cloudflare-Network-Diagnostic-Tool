@@ -140,6 +140,12 @@ jobs:
       - name: Check the published assets
         run: Tools/check-release-assets.sh "$VERSION" "dist/v${VERSION}"
 
+      # The archive GitHub serves must be the archive this tag builds. A truncated or
+      # replaced asset would still pass the checksum above if SHA256SUMS moved with it;
+      # rebuilding from the checked-out tag and comparing the file tree catches that.
+      - name: Check the published archive matches a fresh build
+        run: python Tools/check-reproducibility.py "$VERSION" "dist/v${VERSION}"
+
       # The report steps order a failure and a pass by when the verification finished,
       # not by the run id, so a later re-run of an older release can clear a newer
       # failure. It runs even when an earlier step failed, because a failed verification

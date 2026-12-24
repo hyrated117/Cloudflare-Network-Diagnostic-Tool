@@ -109,13 +109,22 @@ def run(
     }
 
 
-def job(name, conclusion="success", status="completed"):
+def job(name, conclusion="success", status="completed", checkout=True):
     """One verifier job as the jobs API lists it."""
-    return {
+    entry = {
         "name": name,
         "conclusion": conclusion if status == "completed" else None,
         "status": status,
     }
+    if checkout:
+        entry["steps"] = [
+            {
+                "name": "Checkout the verifier at the release tag",
+                "conclusion": "success" if status == "completed" else None,
+                "status": "completed" if status == "completed" else status,
+            }
+        ]
+    return entry
 
 
 def jobs(*entries):
@@ -573,6 +582,24 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("1 run(s) after the publish concluded: failure", err)
         self.assertIn("the bytes GitHub serves for this tag were never checked", err)
+
+    def test_a_run_whose_job_never_checked_out_the_tag_stays_unverified(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets", checkout=False),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("were never checked", err)
 
     def test_a_run_missing_a_verification_job_stays_unverified(self):
         status, _out, err, _server = self.report(

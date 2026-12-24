@@ -70,10 +70,11 @@ on:
 permissions:
   contents: read
   issues: write
-  # Listing a workflow's runs is a read of the Actions API, refused without this scope: the
-  # audit would fail every run with `HTTP 403` and file an issue saying no release could be
-  # read, which is the one failure that hides the releases it exists to judge.
-  actions: read
+  # Dispatching the verifier for an unverified release needs this scope, alongside the
+  # read below that lists its runs.
+  actions: write
+  # `write` covers the read this audit needs for listing runs, and the dispatch of the
+  # verifier for an unverified release.
 
 jobs:
   audit:
@@ -219,6 +220,27 @@ jobs:
           else
             echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
           fi
+
+      # A failing audit names releases with no green verification. Dispatch the verifier
+      # for each of them, so the gap the audit reports is closed without a hand-run
+      # `gh workflow run`. The audit step already printed the tag in its `FAIL: release`
+      # line, so the tags are read from that log rather than re-querying the API.
+      - name: Dispatch the verifier for unverified releases
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          tags=$(grep '^FAIL: release ' verify-release-audit.log 2>/dev/null | sed -n 's/^FAIL: release \([^ ]*\).*/\1/p' | sort -u || true)
+          if [ -z "$tags" ]; then
+            echo "No unverified release tag found in the audit log; nothing to dispatch"
+            exit 0
+          fi
+          for tag in $tags; do
+            echo "Dispatching verify-release.yml for $tag"
+            gh workflow run verify-release.yml -f tag="$tag" || echo "::warning::could not dispatch the verifier for $tag"
+          done
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
       # it. The title is the one the failure step searches for, so the next failure opens

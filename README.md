@@ -1,5 +1,7 @@
 # Cloudflare Network Diagnostic Tool 
 
+[![Verify release audit](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/actions/workflows/verify-release-audit.yml/badge.svg)](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/actions/workflows/verify-release-audit.yml)
+
 Network diagnostics over the Model Context Protocol (MCP). Two dependency-free
 stdio servers — Node.js (`server/index.js`) and Python (`server/index.py`) — expose
 the same nine tools to any MCP client, with installers that place a server and a

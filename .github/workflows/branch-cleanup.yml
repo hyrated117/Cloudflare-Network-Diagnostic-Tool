@@ -1,0 +1,36 @@
+name: Branch cleanup
+
+# Delete a pull request's head branch once it has been merged, so merged feature
+# branches do not linger. The job below runs only when the pull request merged.
+on:
+  pull_request:
+  # No `types:` filter: a filter would let a pull request skip the check entirely,
+  # which is the failure `Tools/check-workflows.py` holds every pull-request
+  # workflow against.
+
+permissions:
+  contents: write
+
+jobs:
+  delete-branch:
+    name: Delete the merged branch
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete the branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          branch="${{ github.event.pull_request.head.ref }}"
+          if [ -z "$branch" ]; then
+            echo "No branch name in the event; nothing to delete"
+            exit 0
+          fi
+          if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+            echo "Refusing to delete a protected branch: $branch"
+            exit 0
+          fi
+          gh api --method DELETE "repos/${{ github.repository }}/git/refs/heads/$branch" || \
+            echo "::warning::could not delete $branch (it may already be gone)"

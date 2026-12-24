@@ -68,6 +68,24 @@ pip install cloudflare-network-diagnostic-tool            # Python 3.8+
 Both packages install the `cloudflare-network-diagnostic-tool` command and run the
 same stdio server with no third-party dependencies.
 
+### Verify a release
+
+The verifier records each result on the tag commit and the release page. A verified
+release carries `verification-record.json` as an asset, and a short
+`**Verification:** verified` line in its body names the verification run. Check a
+release against GitHub yourself:
+
+```bash
+python3 Tools/check-release-record.py --tag v1.1.0
+```
+
+The command checks that the tag still points at the recorded commit on `main`, the
+release target matches it, the verification run's two verification jobs passed, and
+the served asset SHA-256 digests match the record. Set `GITHUB_TOKEN` to raise the API
+quota; no token is needed for a public repository. A separate macOS job
+(`verify-release-macos.yml`) also extracts each published pack, runs the POSIX
+installers and checks the generated client config on a macOS runner.
+
 ### Python installer
 
 ```bash

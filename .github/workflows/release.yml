@@ -255,7 +255,12 @@ jobs:
           gh workflow run verify-release.yml \
             --ref "$DEFAULT_BRANCH" \
             -f "tag=${RELEASE_TAG}"
-          echo "Dispatched verify-release.yml for ${RELEASE_TAG}"
+          # The macOS runner is not part of verify-release.yml's report state machine;
+          # it runs the POSIX installer handshake against the same published pair.
+          gh workflow run verify-release-macos.yml \
+            --ref "$DEFAULT_BRANCH" \
+            -f "tag=${RELEASE_TAG}"
+          echo "Dispatched verify-release.yml and verify-release-macos.yml for ${RELEASE_TAG}"
 
   publish:
     name: Publish npm and PyPI packages
@@ -318,3 +323,17 @@ jobs:
       - name: Publish PyPI package
         shell: bash
         run: python -m twine upload --skip-existing dist/*
+
+      # A package users install must be the one this job built: install both from the
+      # registries in clean environments and run the MCP handshake. Older tags predate
+      # this script, so a re-run of their publish leaves the check out.
+      - name: Verify the published registry packages
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [ -f Tools/check-registry-packages.py ]; then
+            python Tools/check-registry-packages.py --tag "$RELEASE_TAG" --attempts 3 --delay 15
+          else
+            echo "Tools/check-registry-packages.py is not in this tag's tree; skipping registry check"
+          fi

@@ -58,6 +58,19 @@ NOT_HERE = {
         "compares a published archive to a fresh build; verify-release.yml runs it "
         "against the downloaded assets on the release tag's own tree"
     ),
+    "check-registry-packages.py": (
+        "clean-installs the published npm and PyPI packages and handshakes them; "
+        "verify-release-audit.yml runs it after the release audit and release.yml's "
+        "publish job runs it for the tag it just published"
+    ),
+    "publish-verification-record.py": (
+        "writes the verification record asset, release marker and tag commit status "
+        "with gh; verify-release.yml's report job runs it after a verification"
+    ),
+    "check-release-record.py": (
+        "checks a release's verification record against the GitHub API; it is the user "
+        "command documented in README.md, not a workflow step"
+    ),
     "check-audit-runs.py": (
         "asks the Actions API for each audit's last success and its runs at the tip of "
         "main; ci.yml's validate job asks on every pull request, and "

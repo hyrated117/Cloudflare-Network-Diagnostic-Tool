@@ -30,7 +30,8 @@ passing — without a `Validate` run saying so:
 - an API read problem prints an `ERROR: ` line, not a `FAIL: release ` line, so it cannot
   read as an unverified release;
 - an invocation with no repository fails instead of judging nothing, and a negative
-  `--max-releases` fails instead of judging everything.
+  `--max-releases` fails instead of judging everything, a limit names the oldest release
+  it judged and how many it skipped, and `--all-releases` judges every older release.
 
     python3 Tools/test_check_verify_release.py
 
@@ -41,6 +42,7 @@ fakes the opener the way the other audits' self-tests do.
 import contextlib
 import importlib.util
 import io
+import json
 import pathlib
 import unittest
 import urllib.error
@@ -69,6 +71,30 @@ PUBLISHED = "2026-12-01T10:00:00Z"
 LATER = "2026-12-01T10:00:41Z"
 EARLIER = "2026-12-01T09:59:59Z"
 RED_THEN_GREEN = "2026-12-01T10:05:00Z"
+TAG_COMMIT = "a" * 40
+ARCHIVE_SHA = "1" * 64
+SUMS_SHA = "2" * 64
+
+
+def default_record(tag, **overrides):
+    """A verification record marker body that matches the default release."""
+    record = {
+        "schema": 1,
+        "tag": tag,
+        "tag_commit": TAG_COMMIT,
+        "rules_commit": TAG_COMMIT,
+        "target_commitish": "main",
+        "verified": True,
+        "verified_at": PUBLISHED,
+        "verification_run": "https://github.com/o/r/actions/runs/9",
+        "verification_run_id": "9",
+        "assets": {
+            "mcp-installer-pack.tar.gz": {"sha256": ARCHIVE_SHA},
+            "SHA256SUMS": {"sha256": SUMS_SHA},
+        },
+    }
+    record.update(overrides)
+    return record
 
 
 def release(
@@ -77,14 +103,33 @@ def release(
     draft=False,
     prerelease=False,
     url=None,
+    body=None,
+    assets=None,
+    target="main",
+    record_overrides=None,
 ):
     """One release as the API lists it, in the fields this audit reads."""
+    record = default_record(tag, **(record_overrides or {}))
+    if body is None:
+        body = (
+            "Release notes\n\n<!-- verify-release-record: "
+            + json.dumps(record, sort_keys=True, separators=(",", ":"))
+            + " -->\n"
+        )
+    if assets is None:
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
+            {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
+        ]
     return {
         "tag_name": tag,
         "published_at": published,
         "draft": draft,
         "prerelease": prerelease,
         "html_url": url or f"https://github.com/o/r/releases/tag/{tag}",
+        "body": body,
+        "assets": assets,
+        "target_commitish": target,
     }
 
 
@@ -148,6 +193,14 @@ class Server:
         for fragment, payload in self.answers:
             if fragment in path:
                 return payload
+        if "/git/ref/tags/" in path:
+            return {"object": {"sha": TAG_COMMIT, "type": "commit"}}
+        if "/git/tags/" in path:
+            return {"object": {"sha": TAG_COMMIT, "type": "commit"}}
+        if "/compare/main..." in path:
+            return {"status": "behind"}
+        if "/git/ref/heads/" in path:
+            return {"object": {"sha": "c" * 40, "type": "commit"}}
         raise AssertionError(f"unexpected read: {path}")
 
 
@@ -686,6 +739,127 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(["/releases?per_page=100&page=1"], server.asked)
 
 
+class RecordChecks(Audit, unittest.TestCase):
+    """The verification record must match the current tag, target and served assets."""
+
+    def test_a_replaced_asset_fails_the_audit(self):
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": "sha256:" + "9" * 64},
+            {"name": "SHA256SUMS", "digest": "sha256:" + SUMS_SHA},
+        ]
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(assets=assets))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("asset replaced after verification", err)
+        self.assertIn("FAIL: release v1.0.1", err)
+
+    def test_a_release_without_a_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(body="Notes only\n"))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("no verification record", err)
+
+    def test_a_tag_that_moved_after_the_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/tags/v1.0.1",
+                    {"object": {"sha": "b" * 40, "type": "commit"}},
+                ),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("tag moved", err)
+
+    def test_a_tag_commit_not_on_main_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/compare/main...", {"status": "ahead"}),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("not on main", err)
+
+    def test_a_release_target_on_another_commit_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                (
+                    "/releases",
+                    releases(
+                        release(
+                            target="release-1.2",
+                            record_overrides={"target_commitish": "release-1.2"},
+                        )
+                    ),
+                ),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/heads/release-1.2",
+                    {"object": {"sha": "b" * 40, "type": "commit"}},
+                ),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("does not match tag commit", err)
+
+    def test_a_release_target_that_changed_since_the_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(target="release-1.2"))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("release target changed from 'main' to 'release-1.2'", err)
+
+    def test_a_rules_commit_that_is_not_the_tag_commit_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(record_overrides={"rules_commit": "b" * 40}))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("rules commit", err)
+
+    def test_a_record_without_a_verification_run_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(record_overrides={"verification_run": ""}))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("names no verification run", err)
+
+    def test_an_annotated_tag_is_peeled_and_accepted(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/tags/v1.0.1",
+                    {"object": {"sha": "c" * 40, "type": "tag"}},
+                ),
+                ("/git/tags/", {"object": {"sha": TAG_COMMIT, "type": "commit"}}),
+            ]
+        )
+        self.assertEqual(0, status, err)
+        self.assertIn("ok release v1.0.1", out)
+
+
 class Limit(Audit, unittest.TestCase):
     """`--max-releases`, and what it leaves unjudged."""
 
@@ -711,6 +885,60 @@ class Limit(Audit, unittest.TestCase):
         self.assertIn("--max-releases takes a whole number of releases, not -1", err)
         self.assertEqual([], server.asked)
         self.assertEqual("", out)
+
+    def test_the_limit_says_what_it_left_unjudged_and_names_the_oldest_it_read(self):
+        answers = [
+            (
+                "/releases",
+                releases(release("v1.1.0"), release("v1.0.0", "2026-11-01T09:00:00Z")),
+            ),
+            ("/runs", runs(run(tag="v1.1.0"))),
+        ]
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r", "--max-releases", "1")
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertIn(
+            "note: judged the newest 1 of 2 published release(s); 1 older "
+            "release(s) were not judged; the oldest judged release is v1.1.0",
+            out,
+        )
+        self.assertIn("--all-releases", out)
+        # The skipped tag is not named: the note reports the coverage, not the holes.
+        self.assertNotIn("v1.0.0", out)
+
+    def test_all_releases_judges_older_releases_past_the_default(self):
+        # Newest first, as the API lists them: index 10 is the oldest release, and only
+        # it lacks a green run. The default limit of ten never reaches it.
+        entries = []
+        answers = [("/releases", None)]
+        for index in range(11):
+            tag = f"v1.0.{10 - index}"
+            published = f"2026-11-{11 - index:02d}T09:00:00Z"
+            entries.append(release(tag, published))
+            answers.append(
+                (
+                    f"created=%3E%3D{published[:10]}",
+                    runs() if index == 10 else runs(run(LATER, tag=tag)),
+                )
+            )
+        answers[0] = ("/releases", releases(*entries))
+
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r")
+        )
+        self.assertEqual(0, status, err)
+        self.assertIn("note: judged the newest 10 of 11 published release(s)", out)
+        self.assertIn("the oldest judged release is v1.0.1", out)
+
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r", "--all-releases")
+        )
+        self.assertEqual(1, status)
+        self.assertIn("FAIL: release v1.0.0", err)
+        self.assertNotIn("FAIL: release v1.0.1", err)
+        self.assertNotIn("note:", out)
 
 
 class Pages(Audit, unittest.TestCase):

@@ -58,8 +58,10 @@ The list is newest first, and `--max-releases` (ten by default) keeps the audit 
 of requests: each release costs one runs read, plus a jobs read for each non-success run
 newer than the newest successful workflow conclusion, and a repository with a hundred
 releases would make the audit slow enough to be dropped rather than fixed. Releases past
-the limit are not judged, which the report says rather than leaving the reader to assume
-they were.
+the limit are not judged, and the report says how many it skipped and which release is
+the oldest it judged, rather than leaving the reader to assume they were covered. The
+Sunday scheduled run and `--all-releases` judge the whole history, so an old release
+whose green run was deleted is still checked again.
 
 A read that fails fails the audit. A run that cannot say whether a release was verified has
 not judged it, and exiting zero would claim something it never saw. The retry, the
@@ -74,7 +76,7 @@ and on demand, and files an issue when it fails; `Tools/test_check_verify_releas
 these rules offline, with the shapes the API returns.
 
 Usage:
-    python Tools/check-verify-release.py [--repo owner/name] [--max-releases 10]
+    python Tools/check-verify-release.py [--repo owner/name] [--max-releases 10 | --all-releases]
 """
 
 import argparse
@@ -119,6 +121,19 @@ TIMEOUT = 30
 # capped answer cannot prove that no run for the tag exists on a page not read.
 PAGE_SIZE = 100
 MAX_PAGES = 10
+RECORD_MARKER = re.compile(r"<!--\s*verify-release-record:\s*(\{.*?\})\s*-->")
+RECORD_ASSETS = ("mcp-installer-pack.tar.gz", "SHA256SUMS")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normalize_digest(value):
+    """A release asset digest as bare lower-case hex, or '' when it is not one."""
+    text = str(value or "").strip().lower()
+    if text.startswith("sha256:"):
+        text = text[len("sha256:") :]
+    return text if HEX64.match(text) else ""
+
+
 # How many published releases are judged unless `--max-releases` says otherwise. Each one
 # costs a runs read, so a hundred releases would make the audit slow enough to be dropped
 # rather than read; the newest are the ones a reader can still act on.
@@ -141,6 +156,9 @@ class Release(NamedTuple):
     published: datetime
     url: str
     prerelease: bool
+    body: str = ""
+    assets: tuple = ()
+    target: str = ""
 
 
 class Run(NamedTuple):
@@ -154,11 +172,16 @@ class Run(NamedTuple):
 
 
 class Verdict(NamedTuple):
-    """One release, the runs that could belong to it, and the one that verified it."""
+    """One release, the runs that could belong to it, and the one that verified it.
+
+    `problem` is set when a green run exists but the release's verification record does
+    not match the current tag, target, run or served assets; `winner` is then `None`.
+    """
 
     release: Release
     runs: tuple
     winner: Optional[Run]
+    problem: str = ""
 
 
 def support(tool=RULESET_AUDIT):
@@ -306,12 +329,23 @@ def releases(repo, token=None, read=None):
                     f"({entry.get('published_at') or 'none'}), so whether a run came "
                     "after it cannot be measured"
                 )
+            assets = tuple(
+                (
+                    str(asset.get("name") or ""),
+                    normalize_digest(asset.get("digest")),
+                )
+                for asset in (entry.get("assets") or [])
+                if isinstance(asset, dict)
+            )
             found.append(
                 Release(
                     tag,
                     moment,
                     str(entry.get("html_url") or ""),
                     bool(entry.get("prerelease")),
+                    str(entry.get("body") or ""),
+                    assets,
+                    str(entry.get("target_commitish") or ""),
                 )
             )
         if len(answer) < PAGE_SIZE:
@@ -490,31 +524,140 @@ def judge(release, runs, verified=None):
     return Verdict(release, tuple(runs), winner)
 
 
-def audit(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
-    """(verdicts, problems); a failed release read leaves the other verdicts intact.
+def tag_commit_of(repo, tag, token, read):
+    """The commit SHA a tag points at, peeling an annotated tag object."""
+    ref = read(repo, f"/git/ref/tags/{tag}", token)
+    obj = ref.get("object") if isinstance(ref, dict) else None
+    if not isinstance(obj, dict) or not obj.get("sha"):
+        raise ReadError(f"tag {tag} has no ref object")
+    sha = str(obj["sha"])
+    if obj.get("type") == "tag":
+        tag_obj = read(repo, f"/git/tags/{sha}", token)
+        inner = tag_obj.get("object") if isinstance(tag_obj, dict) else None
+        if not isinstance(inner, dict) or inner.get("type") != "commit":
+            raise ReadError(f"tag {tag} does not peel to a commit")
+        sha = str(inner.get("sha") or "")
+    elif obj.get("type") != "commit":
+        raise ReadError(f"tag {tag} points at a {obj.get('type')!r}, not a commit")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ReadError(f"tag {tag} resolved to no commit SHA")
+    return sha
+
+
+def record_problem(repo, release, token, read):
+    """Why the release's verification record does not match GitHub's current state."""
+    matches = RECORD_MARKER.findall(release.body or "")
+    if not matches:
+        return "the release has no verification record (re-run the verifier for this tag)"
+    if len(matches) > 1:
+        return "the release body carries more than one verification record marker"
+    try:
+        record = json.loads(matches[0])
+    except ValueError as error:
+        return f"the verification record marker is not valid JSON: {error}"
+    if not isinstance(record, dict):
+        return "the verification record is not a JSON object"
+    if record.get("schema") != 1:
+        return f"record schema is {record.get('schema')!r}, expected 1"
+    if record.get("tag") != release.tag:
+        return f"record names tag {record.get('tag')!r}, not {release.tag!r}"
+    if record.get("verified") is not True:
+        return "record does not say the release was verified"
+
+    recorded_assets = record.get("assets") if isinstance(record.get("assets"), dict) else {}
+    served = dict(release.assets)
+    for name in RECORD_ASSETS:
+        entry = recorded_assets.get(name)
+        recorded = normalize_digest(
+            entry.get("sha256") if isinstance(entry, dict) else entry
+        )
+        if not recorded:
+            return f"record has no SHA-256 digest for {name}"
+        if name not in served:
+            return f"release has no {name} asset"
+        current = served[name]
+        if not current:
+            return f"release asset {name} has no SHA-256 digest to compare"
+        if current != recorded:
+            return (
+                f"{name} digest is {current}, record says {recorded}: asset replaced "
+                "after verification"
+            )
+
+    recorded_commit = str(record.get("tag_commit") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", recorded_commit):
+        return "record has no valid tag_commit"
+    current_commit = tag_commit_of(repo, release.tag, token, read)
+    if current_commit != recorded_commit:
+        return (
+            f"tag moved: record names {recorded_commit}, the tag now points at "
+            f"{current_commit}"
+        )
+    rules_commit = str(record.get("rules_commit") or "")
+    if rules_commit != current_commit:
+        return f"record rules commit {rules_commit!r} is not the tag commit {current_commit}"
+
+    compare = read(repo, f"/compare/main...{current_commit}", token)
+    status = compare.get("status") if isinstance(compare, dict) else None
+    if status not in ("behind", "identical"):
+        return f"tag commit {current_commit} is not on main (compare status {status!r})"
+
+    target = release.target
+    recorded_target = str(record.get("target_commitish") or "")
+    if recorded_target and target and recorded_target != target:
+        return f"release target changed from {recorded_target!r} to {target!r}"
+    target = target or recorded_target
+    if target not in (release.tag, current_commit, "main"):
+        if re.fullmatch(r"[0-9a-f]{40}", target):
+            return f"release target {target} does not match tag commit {current_commit}"
+        ref = read(repo, f"/git/ref/heads/{target}", token)
+        obj = ref.get("object") if isinstance(ref, dict) else None
+        if not obj or obj.get("sha") != current_commit:
+            return f"release target {target!r} does not match tag commit {current_commit}"
+
+    run_url = str(record.get("verification_run") or "")
+    if not re.search(r"/actions/runs/\d+", run_url):
+        return "record names no verification run"
+    return ""
+
+
+def audit_full(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
+    """(verdicts, problems, judged, total); a failed release read leaves the other verdicts intact.
 
     The reader is a parameter so the self-test can hand it an answer without the network,
-    and so the same function can judge a repository other than this one.
+    and so the same function can judge a repository other than this one. `max_releases`
+    of `None` judges every published release; `total` is how many published releases the
+    API listed, so the report can say what a limit left unjudged.
     """
-    if max_releases < 0:
+    if max_releases is not None and max_releases < 0:
         return [], [
             f"--max-releases takes a whole number of releases, not {max_releases}"
-        ]
+        ], 0, 0
     read = read or api
     try:
-        found = releases(repo, token, read)[:max_releases]
+        every = releases(repo, token, read)
     except ReadError as error:
-        return [], [str(error)]
+        return [], [str(error)], 0, 0
+    found = every if max_releases is None else every[:max_releases]
     verdicts = []
     problems = []
     for release in found:
         try:
             runs = runs_after(repo, release.published, release.tag, token, read)
-            verdicts.append(
-                judge(release, runs, verified_runs(repo, runs, token, read))
-            )
+            verdict = judge(release, runs, verified_runs(repo, runs, token, read))
+            if verdict.winner is not None:
+                problem = record_problem(repo, release, token, read)
+                if problem:
+                    verdict = Verdict(release, verdict.runs, None, problem)
+            verdicts.append(verdict)
         except ReadError as error:
             problems.append(str(error))
+    return verdicts, problems, len(found), len(every)
+
+
+def audit(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
+    """Judge releases in range; the two-value form callers and tests already use."""
+    verdicts, problems, _judged, _total = audit_full(repo, token, max_releases, read)
     return verdicts, problems
 
 
@@ -533,20 +676,31 @@ def dispatch_hint(tag):
     return f"gh workflow run {VERIFIER} -f tag={tag}"
 
 
-def report(repo, verdicts, problems):
+def report(repo, verdicts, problems, total=None, judged=None):
     """Print every verdict and the summary; return the exit status.
 
     A `FAIL: release ` line goes to stderr for each unverified release, which is what
     the workflow's issue counts; an API read problem goes to stderr as `ERROR: ` instead,
     so a failed read cannot look like an unverified release. The passes and the summary
     go to stdout, so a green run still names the releases it judged rather than only
-    saying nothing failed.
+    saying nothing failed. When `total` is larger than the number judged, a `note:` line
+    names the oldest judged release and says how many older releases were left out.
     """
     verified = 0
     unverified = []
     for verdict in verdicts:
         release = verdict.release
-        if verdict.winner is not None:
+        if verdict.problem:
+            unverified.append(release.tag)
+            print(
+                f"FAIL: release {release.tag} (published "
+                f"{release.published.strftime(STAMP)}) has a verification record that "
+                f"does not match the release: {verdict.problem}; run "
+                f"`{dispatch_hint(release.tag)}` so the verifier records the current tag "
+                f"and assets ({release.url or 'no release url'})",
+                file=sys.stderr,
+            )
+        elif verdict.winner is not None:
             verified += 1
             if verdict.winner.conclusion == "success":
                 line = (
@@ -576,6 +730,20 @@ def report(repo, verdicts, problems):
             )
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)
+    if total is not None and judged is not None and total > judged:
+        skipped = total - judged
+        oldest = verdicts[-1].release if verdicts else None
+        covered = (
+            f"; the oldest judged release is {oldest.tag} (published "
+            f"{oldest.published.strftime(STAMP)})"
+            if oldest is not None
+            else "; no release was judged"
+        )
+        print(
+            f"note: judged the newest {judged} of {total} published release(s); "
+            f"{skipped} older release(s) were not judged{covered}. Run with "
+            "--all-releases to judge every release; the Sunday scheduled run does."
+        )
     if unverified:
         print(
             f"{len(unverified)} of {len(verdicts)} published release(s) in {repo} have no "
@@ -608,6 +776,11 @@ def main(argv=None):
             f"(default {DEFAULT_MAX_RELEASES})"
         ),
     )
+    parser.add_argument(
+        "--all-releases",
+        action="store_true",
+        help="judge every published release, not only the newest --max-releases",
+    )
     args = parser.parse_args(argv)
 
     if not args.repo:
@@ -618,8 +791,11 @@ def main(argv=None):
         )
         return 1
     token = os.environ.get("GITHUB_TOKEN") or None
-    verdicts, problems = audit(args.repo, token, args.max_releases)
-    return report(args.repo, verdicts, problems)
+    max_releases = None if args.all_releases else args.max_releases
+    verdicts, problems, judged, total = audit_full(
+        args.repo, token, max_releases
+    )
+    return report(args.repo, verdicts, problems, total, judged)
 
 
 if __name__ == "__main__":

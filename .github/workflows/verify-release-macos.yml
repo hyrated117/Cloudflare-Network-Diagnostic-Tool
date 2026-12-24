@@ -1,0 +1,97 @@
+name: Verify release (macOS)
+
+# The verifier's Linux job handshakes the POSIX installers and its Windows job the
+# PowerShell installers. Neither sees macOS paths, permissions or shell behavior, so this
+# workflow checks the same published bytes on a macOS runner: it extracts the pack, runs
+# Tools/check-installers.py against the extracted tree (both POSIX installers, the Python
+# installer and the Node CLI when available), and requires the generated server and client
+# configs to point at a server that answers the initialize handshake.
+#
+# release.yml dispatches this next to verify-release.yml because GitHub suppresses the
+# `release: published` event for a release its own token created. A manual dispatch names
+# a published tag and runs the workflow from the default branch, while the checkout below
+# takes the rules from the release tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published tag to verify on macOS (for example, v1.2.3)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-release-macos-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify-macos:
+    name: Verify published assets (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # `gh release download` reads the release with this token; read access is enough.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Validate the tag before checkout uses it as a git ref; a dispatch input is text a
+      # person can type and `gh` reads a leading `-` as an option.
+      - name: Resolve the version
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: ${RELEASE_TAG} (expected vMAJOR.MINOR.PATCH with no suffix)" >&2
+            exit 1
+          fi
+          echo "VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+          echo "Verifying published release ${RELEASE_TAG} on macOS"
+
+      # The release contract comes from the tag being verified, not from the branch the
+      # workflow was dispatched on.
+      - name: Checkout the verifier at the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Both assets by name: the checksum is applied to the pair, and a release missing
+      # either one is already broken.
+      - name: Download the published assets
+        shell: bash
+        run: |
+          mkdir -p "dist/v${VERSION}"
+          gh release download "$RELEASE_TAG" \
+            --pattern mcp-installer-pack.tar.gz \
+            --pattern SHA256SUMS \
+            --dir "dist/v${VERSION}"
+          ls -l "dist/v${VERSION}"
+
+      # The checksum must cover these bytes, the archive must be stamped with the tag's
+      # version, and the extracted tree is the one the installers run against.
+      - name: Extract the pack and check the archive
+        shell: bash
+        run: |
+          python3 Tools/check-archive.py "dist/v${VERSION}/mcp-installer-pack.tar.gz" \
+            --expect-checksum --expect-version "$VERSION" --extract-to dist/pack
+
+      # Runs the POSIX installers, the Python installer, and the Node CLI when Node is
+      # present, then checks each generated server and client config for a launchable
+      # server and the initialize handshake. This is where macOS path, permission and
+      # shell problems show up that Linux and Windows runners never see.
+      - name: Handshake the packaged POSIX installers
+        shell: bash
+        run: python3 Tools/check-installers.py --installers-root dist/pack

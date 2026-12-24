@@ -402,10 +402,21 @@ release this repository cuts never reached `verify-release.yml` on its own, and 
 finished with the served bytes unchecked until one was dispatched by hand. The publishing
 job therefore asks for the verification itself, in a step after the one that publishes,
 with `actions: write` on the token `gh workflow run` needs and on the default branch, so
-the verifier is the current one rather than the copy the tag was cut with. Every way of
-losing that is silent: no step at all, a step naming another workflow, one that passes no
-tag, one placed ahead of the publish, one on the tag's own copy, or a job that grants no
-`actions: write`, which the API refuses with a 403 the release never reads.
+the workflow and its reporter are current rather than the copy the tag was cut with; the
+verifier's two verification jobs then check out the release tag, so the release is judged
+by the rules it shipped with. Every way of losing that is silent: no step at all, a step
+naming another workflow, one that passes no tag, one placed ahead of the publish, one on
+the tag's own copy of the workflow, or a job that grants no `actions: write`, which the
+API refuses with a 403 the release never reads.
+
+Verification tag rules: each verification job in `verify-release.yml` must validate the
+tag before it is used as a git ref and check out `refs/tags/RELEASE_TAG`, so the release
+contract comes from the tag itself. A release's archive ships the tools and installers it
+was cut with; judging v1.0.1 or v1.0.2 by a later nine-tool contract failed them for work
+they never contained. The workflow and its reporter still run from the dispatch ref, so
+reporting fixes reach old releases. A missing checkout, a checkout of another ref, a
+second checkout off the tag, a checkout before the tag format check, or a check command
+before the tag checkout fails the rule.
 
 Both workflow spellings GitHub accepts are read (`.yml` and `.yaml`), and every generic
 rule — timeouts, pins, line continuations — runs over all of them, so a file renamed to
@@ -646,6 +657,10 @@ VERIFY_CHECKS = {
 VERIFY_STATE_SOURCE = 'source <(printf "%s\\n" "$VERIFY_STATE")'
 VERIFY_ASSET_ID = "served_asset_id"
 VERIFY_TAG_CHECK = 'if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then'
+# The ref each verification job checks out, so the release contract comes from the tag
+# being verified rather than from the branch the workflow was dispatched on. Full
+# `refs/tags/` keeps a branch with the same name from standing in for the release tag.
+VERIFY_RULES_REF = "refs/tags/${{ env.RELEASE_TAG }}"
 VERIFY_READ_FAILURE = "issue_has_current_failure"
 VERIFY_ASSET_RECHECK = "served_assets_unchanged"
 VERIFY_RECHECK_REPORT = "recheck_served_assets_for_report"
@@ -1738,11 +1753,11 @@ def issue_guard_problems(script, who, source, action):
 
 
 # The cap a reporter that writes its own body applies to what it quotes, pinned as the three
-# lines it is. `Tools/cap-issue-body.sh` keeps the first lines of the output, each cut to a
-# width, and says what it left out, because a body past 65,536 characters is refused with a
-# 422 and `gh issue create` then files nothing at all. The guard is part of the pin: a
-# failed checkout leaves no script, and the step that reports that failure must still file a
-# body. The ruleset and main-health audits' bodies are composed in
+# lines it is. `Tools/cap-issue-body.sh` keeps the output's first lines and its last, keeps
+# both ends of a line past its width, and says what it left out, because a body past 65,536
+# characters is refused with a 422 and `gh issue create` then files nothing. The guard is
+# part of the pin: a failed checkout leaves no script, and the step that reports that failure
+# must still file a body. The ruleset and main-health audits' bodies are composed in
 # `Tools/ruleset-audit-issue.sh`
 # and `Tools/main-health-issue.sh`, which apply the same cap, and their self-tests hold them
 # there.
@@ -3212,7 +3227,7 @@ def check_release_dispatch(label, data):
     it until one was dispatched by hand. The dispatch is part of publishing, and each way
     of losing it is silent — no step at all, a step naming another workflow, one without
     the tag, one ahead of the publish (no release to read yet), one on the tag's own copy
-    of the verifier (a check fixed later never applies), or a job without `actions:
+    of the workflow (workflow and reporter fixes never apply), or a job without `actions:
     write`, which the API refuses with a 403 the release does not read.
     """
     problem, dispatch = find_release_dispatch(label, data)
@@ -3246,8 +3261,8 @@ def check_release_dispatch(label, data):
     ):
         problem = (
             f"{label}: the dispatch does not name the default branch; on the tag it "
-            "would run the verifier the tag was cut with, so a fix to it never reaches "
-            "a release already published"
+            "would run the workflow the tag was cut with, so workflow and reporter "
+            "fixes never reach a release already published"
         )
     elif not any(earlier < index for earlier in publishes):
         problem = (
@@ -3333,6 +3348,69 @@ def creation_path_ok(path, creates):
     return "rebuild_failure_marker" in replace_guard
 
 
+def verify_rules_checkout_problem(label, job_name, steps):
+    """Why a verification job would not run the release tag's own rules, or None.
+
+    A release is judged by the rules its tag shipped with. Its archive carries the
+    installers and tool set of that release, so running today's checker against v1.0.1
+    fails it for work added later. Every checkout in the job must therefore check out
+    `VERIFY_RULES_REF`; the tag must be validated before the first checkout uses it as a
+    git ref; and no verification command may run before that checkout has put the tag's
+    tools in place. The reporter runs separately from the dispatch ref, so its fixes
+    still apply to old releases.
+    """
+    checkouts = [
+        index
+        for index, step in enumerate(steps)
+        if isinstance(step, dict)
+        and str(step.get("uses") or "").split("@", 1)[0].strip().lower()
+        == "actions/checkout"
+    ]
+    if not checkouts:
+        return (
+            f"{label}: job {job_name!r} has no actions/checkout step, so its "
+            "verification commands cannot come from the release tag's own rules"
+        )
+    for index in checkouts:
+        settings = steps[index].get("with")
+        ref = settings.get("ref") if isinstance(settings, dict) else None
+        if ref != VERIFY_RULES_REF:
+            return (
+                f"{label}: job {job_name!r} checks out {ref!r} instead of "
+                f"{VERIFY_RULES_REF!r}; the verification rules must come from the "
+                "release tag itself, so an old release is not judged by checks added "
+                "after its tag was cut"
+            )
+    first = checkouts[0]
+    validated = [
+        index
+        for index, step in enumerate(steps[:first])
+        if isinstance(step, dict)
+        and VERIFY_TAG_CHECK in str(step.get("run") or "")
+        and re.search(r"(?m)^\s*exit\s+1\s*$", str(step.get("run") or ""))
+        and actions_expression(step.get("if")) in ("", "success()")
+    ]
+    if not validated:
+        return (
+            f"{label}: job {job_name!r} checks out the release tag before validating "
+            "it as vMAJOR.MINOR.PATCH; validate the tag before using it as a ref"
+        )
+    checks = VERIFY_CHECKS.get(job_name, ())
+    early_checks = [
+        step
+        for step in steps[:first]
+        if isinstance(step, dict)
+        and any(runs_script_path(str(step.get("run") or ""), check) for check in checks)
+    ]
+    if early_checks:
+        return (
+            f"{label}: job {job_name!r} runs a verification check before checking out "
+            "the release tag, so the rules would come from the workflow ref instead of "
+            "the tag"
+        )
+    return None
+
+
 def check_verify_report(label, data):
     """`verify-release.yml` must report a failed verification in an issue.
 
@@ -3363,6 +3441,14 @@ def check_verify_report(label, data):
     audit reads those job names from the jobs API and compares the run's `display_title`
     with the tag, so a rename or another run name would make verified bytes read as
     unchecked.
+
+    The verification rules must come from the release tag itself. Each verification job
+    validates `RELEASE_TAG` before using it as a git ref and checks out
+    `VERIFY_RULES_REF`; every checkout in the job must be that tag, and no verification
+    command may run before the tag checkout. This is what lets v1.0.1 and v1.0.2 pass:
+    their archives ship the five-tool installers of their own tags, so today's nine-tool
+    checker would fail them for work added after the tags were cut. The workflow and its
+    reporter still run from the dispatch ref, so reporting fixes apply to old releases.
 
     The report names the tag, so `tag` is the one input a dispatch has to carry: an optional
     input lets a dispatch start with none, verify nothing and file an issue naming no
@@ -3473,6 +3559,9 @@ def check_verify_report(label, data):
                 "assets can clear a failure on their replacement"
             )
         steps = [step for step in vjob.get("steps") or () if isinstance(step, dict)]
+        problem = verify_rules_checkout_problem(label, verifier, steps)
+        if problem:
+            return fail(problem)
         stamp_positions = [
             i for i, step in enumerate(steps)
             if step.get("id") == "verified_at"
@@ -8068,7 +8157,11 @@ RECHECKS = {
     "ci.yml": {
         "test_pre_push.py": (
             "re-runs the read on Windows, where the fault was, since the suite runs on Linux"
-        )
+        ),
+        "test_doh_peer_check.py": (
+            "re-runs the TLS handshake timeout path on Windows, where the race "
+            "occurs, since the suite runs on Linux"
+        ),
     },
 }
 # A file no workflow can run: the skip is a decision rather than a claim about a step

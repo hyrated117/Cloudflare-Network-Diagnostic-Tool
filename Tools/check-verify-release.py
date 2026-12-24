@@ -39,12 +39,14 @@ assets are downloadable by anyone who asks, which is the whole reason the verifi
 A release is judged from the day it was published, with no exemption list, because an
 exemption is a hole nobody re-reads: a release older than this audit that has no
 verification run is a real unverified release, and the fix is to dispatch the verifier for
-its tag (the workflow checks out the default branch, so the current verifier applies to a
-release cut before a fix).
+its tag (the workflow runs from the default branch so its reporter stays current, and its
+verification jobs check out the release tag so the release is judged by the rules it
+shipped with).
 
 The tag is not compared with the run's ref. The verifier is dispatched on the default
 branch on purpose, so a release's verification run carries `refs/heads/main` rather than
-the tag; matching them would report every release this repository verifies itself. Instead
+the tag while its verification jobs check out the tag; matching the run ref with the tag
+would report every release this repository verifies itself. Instead
 the workflow sets `run-name` to `Verify release <tag>`, and the API returns that exact
 value as `display_title`; a run counts only when its display title matches the release
 tag. That binds a run to the release it inspected. It must also have been created at or
@@ -320,10 +322,12 @@ def run_title(tag):
 def runs_after(repo, published, tag, token=None, read=None):
     """Every run of the verifier for `tag` placed at or after `published`.
 
-    The verifier is dispatched on the default branch, so its ref is never the tag; its
-    top-level `run-name` carries the exact tag and the API returns it as `display_title`.
-    The API's `created` filter is a request, not a promise — the returned runs are compared
-    with the publish time again, so a run answered for an earlier release is not counted.
+    The verifier is dispatched on the default branch so the workflow and its reporter stay
+    current; its verification jobs then check out the release tag for that release's rules.
+    Its top-level `run-name` carries the exact tag and the API returns it as
+    `display_title`. The API's `created` filter is a request, not a promise — the returned
+    runs are compared with the publish time again, so a run answered for an earlier release
+    is not counted.
     A run whose display title names another tag is not proof for this release.
     """
     read = read or api

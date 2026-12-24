@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-network-diagnostic-tool-server",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Node.js MCP server for Cloudflare Network Diagnostic Tool",
   "type": "module",
   "bin": {
@@ -25,10 +25,10 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0.git",
+    "url": "git+https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool.git",
     "directory": "server"
   },
-  "homepage": "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0#readme",
+  "homepage": "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool#readme",
   "engines": {
     "node": ">=18.0.0"
   }

@@ -67,8 +67,9 @@ A tool that completes but fails returns a normal result with
   `record_type must be 'MX', 'NS', 'SOA' or 'TXT'` before any lookup.
 - A `record_type` result carries `recordType` and a `records` list, not `addresses`:
   MX items hold `priority` and `exchange`, NS items are names, SOA is one object, and
-  TXT items are lists of chunks. Names are lower-case without a trailing dot, and
-  records are de-duplicated and sorted.
+  TXT items are lists of chunks. Names are lower-case without a trailing dot (the root
+  name is `""`, so a null MX has an empty exchange), and records are de-duplicated and
+  sorted.
 - A literal address (`0.0.0.0`, `127.0.0.1`, `::1`) answers `ok` without a DNS query.
   Both servers use the system resolver, which consults the hosts file first, so
   `localhost` and a hosts-file alias resolve on both.

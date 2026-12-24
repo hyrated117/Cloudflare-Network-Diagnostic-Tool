@@ -84,7 +84,9 @@
   chunk by chunk as UTF-8 bytes, SOA one object, all de-duplicated. Keep both
   normalisers identical; the `record_type` query and the DoH record lookups call the
   same one in each server (Node `formatDnsRecords`, Python `format_dns_records`), so
-  `mx_lookup` drops a repeated MX record too. `Tools/test_parity.py` stubs the answers
+  `mx_lookup` drops a repeated MX record too. Both paths also use one name helper per
+  server (Node `dnsName`, Python `dns_name`) and report the root name as `""`, so a
+  null MX has `"exchange": ""` everywhere. `Tools/test_parity.py` stubs the answers
   from one record table and asserts the shape, order and the `-32602` refusal.
 - `ci.yml` runs `validate` on Linux, `core-checks`, `package`, `lint` and `windows`. The
   six checks `core-checks` runs come from `.github/workflows/core-checks.yml`, the one

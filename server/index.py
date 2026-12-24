@@ -466,9 +466,12 @@ def system_dns_servers():
 
 
 def dns_name(text):
-    """A DNS owner or target name as both servers report it: lower case, no final dot."""
-    name = str(text or "").lower()
-    return name[:-1] if name.endswith(".") else name
+    """A DNS owner or target name as both servers report it: lower case, no final dot.
+
+    The root name ("") is the null MX exchange RFC 7505 defines. The `record_type`
+    query and the DoH record lookups both use this helper.
+    """
+    return str(text or "").lower().rstrip(".")
 
 
 def dns_encode_name(name):
@@ -920,11 +923,6 @@ def dns_digits(text):
     return text.isascii() and text.isdigit()
 
 
-def strip_root(name):
-    """A DNS name without its trailing root dot, lowercased; the root stays `.`."""
-    return name.lower().rstrip(".") or "."
-
-
 def parse_mx_answer(answer):
     records = []
     for entry in dns_answers(answer):
@@ -932,7 +930,7 @@ def parse_mx_answer(answer):
             continue
         parts = entry["data"].split()
         if len(parts) == 2 and dns_digits(parts[0]):
-            records.append({"priority": int(parts[0]), "exchange": strip_root(parts[1])})
+            records.append({"priority": int(parts[0]), "exchange": dns_name(parts[1])})
     records = format_dns_records("MX", records)
     return {"records": records} if records else None
 
@@ -944,7 +942,7 @@ def parse_ns_answer(answer):
             continue
         data = entry["data"].strip()
         if data:
-            servers.append(strip_root(data))
+            servers.append(dns_name(data))
     servers = format_dns_records("NS", servers)
     return {"servers": servers} if servers else None
 
@@ -958,8 +956,8 @@ def parse_soa_answer(answer):
             continue
         serial, refresh, retry, expire, minimum = (int(part) for part in parts[2:])
         soa = format_dns_records("SOA", [{
-            "nsname": strip_root(parts[0]),
-            "hostmaster": strip_root(parts[1]),
+            "nsname": dns_name(parts[0]),
+            "hostmaster": dns_name(parts[1]),
             "serial": serial,
             "refresh": refresh,
             "retry": retry,

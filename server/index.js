@@ -347,14 +347,10 @@ const dnsAnswerError = (answer, servfailError = DNS_LOOKUP_FAILED) => {
   return DNS_LOOKUP_FAILED;
 };
 
-const stripRoot = (name) => name.toLowerCase().replace(/\.+$/, '') || '.';
-
 // The name both servers report for a DNS owner or target: lower case, no trailing dot.
-// The root name ("") is the null MX exchange RFC 7505 defines.
-const dnsName = (name) => {
-  const text = String(name ?? '').toLowerCase();
-  return text.endsWith('.') ? text.slice(0, -1) : text;
-};
+// The root name ("") is the null MX exchange RFC 7505 defines. The `record_type` query
+// and the DoH record lookups both use this helper.
+const dnsName = (name) => String(name ?? '').toLowerCase().replace(/\.+$/, '');
 const sameText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 // Compare TXT records chunk by chunk as UTF-8 bytes, the same order the Python server
 // sorts them in: a chunk list's length breaks a tie between otherwise equal prefixes.
@@ -401,7 +397,7 @@ const parseMxAnswer = (answer) => {
     if (!entry || entry.type !== 15 || typeof entry.data !== 'string') continue;
     const parts = entry.data.trim().split(/\s+/);
     if (parts.length !== 2 || !/^\d+$/.test(parts[0])) continue;
-    records.push({ priority: Number(parts[0]), exchange: stripRoot(parts[1]) });
+    records.push({ priority: Number(parts[0]), exchange: dnsName(parts[1]) });
   }
   const formatted = formatDnsRecords('MX', records);
   return formatted.length ? { records: formatted } : null;
@@ -412,7 +408,7 @@ const parseNsAnswer = (answer) => {
   for (const entry of dnsAnswers(answer)) {
     if (!entry || entry.type !== 2 || typeof entry.data !== 'string') continue;
     const data = entry.data.trim();
-    if (data) servers.push(stripRoot(data));
+    if (data) servers.push(dnsName(data));
   }
   const formatted = formatDnsRecords('NS', servers);
   return formatted.length ? { servers: formatted } : null;
@@ -424,7 +420,7 @@ const parseSoaAnswer = (answer) => {
     const parts = entry.data.trim().split(/\s+/);
     if (parts.length !== 7 || !parts.slice(2).every((part) => /^\d+$/.test(part))) continue;
     const [serial, refresh, retry, expire, minimum] = parts.slice(2).map(Number);
-    const [soa] = formatDnsRecords('SOA', [{ nsname: stripRoot(parts[0]), hostmaster: stripRoot(parts[1]), serial, refresh, retry, expire, minimum }]);
+    const [soa] = formatDnsRecords('SOA', [{ nsname: dnsName(parts[0]), hostmaster: dnsName(parts[1]), serial, refresh, retry, expire, minimum }]);
     return { soa };
   }
   return null;

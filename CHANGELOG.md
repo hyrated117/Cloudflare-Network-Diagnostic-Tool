@@ -25,6 +25,11 @@ entries have been removed. The first version in this repository is `1.0.0`.
   order have one definition. Transports, tool names and output shapes are unchanged;
   `Tools/test_parity.py` and `Tools/check-conformance.py` now serve a repeated MX answer
   to pin the de-duplication.
+- `mx_lookup`, `ns_lookup` and `soa_lookup` now report the root name as `""` instead of
+  `.`, the same value `dns_check` reports for a null MX. Both servers use one name helper
+  (Node's `dnsName`, Python's `dns_name`) for the `record_type` query and the DoH record
+  lookups, so a null MX has `{"priority": 0, "exchange": ""}` on both paths and both
+  servers. `Tools/test_parity.py` serves a null MX DoH answer and pins both paths.
 
 ## [1.1.0] - 2026-12-22
 

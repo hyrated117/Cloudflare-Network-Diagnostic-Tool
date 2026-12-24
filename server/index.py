@@ -884,7 +884,7 @@ def fetch_dns_json(name, rtype):
         if response.status != 200:
             return None
         payload = read_with_deadline(response, deadline)
-        if guard.expired or len(payload) > MAX_DOH_BYTES:
+        if guard.remaining() <= 0 or len(payload) > MAX_DOH_BYTES:
             return None
         data = parse_doh_body(payload.decode("utf-8", errors="replace"))
         return data if isinstance(data, dict) else None

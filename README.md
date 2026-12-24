@@ -1,8 +1,8 @@
-# Cloudflare Network Diagnostic Tool v1.0
+# Cloudflare Network Diagnostic Tool 
 
 Network diagnostics over the Model Context Protocol (MCP). Two dependency-free
 stdio servers — Node.js (`server/index.js`) and Python (`server/index.py`) — expose
-the same five tools to any MCP client, with installers that place a server and a
+the same nine tools to any MCP client, with installers that place a server and a
 ready-to-use client config in your home directory.
 
 This repository contains the MCP servers, installers and documentation. It does
@@ -14,8 +14,8 @@ those are tracked in [ROADMAP.md](./ROADMAP.md).
 - Node.js 18+ **or** Python 3.8+ (either runtime is enough)
 - An MCP-capable client, or `stdio` plus JSON-RPC
 
-Neither server uses third-party packages, so no `npm install` or `pip install` is
-involved.
+Neither server uses third-party packages. You can copy a server with the installers,
+or install the command from npm or PyPI.
 
 Both minimums run in CI: the `Validate` job also runs on Node 18 and Python 3.8, so a
 runtime that stops working at the floor fails before a release rather than after it.
@@ -55,6 +55,16 @@ The single-runtime installers place the server at `server/index.py` or
 
 The Python installer and the Node CLI use that folder on Windows too, so
 `node installers\cli.js status` reads the install a `.ps1` file wrote.
+
+### npm and PyPI
+
+```bash
+npm install -g cloudflare-network-diagnostic-tool-server  # Node.js 18+
+pip install cloudflare-network-diagnostic-tool            # Python 3.8+
+```
+
+Both packages install the `cloudflare-network-diagnostic-tool` command and run the
+same stdio server with no third-party dependencies.
 
 ### Python installer
 
@@ -112,11 +122,15 @@ printf '%s\n' \
 
 | Tool | Purpose |
 |---|---|
-| `dns_check` | Resolve IPv4 and IPv6 addresses for a domain |
+| `dns_check` | Resolve IPv4/IPv6 addresses, or MX/NS/SOA/TXT records, for a domain |
 | `doh_test` | Send a request to a DNS-over-HTTPS endpoint |
 | `trace_route` | Run the system `traceroute`, `tracepath` or `tracert` |
-| `health_score` | TCP reachability probe to `1.1.1.1:443` |
+| `health_score` | Weighted score from TCP, DNS and DoH checks against Cloudflare |
 | `export_results` | Format a result object as JSON or CSV |
+| `mx_lookup` | Look up MX records for a domain |
+| `ns_lookup` | Look up NS records for a domain |
+| `soa_lookup` | Look up the SOA record for a domain |
+| `dnssec_check` | Check whether a domain's answer is DNSSEC validated |
 
 Arguments, result fields, statuses and timeouts are documented in
 [docs/Modules.md](./docs/Modules.md).
@@ -236,7 +250,7 @@ DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixt
 
 - [docs/README.md](./docs/README.md) — documentation index
 - [docs/Architecture.md](./docs/Architecture.md) — components, protocol, configuration
-- [docs/Modules.md](./docs/Modules.md) — the five tools
+- [docs/Modules.md](./docs/Modules.md) — the nine tools
 - [docs/Export.md](./docs/Export.md) — `export_results` formats
 - [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) — common issues and error codes
 - [SECURITY.md](./SECURITY.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) ·

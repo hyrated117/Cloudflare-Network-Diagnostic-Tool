@@ -30,15 +30,19 @@ Every network or process operation is bounded:
 
 | Tool | Operation | Bound |
 |---|---|---|
-| `dns_check` | system resolver | resolver defaults — no explicit timeout |
+| `dns_check` | system resolver (A/AAAA) or DNS query (`record_type`) | resolver defaults (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | HTTP(S) request | 5 s |
 | `trace_route` | `traceroute` / `tracepath` (`tracert` on Windows) | 20 s |
-| `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
 | `export_results` | in-process formatting | none — see payload sizes |
 
 The 5 s and 20 s bounds are enforced in both implementations; check the tool
 descriptions in [docs/Modules.md](docs/Modules.md) for the exact error text a
 timeout produces.
+
+`health_score` stops waiting after 3 seconds and returns. A check that has not passed by
+then counts as failed. TCP and DoH have a 3 second timeout of their own; a DNS lookup
+cannot be cancelled and ends on the system resolver's own timeout.
 
 ---
 
@@ -63,7 +67,9 @@ Clients that need parallel diagnostics should start more than one server process
   Both keep only the first 4096 characters of a non-JSON body.
 - `export_results` has no output limit — the formatted string goes out in a single
   frame, so a large input produces a large frame on stdout.
-- No size cap is applied to incoming request lines in either server.
+- One request line is capped at 1 MiB of UTF-8 bytes in both servers. A longer line gets
+  one `-32600` error and is dropped up to its newline, so the next request is read from a
+  line boundary and neither process holds more than the cap plus one chunk.
 
 ---
 

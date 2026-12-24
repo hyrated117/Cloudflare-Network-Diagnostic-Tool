@@ -240,17 +240,81 @@ jobs:
       # that token creates, `release: published` included, so `verify-release.yml` never
       # started on tag day and the bytes it downloads went unread until someone
       # dispatched it by hand. Asking for the verification is part of publishing instead.
-      # It names the default branch, not the tag, because the verifier has to be the
-      # current one: a check fixed after a tag was cut still has to apply to the release
-      # that tag published. A refused dispatch exits non-zero, and `shell: bash` fails the
-      # step on it, so a release this run published cannot finish green with nothing
-      # having checked what users download.
+      # It names the default branch, not the tag, so the workflow and its reporter are
+      # current: a fix to reporting still applies to a release already published. The
+      # verifier's verification jobs then check out the release tag, so the release is
+      # judged by the rules it shipped with. A refused dispatch exits non-zero, and
+      # `shell: bash` fails the step on it, so a release this run published cannot finish
+      # green with nothing having checked what users download.
       - name: Dispatch verification for the tag
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           gh workflow run verify-release.yml \
-            --ref "${{ github.event.repository.default_branch }}" \
+            --ref "$DEFAULT_BRANCH" \
             -f "tag=${RELEASE_TAG}"
           echo "Dispatched verify-release.yml for ${RELEASE_TAG}"
+
+  publish:
+    name: Publish npm and PyPI packages
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Both registries verify this job's OIDC identity (trusted publishing), so the
+      # job mints its own short-lived credentials instead of reading stored tokens.
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      # npm trusted publishing needs Node 22.14+ and npm CLI 11.5.1+, which Node 24
+      # bundles. The package cache stays off in a release build. No NODE_AUTH_TOKEN is
+      # set: npm detects the job's OIDC environment and exchanges it for a short-lived
+      # publish token.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The version comes from VERSION, which the release job matched to the tag. A
+      # version already on the registry is left as it is, so a re-run does not fail on
+      # the duplicate upload. npm publishes with the job's OIDC token when no stored
+      # token is configured for the registry.
+      - name: Publish npm package
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          name="$(node -p "require('./server/package.json').name")"
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "${name}@${version} is already on npm"
+          else
+            npm publish ./server
+          fi
+
+      - name: Build Python package
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check --quiet build 'twine>=6.1'
+          python -m build
+
+      # Twine 6.1 and later exchange the job's OIDC token for a short-lived PyPI token
+      # when no username or password is set.
+      - name: Publish PyPI package
+        shell: bash
+        run: python -m twine upload --skip-existing dist/*

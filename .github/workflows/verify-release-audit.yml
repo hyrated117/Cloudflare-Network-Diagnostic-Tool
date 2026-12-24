@@ -23,12 +23,14 @@ name: Verify release audit
 #
 # A scheduled run that fails is a red row in that same list, so a failure is also written
 # where it will be read: one issue, kept open and refreshed with each new failure rather than
-# a fresh issue per run, carrying the `FAIL` lines the audit printed. That is why this
-# workflow asks for `issues: write` alongside a read-only checkout. A later failure replaces
+# a fresh issue per run, carrying the `FAIL: release` lines the audit printed and any
+# `ERROR` lines from API reads that failed. That is why this workflow asks for `issues:
+# write` alongside a read-only checkout. A later failure replaces
 # the body instead of commenting below it, because a comment per run leaves the body naming
 # the release that filed it while every release published since is read in the thread under
-# it. The body is written only when the lines it quotes differ from the open body's own,
-# since the opening line names the run and an edit per run would rewrite the same set.
+# it. The body is replaced on every newer failure, even when the findings are the same, so
+# the opening line names the newest run and a delayed passing run cannot close the issue
+# over a newer failure.
 #
 # The issue names how the run that filed it was started — a merge, the schedule, or a hand
 # dispatch — rather than calling all three scheduled: a push to `main` and a dispatch file
@@ -87,8 +89,14 @@ jobs:
       # canned body onto the issue that finding is reported in. So a drill files under a
       # title of its own, chosen in the step below before it looks the issue up.
       AUDIT_DRILL_ISSUE: 'Verify release audit: a drill of the audit issue steps (nothing was judged)'
-    # No concurrency group: a dispatch and a scheduled run are not two attempts at one
-    # commit, and neither cancels the other.
+    # One issue is rewritten by every failing run, so overlapping runs take turns;
+    # `queue: max` keeps every pending audit instead of letting a later trigger replace
+    # one while it waits, and the run id checked in the reporter still decides which
+    # report the body keeps.
+    concurrency:
+      group: verify-release-audit-issue
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,7 +151,9 @@ jobs:
           # errexit, filing nothing for the failure that most needs reporting.
           output=$(cat verify-release-audit.log 2>/dev/null || true)
           failures=$(printf '%s\n' "$output" | grep '^FAIL' || true)
-          count=$(printf '%s\n' "$failures" | grep -c '^FAIL' || true)
+          release_failures=$(printf '%s\n' "$failures" | grep '^FAIL: release ' || true)
+          count=$(printf '%s\n' "$release_failures" | grep -c '^FAIL: release ' || true)
+          problems=$(printf '%s\n' "$output" | grep '^ERROR: ' || true)
           # The issue names the trigger this run actually had, so a merge and a hand dispatch
           # are not reported as a scheduled failure: the three triggers are read from
           # `github.event_name`, and any other event says its own name rather than borrowing
@@ -172,8 +182,9 @@ jobs:
             closing='The audit stopped without naming a release, so the run log and the output above are where the cause is. A refused API request reads this way, and the token the job passes is what makes it unlikely.'
           else
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
-            detail=$failures
-            closing='Each line names the release, when it was published and what the verifier runs created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: it is checked out from the default branch, so a fixed verifier applies to a release already published.'
+            sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
+            detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
+            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: the dispatch runs the current workflow and reporter, while its verification jobs check out the release tag and apply the rules from that tag.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line
@@ -196,21 +207,17 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          # The body quotes what this run read, and a later run never rewrote it: the
-          # release the first failure named stayed the only one in the body, while the
-          # next run's finding was appended as a comment the reader had to find. The
-          # quoted lines are the findings, so the body is replaced when they differ and
-          # left alone when they do not — one issue that names the current set, and no
-          # comment per run.
-          findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          # The helper replaces the body only when this run is newest, reading the run
+          # named by the opening sentence. An older run that finishes late leaves a newer
+          # report alone, and the closer reads only bot-authored comments.
+          run_id=${{ github.run_id }}
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
+          elif [ -f Tools/issue-newest.py ]; then
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file verify-release-audit-issue.md
           else
-            open=$(gh issue view "$number" --json body --jq '.body' | sed -n 's/^    //p')
-            if [ "$open" != "$findings" ]; then
-              gh issue edit "$number" --body-file verify-release-audit-issue.md
-            fi
+            echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
           fi
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes
@@ -230,15 +237,19 @@ jobs:
           # The lookup reads the same page: without a limit of its own, `gh` answers with
           # the 30 newest issues, the audit issue falls off that page, and this step closes
           # nothing while staying green.
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
+          # A pass proves only its own checkout. The helper closes the issue only when this
+          # run is newest, reading the body and paged bot-authored comments.
+          run_id=${{ github.run_id }}
           if [ -n "$number" ]; then
-            gh issue close "$number" --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The verify release audit passes again as of run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, so every published release has a green verification behind it. The next failure opens this again."
           fi
           # A drill's issue is closed by a later passing run: a failure drill that nothing
           # followed would otherwise leave it open, and nothing would read it again. The
-          # same lookup by the drill title, which is this step's second.
+          # same lookup by the drill title, which is this step's second, and the same read of
+          # the newest report: an issue a newer run has written on stays open here too.
           AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
-          number=$(gh issue list --state open --limit 1000 --json number,title --jq ".[] | select(.title == \"$AUDIT_ISSUE\") | .number" | head -1)
+          number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -n "$number" ]; then
-            gh issue close "$number" --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the verify release audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi

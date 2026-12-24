@@ -11,18 +11,35 @@ before the request is written. What this file pins:
 - a name whose pre-flight answer is public and whose connection-time answer is the
   fixture's loopback is refused on the peer, with nothing written to the fixture (DNS
   rebinding cannot reach a private target, because no address is trusted until it is the
-  one connected to);
+  one connected to), and the same name over HTTPS is refused before the handshake, so the
+  refused address receives no ClientHello carrying the URL's name;
 - a name with a public answer among its answers is dialed rather than refused up front;
   only when every answer is blocked is the name refused before anything connects;
 - a name whose first answer cannot be dialed still reaches the next one, without this code
   walking the list;
 - an IP literal is dialed as written and never handed to the resolver;
 - a name that does not resolve is the shared tool result and nothing is dialed;
-- a TLS handshake failure is that request's result, not a reason to redial;
-- the deadline still bounds the header phase and an error status's body.
+- a TLS handshake failure is that request's result, not a reason to redial, and it carries
+  the shared `Request failed` message rather than the certificate's own text;
+- the fixture origin switch grants nothing unless `CNDT_ENV=test` is also set, on both
+  servers;
+- the deadline still bounds the header phase and an error status's body, and keeps the
+  shared timeout message rather than the generic one; a Windows TLS handshake error inside
+  the half-second grace window keeps that message too, while the same error earlier or
+  after the handshake is not called a timeout, and a body cut short or finished before the
+  deadline is not called a timeout;
+- a real loopback TLS listener that accepts TCP and stays silent is cut at the deadline
+  with the same timeout message, so the handshake timeout path itself is exercised and
+  not only a fake connection raising `ssl.SSLError`.
 
-Nothing here reaches the network: the fixture is a loopback HTTP server, and resolution is
-stubbed in the loaded module, so every name answers from this file alone.
+The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
+Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
+a blocked answer would put the URL's name on the wire before the peer check could refuse
+it. The Node section stubs both of its lookups from one table — public to the pre-flight,
+loopback to the dial — and asserts the refused listener receives nothing.
+
+Nothing here reaches the network: the fixtures are loopback servers and listeners, and
+resolution is stubbed in each runtime, so every name answers from this file alone.
 
 Usage: python3 Tools/test_doh_peer_check.py
 """
@@ -30,20 +47,56 @@ Usage: python3 Tools/test_doh_peer_check.py
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import ssl
+# qlty-ignore(bandit:B404): the test starts the server as a child process.
+import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parent.parent / "server" / "index.py"
+NODE_SERVER = Path(__file__).resolve().parent.parent / "server" / "index.js"
 # Pre-flight answers are public and the connection-time answers are the fixture's loopback.
 PEER_NAME = "peer.test"
 MIXED_NAME = "mixed.test"
 FALLBACK_NAME = "fallback.test"
+TLS_PEER_NAME = "tls-peer.test"
 PRIVATE_NAME = "private.test"
 UNRESOLVED_NAME = "unresolved.test"
+
+# The Node server is driven over stdio with this preload: its pre-flight lookup answers
+# public and its dial-time lookup answers loopback, the pair a rebinding name is made of.
+NODE_TLS_STUB = """\
+'use strict';
+const dns = require('node:dns');
+const HOST = '%s';
+
+// The request's pre-flight read: public, so the name is dialed rather than refused.
+dns.promises.lookup = async (hostname, options) => {
+  if (hostname !== HOST) throw new Error(`unexpected host ${hostname}`);
+  const answer = { address: '192.0.2.9', family: 4 };
+  return options && options.all ? [answer] : answer;
+};
+
+// The transport's own dial: loopback, which is exactly what a rebinding name answers.
+dns.lookup = (hostname, options, callback) => {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  if (hostname !== HOST) {
+    const error = new Error(`unexpected host ${hostname}`);
+    error.code = 'ENOTFOUND';
+    return process.nextTick(callback, error);
+  }
+  const answers = [{ address: '127.0.0.1', family: 4 }];
+  return process.nextTick(callback, null, options && options.all ? answers : answers[0].address, 4);
+};
+""" % TLS_PEER_NAME
 
 failures = []
 
@@ -113,6 +166,95 @@ def start_fixture():
     return server
 
 
+class ByteRecorder:
+    """Accept one TCP connection on loopback and keep every byte it receives.
+
+    A plain listener is the point: it completes no handshake, so whatever a TLS client
+    writes is recorded as bytes. A refused TLS peer must write none at all, which is a
+    ClientHello that never reached the address the peer check blocked. `hold` is how long
+    it waits for the next byte, so a timeout check can keep the listener silent past the
+    request deadline instead of closing the connection early.
+    """
+
+    def __init__(self, hold=2):
+        self.hold = hold
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.server.settimeout(5)
+        self.port = self.server.getsockname()[1]
+        self.received = b""
+        self.accepted = 0
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        try:
+            connection, _ = self.server.accept()
+        except OSError:
+            return
+        self.accepted += 1
+        try:
+            connection.settimeout(self.hold)
+            while True:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                self.received += chunk
+        except OSError:
+            pass
+        finally:
+            connection.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exception):
+        # The refused dial closes its socket, so the read loop ends on its own; the bound
+        # only matters when the dial never reached this listener at all.
+        self.thread.join(max(5, self.hold + 2))
+        self.server.close()
+
+
+def listen_once():
+    """A loopback listener for the Node case, read after the child exits.
+
+    The child is done before the queue is read, so no thread and no shared state are
+    needed: a refused dial leaves nothing queued, and a dial that wrote a ClientHello
+    leaves that byte stream waiting to be accepted.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(0.5)
+    return listener, listener.getsockname()[1]
+
+
+def drain_once(listener):
+    """Accept the child's queued connection, if any, and read every byte it sent."""
+    received = b""
+    accepted = 0
+    try:
+        connection, _ = listener.accept()
+    except OSError:
+        return accepted, received
+    accepted += 1
+    connection.settimeout(1)
+    try:
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+    except OSError:
+        pass
+    finally:
+        connection.close()
+    return accepted, received
+
+
 class Resolution:
     """Answers this file's names: the pre-flight lookup, then the transport's own.
 
@@ -134,6 +276,9 @@ class Resolution:
             # Nothing listens on `::1`, so only the transport's own fallback reaches the
             # second answer.
             FALLBACK_NAME: [[("192.0.2.9", socket.AF_INET)], [("::1", socket.AF_INET6), ("127.0.0.1", socket.AF_INET)]],
+            # The same rebinding pair for HTTPS: public to the pre-flight, loopback to the
+            # dial, so only the peer check can keep the TLS handshake off that address.
+            TLS_PEER_NAME: [[("192.0.2.9", socket.AF_INET)], [("127.0.0.1", socket.AF_INET)]],
             # Nothing but blocked answers: refused before anything is dialed.
             PRIVATE_NAME: [[("127.0.0.1", socket.AF_INET)]],
             # No answer at all.
@@ -169,15 +314,20 @@ class Resolution:
         socket.getaddrinfo = self.original
 
 
-def with_origin(origin):
-    """Set the fixture switch for one call, and unset it whatever the call does."""
+def with_origin(origin, test_env=True):
+    """Set the fixture switches for one call, and unset them whatever the call does."""
 
     class Switch:
         def __enter__(self):
             os.environ["CNDT_DOH_TEST_ORIGIN"] = origin
+            if test_env:
+                os.environ["CNDT_ENV"] = "test"
+            else:
+                os.environ.pop("CNDT_ENV", None)
 
         def __exit__(self, *exception):
             os.environ.pop("CNDT_DOH_TEST_ORIGIN", None)
+            os.environ.pop("CNDT_ENV", None)
 
     return Switch()
 
@@ -230,6 +380,58 @@ def check_peer_check(module, port, fixture):
         f"{len(resolution.calls)} lookups",
     )
     expect(fixture.hits[before:] == [], "nothing is written to the address the check refused", repr(fixture.hits[before:]))
+
+
+def check_tls_rebinding(module):
+    """A TLS dial that rebinds is refused before the handshake is written."""
+    with ByteRecorder() as listener, Resolution(listener.port) as resolution:
+        _elapsed, error, result = timed(module, f"https://{TLS_PEER_NAME}:{listener.port}/host")
+    expect(
+        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
+        "a name that connects to a blocked address is refused over TLS",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(result is None, "a refused TLS peer is an exception, not a tool result", json.dumps(result)[:200])
+    expect(
+        resolution.calls == [TLS_PEER_NAME, TLS_PEER_NAME],
+        "the TLS dial looks the name up as the plain one does",
+        f"{len(resolution.calls)} lookups",
+    )
+    expect(listener.accepted == 1, "the dial connects before the peer is judged", f"{listener.accepted} connections")
+    expect(listener.received == b"", "the refused TLS peer receives no ClientHello", repr(listener.received[:16]))
+
+
+def check_node_tls_rebinding(module):
+    """The Node transport must not write a ClientHello to the address it refuses."""
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node TLS rebinding case", "node was not found")
+        return
+    listener, port = listen_once()
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            workdir = Path(temporary)
+            (workdir / "node-dns-stub.cjs").write_text(NODE_TLS_STUB, encoding="utf-8")
+            env = {**os.environ}
+            # The real origin switch would excuse the blocked peer; this case needs it off.
+            env.pop("CNDT_DOH_TEST_ORIGIN", None)
+            stub = (workdir / "node-dns-stub.cjs").as_posix()
+            env["NODE_OPTIONS"] = " ".join(filter(None, (env.get("NODE_OPTIONS"), f'--require "{stub}"')))
+            answer, done = node_doh(node, env, "node-tls-rebind", f"https://{TLS_PEER_NAME}:{port}/host")
+        accepted, received = drain_once(listener)
+    finally:
+        listener.close()
+    error = (answer or {}).get("error") or {}
+    expect(
+        error.get("code") == -32602 and error.get("message") == module.DOH_BLOCKED_MESSAGE,
+        "the Node server refuses a name that rebinds to a blocked address",
+        (repr(answer) if answer else "no answer") + (f"; stderr: {done.stderr[:120]!r}" if done and done.stderr else ""),
+    )
+    expect(
+        received == b"",
+        "the refused Node TLS peer receives no ClientHello",
+        f"{len(received)} bytes: {received[:16]!r} (accepted {accepted})",
+    )
 
 
 def check_mixed_answer(module, port, fixture):
@@ -339,11 +541,330 @@ def check_tls_failure(module, port):
     result = result or {}
     expect(result.get("status") == "error", "a TLS failure is an error result", json.dumps(result)[:200])
     expect(
-        "certificate verify failed" in (result.get("error") or ""),
-        "the certificate error is the result",
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "the certificate detail is not returned to the caller",
         repr(result.get("error")),
     )
     expect(len(attempts) == 1, "a TLS failure does not dial again", f"{len(attempts)} attempts")
+
+
+def check_tls_handshake_timeout(module, port):
+    """A TLS handshake error is a timeout inside the grace window, not earlier.
+
+    The socket timeout during a TLS handshake can raise ssl.SSLError or OSError
+    rather than socket.timeout, and the guard timer may not have fired yet. Inside
+    the grace window, or after the deadline, the result must be the shared timeout
+    message; outside the window it is 'Request failed'.
+    """
+    for offset, expected, when in (
+        (0.4, module.doh_timeout_message(), "inside the grace window"),
+        (1.0, module.DOH_REQUEST_FAILED_MESSAGE, "outside the grace window"),
+        (-1, module.doh_timeout_message(), "after the deadline"),
+    ):
+        class FakeConnection:
+            """Connects, then fails the handshake at the given deadline offset."""
+
+            def __init__(self, host, port, timeout=None):
+                self.host = host
+                self.port = port
+                self.sock = None
+
+            def connect(self):
+                # Simulate the race: the timer has not fired, but the clock has moved.
+                if self.guard is not None:
+                    self.guard.expires = time.monotonic() + offset
+                self.tls_handshake = True
+                raise ssl.SSLError("The handshake operation timed out")
+
+            def close(self):
+                self.sock = None
+
+        original = module.CheckedHTTPSConnection
+        module.CheckedHTTPSConnection = FakeConnection
+        try:
+            with Resolution(port):
+                _elapsed, error, result = timed(module, f"https://{FALLBACK_NAME}:{port}/host")
+        finally:
+            module.CheckedHTTPSConnection = original
+        expect(error is None, f"a TLS handshake error {when} is a tool result, not an exception", repr(error))
+        result = result or {}
+        expect(
+            result.get("status") == "error",
+            f"a TLS handshake error {when} is an error result",
+            json.dumps(result)[:200],
+        )
+        expect(
+            result.get("error") == expected,
+            f"a TLS handshake error {when} reports the expected message",
+            repr(result.get("error")),
+        )
+
+
+def check_silent_tls_handshake(module):
+    """A real loopback TLS listener that stays silent is cut at the request deadline.
+
+    `check_tls_handshake_timeout` uses a fake connection that raises ssl.SSLError at a
+    chosen offset. Here the real `CheckedHTTPSConnection` dials a loopback listener that
+    accepts the TCP connection, receives the TLS ClientHello and never answers, so the
+    actual handshake blocks until the deadline ends it with the shared timeout message.
+    """
+    budget = 1.0
+    original_timeout = module.DOH_TIMEOUT_SECONDS
+    module.DOH_TIMEOUT_SECONDS = budget
+    try:
+        with ByteRecorder(hold=budget + 5) as listener:
+            origin = f"https://127.0.0.1:{listener.port}"
+            with with_origin(origin):
+                elapsed, error, result = timed(module, f"{origin}/dns-query")
+    finally:
+        module.DOH_TIMEOUT_SECONDS = original_timeout
+    expect(error is None, "a silent TLS listener is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "a silent TLS listener is an error result", json.dumps(result)[:200])
+    expect(
+        result.get("error") == f"DoH request exceeded {budget} seconds",
+        "a silent TLS handshake ends with the shared timeout message",
+        repr(result.get("error")),
+    )
+    expect(
+        listener.accepted == 1,
+        "the silent TLS listener accepts the TCP connection",
+        f"{listener.accepted} connections",
+    )
+    expect(
+        listener.received[:1] == b"\x16",
+        "the silent TLS listener receives the TLS ClientHello",
+        repr(listener.received[:16]),
+    )
+    expect(elapsed < 4, "the silent TLS handshake ends at the deadline, not later", f"{elapsed:.2f}s")
+
+
+class FakeSock:
+    """The socket surface `doh_test` touches after a connection is up."""
+
+    def settimeout(self, value):
+        pass
+
+    def close(self):
+        pass
+
+
+class FakeResponse:
+    """A DoH response that returns a body, with or without a promised length."""
+
+    def __init__(self, body, length=None):
+        self.status = 200
+        self.body = body
+        self.length = length
+
+    def read1(self, size):
+        chunk, self.body = self.body[:size], self.body[size:]
+        return chunk
+
+
+def deadline_offset_connection(make_response, offset):
+    """A connection whose guard has the given offset from its deadline, timer unfired."""
+
+    class FakeConnection:
+        def __init__(self, host, port, timeout=None):
+            self.host = host
+            self.port = port
+            self.sock = None
+
+        def connect(self):
+            self.sock = FakeSock()
+            # Simulate the race: the timer has not fired, but the clock has moved.
+            if self.guard is not None:
+                self.guard.expires = time.monotonic() + offset
+
+        def request(self, method, target, headers=None):
+            pass
+
+        def getresponse(self):
+            return make_response()
+
+        def close(self):
+            if self.sock is not None:
+                self.sock.close()
+
+    return FakeConnection
+
+
+def run_at_deadline_offset(module, port, make_response, offset, https=False):
+    """Run one `doh_test` against a connection at the given deadline offset."""
+    attribute = "CheckedHTTPSConnection" if https else "CheckedHTTPConnection"
+    scheme = "https" if https else "http"
+    original = getattr(module, attribute)
+    setattr(module, attribute, deadline_offset_connection(make_response, offset))
+    try:
+        with Resolution(port):
+            return timed(module, f"{scheme}://{FALLBACK_NAME}:{port}/host")
+    finally:
+        setattr(module, attribute, original)
+
+
+def check_incomplete_body_deadline(module, port):
+    """An incomplete body is the incomplete message before the deadline, timeout after."""
+    for offset, expected, message, when in (
+        (0.4, module.DOH_INCOMPLETE_MESSAGE, "incomplete", "before"),
+        (-1, module.doh_timeout_message(), "timeout", "after"),
+    ):
+        _elapsed, error, result = run_at_deadline_offset(
+            module, port, lambda: FakeResponse(b'{"Status":', length=100), offset
+        )
+        expect(error is None, f"an incomplete body {when} the deadline is a tool result", repr(error))
+        result = result or {}
+        expect(
+            result.get("status") == "error",
+            f"an incomplete body {when} the deadline is an error result",
+            json.dumps(result)[:200],
+        )
+        expect(
+            result.get("error") == expected,
+            f"an incomplete body {when} the deadline reports the {message} message",
+            repr(result.get("error")),
+        )
+
+
+def check_complete_body_deadline(module, port):
+    """A complete body before the deadline succeeds; after it, it reports the timeout."""
+    _elapsed, error, result = run_at_deadline_offset(
+        module, port, lambda: FakeResponse(b'{"Status":0}'), 0.4
+    )
+    expect(error is None, "a complete body before the deadline is a tool result", repr(error))
+    result = result or {}
+    expect(result.get("status") == "ok", "a complete body before the deadline succeeds", json.dumps(result)[:200])
+    expect(
+        result.get("error") is None,
+        "a complete body before the deadline is not reported as a timeout",
+        repr(result.get("error")),
+    )
+    _elapsed, error, result = run_at_deadline_offset(
+        module, port, lambda: FakeResponse(b'{"Status":0}'), -1
+    )
+    expect(error is None, "a complete body after the deadline is a tool result", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "a complete body after the deadline is an error result", json.dumps(result)[:200])
+    expect(
+        result.get("error") == module.doh_timeout_message(),
+        "a complete body after the deadline reports the timeout message",
+        repr(result.get("error")),
+    )
+
+
+def check_post_handshake_error_deadline(module, port):
+    """A non-timeout error after the TLS handshake is not a timeout near the deadline."""
+    def reset():
+        raise OSError("connection reset by peer")
+
+    _elapsed, error, result = run_at_deadline_offset(module, port, reset, 0.4, https=True)
+    expect(error is None, "a post-handshake error near the deadline is a tool result", repr(error))
+    result = result or {}
+    expect(
+        result.get("status") == "error",
+        "a post-handshake error near the deadline is an error result",
+        json.dumps(result)[:200],
+    )
+    expect(
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "a post-handshake error near the deadline is not called a timeout",
+        repr(result.get("error")),
+    )
+
+
+def check_doh_test_origin_requires_test_env(module, port, fixture):
+    """The origin switch grants nothing unless CNDT_ENV=test is also set."""
+    before = len(fixture.hits)
+    with with_origin(f"http://127.0.0.1:{port}", test_env=False):
+        opened = module.doh_test_origin()
+        expect(opened is None, "the origin is ignored outside a test run", repr(opened))
+        _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
+    expect(
+        isinstance(error, ValueError) and str(error) == module.DOH_BLOCKED_MESSAGE,
+        "the fixture origin is refused when CNDT_ENV is not test",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(fixture.hits[before:] == [], "the refused origin receives nothing", repr(fixture.hits[before:]))
+
+
+def check_doh_test_origin_allowed_in_test_env(module, port, fixture):
+    """The same origin is reachable when the run says it is a test."""
+    before = len(fixture.hits)
+    with with_origin(f"http://127.0.0.1:{port}"):
+        opened = module.doh_test_origin()
+        expect(
+            opened == ("http", "127.0.0.1", port),
+            "a test run opens the named origin",
+            repr(opened),
+        )
+        _elapsed, error, result = timed(module, f"http://127.0.0.1:{port}/host")
+    expect(
+        error is None and (result or {}).get("status") == "ok",
+        "the fixture answers in a test run",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(fixture.hits[before:] == ["/host"], "the fixture is reached once in a test run", repr(fixture.hits[before:]))
+
+
+def node_doh(node, env, request_id, url):
+    """Run the real Node server for one `doh_test` call.
+
+    Return `(answer, completed)`; `answer` is the matching response or None, and
+    `completed` is None when the server timed out so callers can still read stderr.
+    """
+    request = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": "doh_test", "arguments": {"url": url}},
+    }
+    try:
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        done = subprocess.run(
+            [node, str(NODE_SERVER)],
+            input=json.dumps(request) + "\n",
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        done = None
+    for line in (done.stdout if done else "").splitlines():
+        try:
+            answer = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if answer.get("id") == request_id:
+            return answer, done
+    return None, done
+
+
+def check_node_test_origin_gate(module, port, fixture):
+    """The Node server ignores the origin switch outside CNDT_ENV=test as well."""
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node origin gate", "node was not found")
+        return
+    origin = f"http://127.0.0.1:{port}"
+    closed = dict(os.environ, CNDT_DOH_TEST_ORIGIN=origin)
+    closed.pop("CNDT_ENV", None)
+    answer, _ = node_doh(node, closed, "node-origin-closed", f"{origin}/host")
+    expect(
+        ((answer or {}).get("error") or {}).get("message") == module.DOH_BLOCKED_MESSAGE,
+        "the Node server refuses the fixture origin when CNDT_ENV is not test",
+        json.dumps(answer)[:200],
+    )
+    before = len(fixture.hits)
+    opened = dict(closed, CNDT_ENV="test")
+    answer, _ = node_doh(node, opened, "node-origin-open", f"{origin}/host")
+    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    expect(
+        result.get("status") == "ok" and fixture.hits[before:] == ["/host"],
+        "the Node server reaches the fixture origin in a test run",
+        json.dumps(answer)[:200],
+    )
 
 
 def check_origin_ipv6_spelling(module):
@@ -372,6 +893,11 @@ def check_header_deadline(module, port):
     expect(
         result.get("error") == f"DoH request exceeded {budget} seconds",
         "the cut carries the shared timeout message",
+        repr(result.get("error")),
+    )
+    expect(
+        result.get("error") != module.DOH_REQUEST_FAILED_MESSAGE,
+        "a deadline keeps its own message rather than the generic one",
         repr(result.get("error")),
     )
     expect(elapsed < 2, "the header wait ends at the deadline, not later", f"{elapsed:.2f}s")
@@ -403,12 +929,22 @@ def main():
     port = fixture.server_address[1]
     try:
         check_peer_check(module, port, fixture)
+        check_tls_rebinding(module)
+        check_node_tls_rebinding(module)
         check_mixed_answer(module, port, fixture)
         check_transport_fallback(module, port, fixture)
         check_private_name(module, port)
         check_unresolved(module, port)
         check_literal_not_resolved(module, port, fixture)
         check_tls_failure(module, port)
+        check_tls_handshake_timeout(module, port)
+        check_silent_tls_handshake(module)
+        check_incomplete_body_deadline(module, port)
+        check_complete_body_deadline(module, port)
+        check_post_handshake_error_deadline(module, port)
+        check_doh_test_origin_requires_test_env(module, port, fixture)
+        check_doh_test_origin_allowed_in_test_env(module, port, fixture)
+        check_node_test_origin_gate(module, port, fixture)
         check_origin_ipv6_spelling(module)
         check_header_deadline(module, port)
         check_error_body_deadline(module, port)
@@ -418,7 +954,7 @@ def main():
     if failures:
         print(f"{len(failures)} peer-check check(s) failed", flush=True)
         return 1
-    print("DoH peer check: the address that connects is judged, after the transport's own fallback")
+    print("DoH peer check: the address that connects is judged on both servers")
     return 0
 
 

@@ -10,7 +10,7 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 echo "🚀 Cloudflare Network Diagnostic Tool - MCP Server Installer"
 echo "================================================="
 
-VERSION="1.0.2"
+VERSION="1.1.0"
 INSTALL_DIR="${HOME}/.local/cloudflare-mcp"
 LOG_FILE="${INSTALL_DIR}/install.log"
 
@@ -40,21 +40,29 @@ log "Installing to: ${INSTALL_DIR}"
 PYTHON_AVAILABLE=false
 NODE_AVAILABLE=false
 if command -v python3 >/dev/null 2>&1; then
-    log "Python 3 found: $(python3 --version)"
-    PYTHON_AVAILABLE=true
+    if python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
+        log "Python 3 found: $(python3 --version)"
+        PYTHON_AVAILABLE=true
+    else
+        warning "Python 3.8 or newer is required; found $(python3 --version)"
+    fi
 else
     warning "Python 3 not found"
 fi
 
 if command -v node >/dev/null 2>&1; then
-    log "Node.js found: $(node --version)"
-    NODE_AVAILABLE=true
+    if node -e 'process.exit(process.versions.node.split(".")[0] >= 18 ? 0 : 1)' 2>/dev/null; then
+        log "Node.js found: $(node --version)"
+        NODE_AVAILABLE=true
+    else
+        warning "Node.js 18 or newer is required; found $(node --version)"
+    fi
 else
     warning "Node.js not found"
 fi
 
 if [ "${PYTHON_AVAILABLE}" = false ] && [ "${NODE_AVAILABLE}" = false ]; then
-    error "Python 3 or Node.js is required. Install one and retry."
+    error "Python 3.8+ or Node.js 18+ is required. Install one and retry."
 fi
 
 if [ "${PYTHON_AVAILABLE}" = true ]; then
@@ -135,4 +143,4 @@ log "Install directory: ${INSTALL_DIR}"
 log "Log file: ${LOG_FILE}"
 log ""
 log "Use the project server implementations in server/index.py and server/index.js."
-log "For more information, visit: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0"
+log "For more information, visit: https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool"

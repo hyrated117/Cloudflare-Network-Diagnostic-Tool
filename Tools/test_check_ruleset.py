@@ -33,15 +33,17 @@ failing) without a `Validate` run saying so:
   quota-exhausted 403 (flagged by `x-ratelimit-remaining: 0`, `retry-after` or a body
   that says "rate limit") is reported as the quota and never mentions the permission —
   the two share a status but not a fix;
-- a transient read failure is retried and a refusal is not: a 5xx, 429 or the shedding 400
-  is asked again, a 401, 403 or 404 is reported at once, the pause doubles, the attempts
-  are bounded and the last failure keeps its code, while a body that does not parse is
-  read once because asking again returns the same bytes.
+- a transient read failure is retried and a refusal is not: HTTP 500, 502, 503 or 504,
+  408, 425, 429 or the shedding 400 is asked again, a 401, 403 or 404 is reported at once,
+  the pause doubles, the attempts are bounded and the last failure keeps its code, while
+  a body that does not parse is read once because asking again returns the same bytes,
+  and a redirect to HTTP or to another host is refused before it is followed, without
+  echoing URL secrets.
 
     python3 Tools/test_check_ruleset.py
 
 Stdlib only, and no network: every case feeds `compare()` a mapping, and the retry cases
-fake `urlopen` the way the other audits' self-tests do.
+fake the opener the way the other audits' self-tests do.
 """
 
 import contextlib
@@ -175,18 +177,16 @@ class Retries(unittest.TestCase):
     def run_retries(self, action, **kwargs):
         return check_ruleset.with_retries(action, sleep=self.slept.append, **kwargs)
 
-    def test_a_transient_status_is_retried(self):
-        self.assertEqual(self.run_retries(self.then([http_error(503)])), b"{}")
-        self.assertEqual(self.calls, 2)
-        self.assertEqual(self.slept, [check_ruleset.RETRY_DELAY])
-
-    def test_the_rate_limit_and_the_shedding_400_are_retried(self):
-        for code in (400, 429):
+    def test_every_retry_status_is_retried(self):
+        for code in sorted(check_ruleset.RETRY_STATUSES):
             with self.subTest(code=code):
                 self.calls = 0
                 self.slept.clear()
-                self.assertEqual(self.run_retries(self.then([http_error(code)])), b"{}")
-                self.assertEqual(self.calls, 2)
+                self.assertEqual(
+                    self.run_retries(self.then([http_error(code)])), b"{}"
+                )
+                self.assertEqual(self.calls, 2, code)
+                self.assertEqual(self.slept, [check_ruleset.RETRY_DELAY], code)
 
     def test_a_refusal_is_not_retried(self):
         for code in (401, 403, 404):
@@ -240,21 +240,85 @@ class ReadRuleset(unittest.TestCase):
     def setUp(self):
         self.asked = []
         self.slept = []
+        self.handlers = []
         self.addCleanup(mock.patch.stopall)
 
     def patched(self, *answers):
-        """Point `urlopen` at `answers` in turn and record every URL asked for."""
+        """Point the opener at `answers` in turn and record every URL asked for."""
         queue = list(answers)
+        opener = mock.Mock()
 
-        def urlopen(request, timeout=None):
+        def open_request(request, timeout=None):
             self.asked.append(request.full_url)
             answer = queue.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
-        mock.patch.object(check_ruleset.urllib.request, "urlopen", urlopen).start()
+        def build_opener(*handlers):
+            self.handlers.extend(handlers)
+            return opener
+
+        opener.open.side_effect = open_request
+        mock.patch.object(
+            check_ruleset.urllib.request, "build_opener", build_opener
+        ).start()
         mock.patch.object(check_ruleset.time, "sleep", self.slept.append).start()
+
+    def handler(self):
+        self.patched(Answer(b"{}"))
+        data, problem = check_ruleset.read_ruleset("owner/name", 27486599)
+        self.assertEqual((data, problem), ({}, None))
+        self.assertEqual(len(self.handlers), 1)
+        return self.handlers[0]
+
+    def test_an_https_to_http_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_ruleset.urllib.request.Request("https://api.github.com/x")
+        with self.assertRaisesRegex(LookupError, "refused redirect to non-HTTPS"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "http://api.github.com/x"
+            )
+
+    def test_an_https_redirect_is_followed(self):
+        handler = self.handler()
+        request = check_ruleset.urllib.request.Request("https://api.github.com/x")
+        redirect = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://api.github.com/y"
+        )
+        self.assertEqual(redirect.full_url, "https://api.github.com/y")
+
+    def test_a_cross_host_https_redirect_is_refused(self):
+        handler = self.handler()
+        request = check_ruleset.urllib.request.Request("https://api.github.com/x")
+        with self.assertRaisesRegex(LookupError, "another host"):
+            handler.redirect_request(
+                request, None, 302, "Found", {}, "https://other.test/x"
+            )
+
+    def test_a_refused_redirect_hides_url_userinfo_and_query(self):
+        handler = self.handler()
+        request = check_ruleset.urllib.request.Request("https://api.github.com/x")
+        with self.assertRaises(LookupError) as caught:
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://alice:hunter2@other.test/x?token=s3cret",
+            )
+        message = str(caught.exception)
+        self.assertIn("refused redirect to non-HTTPS URL http://other.test/", message)
+        for secret in ("alice", "hunter2", "s3cret"):
+            self.assertNotIn(secret, message)
+
+    def test_a_refused_redirect_is_reported(self):
+        self.patched(LookupError("refused redirect to non-HTTPS URL http://example.test"))
+        data, problem = check_ruleset.read_ruleset("owner/name", 27486599)
+        self.assertIsNone(data)
+        self.assertIn("refused redirect to non-HTTPS URL", problem)
+        self.assertEqual(len(self.asked), 1)
 
     def test_a_transient_failure_then_the_ruleset_is_read(self):
         self.patched(

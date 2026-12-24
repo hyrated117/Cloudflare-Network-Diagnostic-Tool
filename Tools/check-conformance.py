@@ -10,15 +10,15 @@ the value cannot match because the servers run at different moments) and the tex
 of a tool result, which the runtimes serialize with different whitespace; its payload
 is compared instead.
 
-No request reaches the internet. Everything except `health_score` and the `doh_test`
-cases is answered without any network access at all: the arguments are
-rejected before a lookup, or PATH is emptied so trace_route reports that no
-traceroute tool exists. The `doh_test` cases talk only to the loopback fixture this
-script starts for itself (see below). `health_score` probes 1.1.1.1:443, so the check
-replaces that connect() in both runtimes (a sitecustomize stub for Python, a
---require stub for Node) and asks twice. The stubs answer the first probe as
-reachable and the second as blocked, so the documented mapping is asserted in both
-directions - 95/healthy then 64/degraded - instead of accepting whichever way a
+No request reaches the internet. Everything except `health_score`, `doh_test` and the
+record and DNSSEC lookups is answered without any network access at all: the arguments
+are rejected before a lookup, or PATH is emptied so trace_route reports that no
+traceroute tool exists. The `doh_test` and record-lookup cases talk only to the loopback
+fixture this script starts for itself (see below). `health_score` runs a TCP connect, a
+DNS lookup and a DoH request, so the check replaces those calls in both runtimes (a
+sitecustomize stub for Python, a --require stub for Node) and asks three times. The stubs
+answer the three checks differently on each call, so the documented results are asserted
+in both servers - 100/healthy, 30/degraded and 0/down - instead of accepting whichever way a
 real network happened to go. Each stub names the outcome it handed back on stderr,
 and the check counts those markers, so a changed probe target fails instead of
 silently falling back to the network.
@@ -30,8 +30,9 @@ The DoH cases are served by a loopback HTTP fixture listening on 127.0.0.1:0: it
 returns JSON bodies of exactly 64 KiB and one byte more,
 a body nested 20,000 levels deep, and a
 302, so the shared body cap, the shared parse depth and the refused redirect are asserted
-without contacting a DoH provider. `CNDT_DOH_TEST_ORIGIN` names that fixture's origin, so
-the session also proves a second private target is still refused with the switch set.
+without contacting a DoH provider. The record and DNSSEC lookups get their answers from
+the same fixture's `/dns-query` path. `CNDT_DOH_TEST_ORIGIN` names that fixture's origin,
+so the session also proves a second private target is still refused with the switch set.
 Every range in the expected set is probed with one literal from it, and each server's
 declared list is compared with that set, so neither a one-sided nor a both-sided change
 can pass unnoticed.
@@ -273,6 +274,14 @@ EXPECTED_DOH_RANGES = (
     "64:ff9b:1::/48",
     "fc00::/7",
     "fe80::/10",
+    "192.0.0.0/24",
+    "198.18.0.0/15",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "::/96",
+    "2002::/16",
+    "fec0::/10",
+    "ff00::/8",
 )
 # A numeric spelling of a public address: 134744072 is 8.8.8.8. The corpus above is every
 # private spelling, so a numeric parser that refused each of them — or answered no address
@@ -406,10 +415,11 @@ REQUESTS = [
     {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "export_results", "arguments": "not an object"}},
     {"jsonrpc": "2.0", "id": 21, "method": "does/not/exist", "params": {}},
     {"jsonrpc": "2.0", "id": 22, "method": "ping", "params": None},
-    # The only network calls, stubbed: the first probe succeeds, the second fails,
-    # so both documented score/status pairs are asserted.
+    # The only network calls, stubbed: each call answers its three checks differently, so
+    # the healthy, degraded and down results are all asserted.
     {"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
     {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 54, "method": "tools/call", "params": {"name": "health_score", "arguments": {}}},
     # Carriage returns must be quoted like every other CSV special, or the row
     # splits when the export is read back.
     {"jsonrpc": "2.0", "id": CSV_NUMBERS_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"note": "a\rb", "crlf": "a\r\nb", "comma": "a, b", "quote": "a \"b\"", "count": 2, "trailing": 1230.0, "half": 0.5, "tenth": 0.1, "tiny": 1e-7, "e16": 1e16, "e21": 1e21, "negzero": -0.0, "nested": {"a": 1.0}}}}},
@@ -422,6 +432,16 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # Record and DNSSEC lookups are answered by the loopback fixture's /dns-query path.
+    {"jsonrpc": "2.0", "id": "mx:mx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "ns:mx.records.test", "method": "tools/call", "params": {"name": "ns_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "soa:mx.records.test", "method": "tools/call", "params": {"name": "soa_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:mx.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:insecure.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "insecure.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:bogus.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "bogus.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:missing.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "missing.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:error.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "error.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:invalid.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "a..b"}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -446,11 +466,14 @@ REQUESTS = [
     {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
 ]
 MALFORMED_LINE = "{not json"
-# The stubs answer the probes in this order, so the results are asserted exactly.
+# The stubs answer the checks in this order, so the results are asserted exactly.
 HEALTH_SCORE_EXPECTED = (
-    {"reachable": True, "score": 95, "status": "healthy"},
-    {"reachable": False, "score": 64, "status": "degraded"},
+    {"reachable": True, "score": 100, "status": "healthy", "checks": {"tcp": True, "dns": True, "doh": True}},
+    {"reachable": False, "score": 30, "status": "degraded", "checks": {"tcp": False, "dns": True, "doh": False}},
+    {"reachable": False, "score": 0, "status": "down", "checks": {"tcp": False, "dns": False, "doh": False}},
 )
+# Per check, the outcome of its 1st, 2nd and 3rd call, in the order of the list above.
+PROBE_OUTCOMES = {"tcp": (True, False, False), "dns": (True, True, False), "doh": (True, False, False)}
 # Printed to stderr by both stubs; the count proves the probe really was stubbed.
 PROBE_MARKER = "conformance-probe:"
 LIVE_TRACE_REQUESTS = [
@@ -459,46 +482,109 @@ LIVE_TRACE_REQUESTS = [
 
 # Prepended to PYTHONPATH; `site` imports it before the server does anything.
 PYTHON_PROBE_STUB = '''\
-"""Stub the health_score probe for Tools/check-conformance.py."""
+"""Stub the health_score checks for Tools/check-conformance.py."""
 
 import socket
+import ssl
 import sys
+import threading
 
-_calls = 0
-_original = socket.create_connection
+OUTCOMES = __OUTCOMES__
+BODY = b'{"Status":0,"Answer":[]}'
+_calls = {"tcp": 0, "dns": 0, "doh": 0}
+_connection = socket.create_connection
+_getaddrinfo = socket.getaddrinfo
+_wrap_socket = ssl.SSLContext.wrap_socket
+
+
+def outcome(name):
+    _calls[name] += 1
+    ok = OUTCOMES[name][_calls[name] - 1]
+    print("conformance-probe: " + name + " " + ("reachable" if ok else "blocked"), file=sys.stderr)
+    return ok
+
+
+class Peer(socket.socket):
+    def getpeername(self):
+        return ("1.1.1.1", 443)
+
+
+def serve(sock):
+    try:
+        data = b""
+        while b"\\r\\n\\r\\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        sock.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Type: application/dns-json\\r\\nContent-Length: " + str(len(BODY)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + BODY)
+    finally:
+        sock.close()
 
 
 def create_connection(address, *args, **kwargs):
-    global _calls
-    if tuple(address[:2]) != ("1.1.1.1", 443):
-        return _original(address, *args, **kwargs)
-    _calls += 1
-    print("conformance-probe: " + ("reachable" if _calls == 1 else "blocked"), file=sys.stderr)
-    if _calls == 1:
+    target = tuple(address[:2])
+    if target == ("1.1.1.1", 443):
+        if not outcome("tcp"):
+            raise OSError("conformance check: probe blocked")
         return socket.socketpair()[0]
-    raise OSError("conformance check: probe blocked")
+    if target[0] == "cloudflare-dns.com":
+        if not outcome("doh"):
+            raise OSError("conformance check: probe blocked")
+        near, far = socket.socketpair()
+        threading.Thread(target=serve, args=(far,), daemon=True).start()
+        return Peer(fileno=near.detach())
+    return _connection(address, *args, **kwargs)
+
+
+def getaddrinfo(host, port, *args, **kwargs):
+    if host == "cloudflare.com":
+        if not outcome("dns"):
+            raise socket.gaierror(-2, "conformance check: lookup blocked")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.16.0.1", port))]
+    if host == "cloudflare-dns.com":
+        # The lookup made before the request; the connection itself is stubbed above.
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.16.0.1", port))]
+    return _getaddrinfo(host, port, *args, **kwargs)
+
+
+def wrap_socket(self, sock, *args, **kwargs):
+    if kwargs.get("server_hostname") == "cloudflare-dns.com":
+        return sock
+    return _wrap_socket(self, sock, *args, **kwargs)
 
 
 socket.create_connection = create_connection
-'''
+socket.getaddrinfo = getaddrinfo
+ssl.SSLContext.wrap_socket = wrap_socket
+'''.replace("__OUTCOMES__", repr(PROBE_OUTCOMES))
 
-# Loaded with `node --require`; patches the connect the server makes.
+# Loaded with `node --require`; patches what the server's checks call.
 NODE_PROBE_STUB = """\
 'use strict';
-// Stub the health_score probe for Tools/check-conformance.py.
+// Stub the health_score checks for Tools/check-conformance.py.
 const net = require('node:net');
+const dns = require('node:dns');
+const https = require('node:https');
 const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 
-let calls = 0;
-const original = net.createConnection;
+const OUTCOMES = __OUTCOMES__;
+const BODY = Buffer.from('{"Status":0,"Answer":[]}');
+const calls = { tcp: 0, dns: 0, doh: 0 };
+const outcome = (name) => {
+  calls[name] += 1;
+  const ok = OUTCOMES[name][calls[name] - 1];
+  process.stderr.write(`conformance-probe: ${name} ${ok ? 'reachable' : 'blocked'}\\n`);
+  return ok;
+};
 
+const originalConnection = net.createConnection;
 net.createConnection = function createConnection(options, ...rest) {
   if (!options || options.host !== '1.1.1.1' || options.port !== 443) {
-    return original.apply(net, [options, ...rest]);
+    return originalConnection.apply(net, [options, ...rest]);
   }
-  calls += 1;
-  const reachable = calls === 1;
-  process.stderr.write(`conformance-probe: ${reachable ? 'reachable' : 'blocked'}\\n`);
+  const reachable = outcome('tcp');
   const socket = new EventEmitter();
   socket.destroy = () => {};
   process.nextTick(() => {
@@ -507,7 +593,35 @@ net.createConnection = function createConnection(options, ...rest) {
   });
   return socket;
 };
-"""
+
+const originalLookup = dns.promises.lookup;
+dns.promises.lookup = async (host, options) => {
+  if (host === 'cloudflare.com') {
+    if (!outcome('dns')) throw Object.assign(new Error('conformance check: lookup blocked'), { code: 'ENOTFOUND' });
+    return [{ address: '104.16.0.1', family: 4 }];
+  }
+  if (host === 'cloudflare-dns.com') {
+    // The lookup made before the request; the request itself is stubbed below.
+    return [{ address: '104.16.0.1', family: 4 }];
+  }
+  return originalLookup.call(dns.promises, host, options);
+};
+
+const originalRequest = https.request;
+https.request = function request(options, callback) {
+  if (!options || options.hostname !== 'cloudflare-dns.com') return originalRequest.apply(https, arguments);
+  const reachable = outcome('doh');
+  const fake = new EventEmitter();
+  fake.end = () => process.nextTick(() => {
+    if (!reachable) return fake.emit('error', new Error('conformance check: probe blocked'));
+    const response = Readable.from([BODY]);
+    response.statusCode = 200;
+    response.complete = true;
+    callback(response);
+  });
+  return fake;
+};
+""".replace("__OUTCOMES__", json.dumps(PROBE_OUTCOMES))
 
 # Prepended to PYTHONPATH for the peer-check sessions. Each name answers twice: the first
 # lookup is the one the server makes before the request, the second is the transport's own
@@ -637,6 +751,11 @@ def normalize(value):
     if isinstance(value, dict):
         normalized = {}
         for key, item in value.items():
+            if key == "latencyMs" and isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                # How long a check took cannot match between two servers; whether it is a
+                # non-negative count is asserted by check_health_scores.
+                normalized[key] = "<ms>"
+                continue
             if key == "timestamp":
                 # The value is the instant the call ran, which can never match between two
                 # servers. The shape must: a timestamp in any other format is kept verbatim,
@@ -719,6 +838,8 @@ def build_env(workdir, doh_port):
     # `check_doh_blocks` runs a second session without it, and `check_doh_scope` proves a
     # different private target is refused while it is set.
     env["CNDT_DOH_TEST_ORIGIN"] = f"http://127.0.0.1:{doh_port}"
+    # The origin switch is test-only, so every fixture session says it is a test run.
+    env["CNDT_ENV"] = "test"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(workdir / "python"), env.get("PYTHONPATH"))))
     # A Windows path goes in with forward slashes: NODE_OPTIONS is split with shell-like
     # quoting, so a backslash inside the quotes is an escape and node looks for
@@ -730,14 +851,63 @@ def build_env(workdir, doh_port):
 
 
 def check_probe_stub(label, stderr):
-    """Both probes must have been answered by the stub, not by the network."""
+    """Both stubs must have answered every check from their own stub, not the network."""
     answered = stderr.count(PROBE_MARKER)
-    if answered != len(HEALTH_SCORE_EXPECTED):
-        fail(f"{label}: the health_score probe stub answered {answered} of {len(HEALTH_SCORE_EXPECTED)} probes (probe target or stubbing changed)")
+    expected = len(HEALTH_SCORE_EXPECTED) * len(PROBE_OUTCOMES)
+    if answered != expected:
+        fail(f"{label}: the health_score probe stub answered {answered} of {expected} checks (probe target or stubbing changed)")
+
+
+# DoH JSON answers for the record and DNSSEC fixtures, keyed by name and query type.
+DNS_FIXTURE = {
+    "mx.records.test": {
+        "15": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+        "2": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
+        "6": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
+        "1": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),
+    },
+    "insecure.records.test": {
+        "1": (200, '{"Status":0,"AD":false,"Answer":[{"name":"insecure.records.test.","type":1,"TTL":300,"data":"192.0.2.2"}]}'),
+    },
+    "bogus.records.test": {
+        "1": (200, '{"Status":2,"AD":false}'),
+    },
+    "missing.records.test": {
+        "15": (200, '{"Status":3,"AD":false}'),
+    },
+    "error.records.test": {
+        "15": (500, '{"error":"fixture failed"}'),
+    },
+}
+
+RECORD_LOOKUP_EXPECTED = {
+    "mx:mx.records.test": {"tool": "mx_lookup", "domain": "mx.records.test", "status": "ok", "records": [{"priority": 10, "exchange": "a.mx.records.test"}, {"priority": 20, "exchange": "b.mx.records.test"}]},
+    "ns:mx.records.test": {"tool": "ns_lookup", "domain": "mx.records.test", "status": "ok", "servers": ["ns1.records.test", "ns2.records.test"]},
+    "soa:mx.records.test": {"tool": "soa_lookup", "domain": "mx.records.test", "status": "ok", "soa": {"nsname": "ns1.records.test", "hostmaster": "hostmaster.records.test", "serial": 2026010101, "refresh": 7200, "retry": 3600, "expire": 1209600, "minimum": 300}},
+    "dnssec:mx.records.test": {"tool": "dnssec_check", "domain": "mx.records.test", "status": "ok", "validated": True},
+    "dnssec:insecure.records.test": {"tool": "dnssec_check", "domain": "insecure.records.test", "status": "ok", "validated": False},
+    "dnssec:bogus.records.test": {"tool": "dnssec_check", "domain": "bogus.records.test", "status": "error", "validated": False, "error": "DNSSEC validation failed"},
+    "mx:missing.records.test": {"tool": "mx_lookup", "domain": "missing.records.test", "status": "error", "records": [], "error": "domain does not resolve"},
+    "mx:error.records.test": {"tool": "mx_lookup", "domain": "error.records.test", "status": "error", "records": [], "error": "DNS lookup failed"},
+    "mx:invalid.records.test": {"tool": "mx_lookup", "domain": "a..b", "status": "error", "records": [], "error": "domain is not a valid hostname"},
+}
+
+
+def check_record_lookups(label, normalized):
+    """Each record and DNSSEC lookup must return its documented fields."""
+    results = {
+        response.get("id"): (response.get("result") or {}).get("structuredContent")
+        for response in normalized
+        if isinstance(response.get("id"), str)
+    }
+    for key, expected in RECORD_LOOKUP_EXPECTED.items():
+        actual = {field: (results.get(key) or {}).get(field) for field in expected}
+        if actual != expected:
+            fail(f"{label}: {key} returned {actual}, expected {expected}")
 
 
 def check_health_scores(label, normalized):
-    """Both documented outcomes must come back exactly, in request order."""
+    """The documented outcomes must come back exactly, in request order."""
     results = []
     for response in normalized:
         result = response.get("result")
@@ -748,17 +918,52 @@ def check_health_scores(label, normalized):
         return fail(f"{label}: answered {len(results)} health_score results, expected {len(HEALTH_SCORE_EXPECTED)}")
     for index, (result, expected) in enumerate(zip(results, HEALTH_SCORE_EXPECTED), start=1):
         actual = {key: result.get(key) for key in expected}
+        checks = result.get("checks")
+        if not isinstance(checks, list):
+            fail(f"{label}: health_score probe {index} returned checks {checks!r}, expected a list")
+            continue
+        names = []
+        passing = {}
+        for check in checks:
+            if not isinstance(check, dict):
+                fail(f"{label}: health_score probe {index} returned a check {check!r}, expected an object")
+                continue
+            names.append(check.get("name"))
+            passing[check.get("name")] = check.get("ok")
+            latency = check.get("latencyMs")
+            if check.get("ok"):
+                # normalize() replaces a non-negative integer count with "<ms>".
+                if latency != "<ms>":
+                    fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a passing check must report a non-negative integer")
+            elif latency is not None:
+                fail(f"{label}: health_score probe {index} reports latencyMs {latency!r} for a check with ok ={check.get('ok')!r}; a failed check must report null")
+        if names != list(expected["checks"]):
+            fail(f"{label}: health_score probe {index} returned checks named {names}, expected {list(expected['checks'])} in order, with no duplicates")
+        actual["checks"] = passing
         if actual != expected:
             fail(f"{label}: health_score probe {index} returned {actual}, expected {expected}")
 
 
 class DohFixtureHandler(BaseHTTPRequestHandler):
-    """Answer `/doh/<bytes>` with a JSON body of exactly that many bytes."""
+    """Serve the DoH fixtures on loopback, including `/dns-query` record answers."""
 
     def do_GET(self):
         # Every request that reaches the fixture is recorded, so a hostile spelling that
         # escaped the address check is visible even when it also fails to answer.
         self.server.requests.append(self.path)
+        if self.path.startswith("/dns-query?"):
+            query = dict(part.split("=", 1) for part in self.path.split("?", 1)[1].split("&") if "=" in part)
+            entry = DNS_FIXTURE.get(query.get("name"), {}).get(query.get("type"))
+            if entry is None:
+                return self.send_error(404)
+            status, text = entry
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/dns-json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/stall":
             # Accept the connection and write nothing: only a deadline covering the status
             # line and the headers can end this request.
@@ -1041,6 +1246,7 @@ def run_server(command, workdir, label, doh_fixture):
         return []
     check_probe_stub(label, completed.stderr)
     check_health_scores(label, normalized)
+    check_record_lookups(label, normalized)
     check_doh_cap(label, normalized)
     check_doh_redirect(label, normalized)
     check_doh_truncated(label, normalized)

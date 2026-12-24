@@ -9,6 +9,7 @@ SERVER_DIR="${INSTALL_DIR}/server"
 CONFIG_DIR="${INSTALL_DIR}/config"
 
 command -v python3 >/dev/null 2>&1 || { echo "Python 3 is required." >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { echo "Python 3.8 or newer is required." >&2; exit 1; }
 SOURCE="${REPO_ROOT}/server/index.py"
 [ -f "${SOURCE}" ] || { echo "Server source not found: ${SOURCE}" >&2; exit 1; }
 
@@ -31,7 +32,7 @@ SCRIPT_JSON="$(json_escape "${SERVER_SCRIPT}")"
 cat > "${CONFIG_DIR}/mcp-server.json" <<EOF
 {
   "name": "Cloudflare Network Diagnostic Tool",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "MCP server for Cloudflare network diagnostics",
   "type": "stdio",
   "command": "${PYTHON_JSON}",
@@ -45,7 +46,7 @@ EOF
 cat > "${CONFIG_DIR}/mcp-client.json" <<EOF
 {
   "name": "Cloudflare Diagnostic Client",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "MCP Client configuration for Cloudflare Network Diagnostic Tool",
   "servers": {
     "cloudflare-diagnostics": {

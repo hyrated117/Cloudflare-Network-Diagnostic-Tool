@@ -48,7 +48,7 @@ function Find-Node {
     return $null
 }
 
-$version = "1.1.0"
+$version = "1.1.1"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $pythonSource = Join-Path $repoRoot "server\index.py"
 $nodeSource = Join-Path $repoRoot "server\index.js"

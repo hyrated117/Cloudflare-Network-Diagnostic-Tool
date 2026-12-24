@@ -21,9 +21,10 @@ jobs:
       - name: Delete the branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -o pipefail
-          branch="${{ github.event.pull_request.head.ref }}"
+          branch="$HEAD_REF"
           if [ -z "$branch" ]; then
             echo "No branch name in the event; nothing to delete"
             exit 0

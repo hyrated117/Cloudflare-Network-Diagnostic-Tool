@@ -13,6 +13,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Changed
+- `dns_check` with `record_type: "SOA"` now calls the last SOA field `minimum` on both
+  servers instead of `minttl`, so it matches `soa_lookup` and RFC 1035. Both servers
+  still read the raw `minttl` field that Node's resolver and the wire format use; only
+  the returned name changes. `Tools/test_parity.py` and `docs/Modules.md` now name
+  `minimum`.
+
 ## [1.1.0] - 2026-12-22
 
 ### Security

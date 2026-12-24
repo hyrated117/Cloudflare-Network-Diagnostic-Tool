@@ -625,9 +625,12 @@ releases, skips drafts and judges prereleases — their assets are served to use
 fails a release with no `verify-release.yml` run created at or after its publish that
 concluded `success`, naming for each how many runs came after the publish and what they
 concluded, so a red verifier reads differently from a missing one. It never compares the
-run's ref with the tag: the verifier is dispatched on the default branch so a fixed one
-applies to a release already published. A release published before this audit existed is
-named as a failure too, because an exemption list is a hole nobody re-reads, and
+run's ref with the tag: the verifier is dispatched on the default branch so the workflow
+and its reporter stay current, while its verification jobs check out the release tag so
+each release is judged by the rules it shipped with. That is what lets v1.0.1 and v1.0.2
+pass: their archives ship five-tool installers, and their own tags' checks expect five
+tools. A release published before this audit existed is named as a failure too, because
+an exemption list is a hole nobody re-reads, and
 `--max-releases` bounds the read to the ten newest, so a repository with a long tail does
 not turn one run into dozens of requests.
 
@@ -1215,9 +1218,15 @@ downloads the same two assets, checks the archive with `check-archive.py` and ha
 extracted pack to `Tools/check-installers.ps1`, so the PowerShell installers a Windows
 user runs are handshaked against published bytes too. The publishing job proves the
 local archive before upload; this proves the bytes GitHub serves, so a truncated,
-replaced or wrongly versioned upload fails a check instead of a user. It checks out the
-default branch, so a fixed verifier can be dispatched against an already published
-release.
+replaced or wrongly versioned upload fails a check instead of a user. It validates the tag
+and checks out the release tag in each verification job, so a release is judged by the
+rules from its own tag: a rule added to `main` later does not retroactively re-judge an old
+release. The workflow itself and its reporter are still loaded from the dispatch ref, so a
+fix to reporting applies to a release already published. That is what lets v1.0.1 and
+v1.0.2 pass: their archives ship the five-tool installers of their tags, so their own
+checks expect five tools instead of today's nine. `Tools/check-workflows.py` fails a
+verifier that checks out anything else, checks out before validating the tag, or runs a
+check before the tag checkout.
 
 That dispatch is not only for a fix. `release.yml` publishes with the run's
 `GITHUB_TOKEN`, and an event created with that token starts no workflow, so the
@@ -1225,10 +1234,11 @@ That dispatch is not only for a fix. `release.yml` publishes with the run's
 tag day creates: v1.0.1 published with no verification run behind it, and the one
 dispatched with `tag: v1.0.1` was what checked the bytes GitHub served. The
 publishing job now asks for it itself, in a step after the publish, which names the
-default branch so the verifier is the current one rather than the copy the tag was
-cut with, and the job holds `actions: write` because `gh workflow run` is refused
-without it. `Tools/check-workflows.py` fails a `release.yml` that drops the step,
-the tag, the default-branch ref, the order after the publish or the permission, and
+default branch so the workflow and its reporter are current rather than the copy the tag
+was cut with; the verification jobs then check out the release tag for that release's
+rules. The job holds `actions: write` because `gh workflow run` is refused without it.
+`Tools/check-workflows.py` fails a `release.yml` that drops the step, the tag, the
+default-branch ref, the order after the publish or the permission, and
 `Tools/test_check_workflows.py` pins each half.
 
 A verification that concludes red is reported too, because a tag's runs are on no check
@@ -1274,9 +1284,10 @@ Older reports with the shared title are left open for manual review because they
 contain failures for several tags.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
-title, the tag, the tag format check before `gh`, a token or repository, pipefail, either
-asset, the digest comparison, the shared served-asset helper, the pinned lookup, the cap or
-the closer, and `Tools/test_check_workflows.py` pins each half.
+title, the tag, the tag format check before `gh`, the release-tag checkout that supplies
+the verification rules, a token or repository, pipefail, either asset, the digest
+comparison, the shared served-asset helper, the pinned lookup, the cap or the closer, and
+`Tools/test_check_workflows.py` pins each half.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and

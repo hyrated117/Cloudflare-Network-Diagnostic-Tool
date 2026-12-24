@@ -417,7 +417,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
   a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
-  release actually serves, on Linux and again on Windows. A verification that concludes
+  release actually serves, on Linux and again on Windows. Each verification job validates
+  the tag and checks out the release tag before running the checks from that tree, so a
+  release is judged by the rules it shipped with — v1.0.1 and v1.0.2 ship five-tool
+  installers and their own tags' checks expect five tools — while the workflow and its
+  reporter stay current from the dispatch ref. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the

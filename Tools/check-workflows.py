@@ -3,7 +3,7 @@
 unpinned code, drop half of a command without saying so, discard a command's failure,
 cancel a run that is waiting for a runner, or hold a step no job reads.
 
-All 32 checks are about failures GitHub reports as nothing at all.
+All 33 checks are about failures GitHub reports as nothing at all.
 Keys: a workflow file is a set of mappings — the top level, each job, each step, the
 filter under each `on` event and a job's `strategy` — and GitHub reads a fixed set of keys
 in each. A key outside that set is not a syntax error: the file parses, the workflow
@@ -418,6 +418,12 @@ reporting fixes reach old releases. A missing checkout, a checkout of another re
 second checkout off the tag, a checkout before the tag format check, or a check command
 before the tag checkout fails the rule.
 
+macOS verifier run name: `verify-release-macos.yml` must keep the top-level `run-name`
+that `VERIFY_MACOS_RUN_NAME` pins, `Verify release (macOS) <tag>`. The release audit finds
+the macOS pass by comparing each run's `display_title` with that title, so a rename leaves
+every new release without a matched macOS run and reports it as unverified. Both the
+release event and the dispatch input must supply the tag, since either starts a run.
+
 Both workflow spellings GitHub accepts are read (`.yml` and `.yaml`), and every generic
 rule — timeouts, pins, line continuations — runs over all of them, so a file renamed to
 the other spelling cannot drop out with nothing to show it. The named rules still require
@@ -716,6 +722,13 @@ VERIFY_RELEASE_JOBS = {
 # as `display_title`, which the release audit compares with the tag before counting the run.
 VERIFY_RELEASE_RUN_NAME = (
     "Verify release ${{ github.event.release.tag_name || inputs.tag }}"
+)
+# The macOS verifier's run name. The release audit matches each run's `display_title`
+# against `Verify release (macOS) <tag>`, so a rename would leave a new release's macOS
+# pass unmatched and report the release as unverified.
+VERIFY_MACOS_WORKFLOW = "verify-release-macos.yml"
+VERIFY_MACOS_RUN_NAME = (
+    "Verify release (macOS) ${{ github.event.release.tag_name || inputs.tag }}"
 )
 # The workflow whose jobs report the checks `main` requires besides the pin review, and
 # those checks: a matrix job's `name:` with the leg filled in, and — for the job that calls
@@ -4325,6 +4338,31 @@ def check_verify_report(label, data):
         f"ok {label}: reports a failed verification in one issue naming the tag, both "
         "assets and the digest the served archive diverges at, and drills both report "
         "steps on demand"
+    )
+
+
+def check_verify_macos_run_name(label, data):
+    """`verify-release-macos.yml` must keep the run name the release audit reads.
+
+    The release audit finds the macOS verification pass by listing the workflow's runs and
+    comparing each `display_title` with `Verify release (macOS) <tag>`. A missing or
+    renamed top-level `run-name` leaves that title unmatched, so every new release reads
+    as unverified even after the macOS job passes. The run name must carry the tag from
+    both the release event and the dispatch input, since either starts a verification.
+    """
+    if not isinstance(data, dict):
+        return fail(f"{label} is missing")
+    run_name = data.get("run-name")
+    if run_name != VERIFY_MACOS_RUN_NAME:
+        return fail(
+            f"{label}: top-level run-name is {run_name!r}; it must be "
+            f"{VERIFY_MACOS_RUN_NAME!r} so the release audit can match a macOS run's "
+            "display_title to `Verify release (macOS) <tag>` instead of reporting new "
+            "releases as unverified"
+        )
+    print(
+        f"ok {label}: top-level run-name binds a macOS run to the release tag for the "
+        "release audit"
     )
 
 
@@ -8816,6 +8854,16 @@ def main():
             f".github/workflows/{VERIFY_WORKFLOW}", loaded[VERIFY_WORKFLOW]
         )
 
+    if VERIFY_MACOS_WORKFLOW not in present:
+        check_verify_macos_run_name(
+            f".github/workflows/{VERIFY_MACOS_WORKFLOW}", None
+        )
+    elif VERIFY_MACOS_WORKFLOW in loaded:
+        check_verify_macos_run_name(
+            f".github/workflows/{VERIFY_MACOS_WORKFLOW}",
+            loaded[VERIFY_MACOS_WORKFLOW],
+        )
+
     if CHECKS_WORKFLOW not in present:
         fail(f".github/workflows/{CHECKS_WORKFLOW} is missing")
     elif CHECKS_WORKFLOW in loaded:
@@ -8876,7 +8924,8 @@ def main():
             "Copilot setup steps, a key GitHub does not read at its level, one a mapping "
             "writes twice, scheduled "
             "macOS checks, macOS calls in a gate, the release's dispatch of the "
-            "verifier, the report a failed verification files, the alert register's "
+            "verifier, the report a failed verification files, the macOS verifier's run "
+            "name, the alert register's "
             "pull-request comparison, a step that reads the base branch where there is "
             "none, the shared checks "
             "workflow, the scheduled audits, a closer outside them and the verifier, the "

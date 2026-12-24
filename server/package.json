@@ -28,7 +28,7 @@
     "url": "git+https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool.git",
     "directory": "server"
   },
-  "homepage": "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0#readme",
+  "homepage": "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool#readme",
   "engines": {
     "node": ">=18.0.0"
   }

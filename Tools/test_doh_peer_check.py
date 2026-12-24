@@ -24,7 +24,9 @@ before the request is written. What this file pins:
 - the fixture origin switch grants nothing unless `CNDT_ENV=test` is also set, on both
   servers;
 - the deadline still bounds the header phase and an error status's body, and keeps the
-  shared timeout message rather than the generic one.
+  shared timeout message rather than the generic one; a Windows TLS handshake timeout near
+  the deadline keeps that message too, while a body cut short or finished before the
+  deadline is not called a timeout.
 
 The HTTPS rebinding case runs the real Node server as well as the loaded Python module.
 Node starts its TLS handshake when the transport connects, so a dial-time lookup that kept
@@ -539,6 +541,159 @@ def check_tls_failure(module, port):
     expect(len(attempts) == 1, "a TLS failure does not dial again", f"{len(attempts)} attempts")
 
 
+def check_tls_handshake_timeout(module, port):
+    """A TLS handshake that times out on Windows reports the timeout message.
+
+    The socket timeout during a TLS handshake can raise ssl.SSLError or OSError
+    rather than socket.timeout, and the guard timer may not have fired yet. The
+    deadline has passed, so the result must be the shared timeout message, not
+    the generic 'Request failed'.
+    """
+    class FakeConnection:
+        """Connects, then raises as a timed-out TLS handshake would on Windows."""
+
+        def __init__(self, host, port, timeout=None):
+            self.host = host
+            self.port = port
+            self.sock = None
+
+        def connect(self):
+            # Simulate the race: the timer has not fired, but the deadline has passed.
+            if self.guard is not None:
+                self.guard.expires = time.monotonic() - 1
+            raise ssl.SSLError("The handshake operation timed out")
+
+        def close(self):
+            self.sock = None
+
+    original = module.CheckedHTTPSConnection
+    module.CheckedHTTPSConnection = FakeConnection
+    try:
+        with Resolution(port):
+            _elapsed, error, result = timed(module, f"https://{FALLBACK_NAME}:{port}/host")
+    finally:
+        module.CheckedHTTPSConnection = original
+    expect(error is None, "a TLS handshake timeout is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "a TLS handshake timeout is an error result", json.dumps(result)[:200])
+    expect(
+        result.get("error") == module.doh_timeout_message(),
+        "the timeout message is returned, not 'Request failed'",
+        repr(result.get("error")),
+    )
+
+
+class FakeSock:
+    """The socket surface `doh_test` touches after a connection is up."""
+
+    def settimeout(self, value):
+        pass
+
+    def close(self):
+        pass
+
+
+class FakeResponse:
+    """A DoH response that returns a body, with or without a promised length."""
+
+    def __init__(self, body, length=None):
+        self.status = 200
+        self.body = body
+        self.length = length
+
+    def read1(self, size):
+        chunk, self.body = self.body[:size], self.body[size:]
+        return chunk
+
+
+def deadline_offset_connection(make_response, offset):
+    """A connection whose guard has the given offset from its deadline, timer unfired."""
+
+    class FakeConnection:
+        def __init__(self, host, port, timeout=None):
+            self.host = host
+            self.port = port
+            self.sock = None
+
+        def connect(self):
+            self.sock = FakeSock()
+            # Simulate the race: the timer has not fired, but the clock has moved.
+            if self.guard is not None:
+                self.guard.expires = time.monotonic() + offset
+
+        def request(self, method, target, headers=None):
+            pass
+
+        def getresponse(self):
+            return make_response()
+
+        def close(self):
+            if self.sock is not None:
+                self.sock.close()
+
+    return FakeConnection
+
+
+def run_at_deadline_offset(module, port, make_response, offset):
+    """Run one `doh_test` against a connection at the given deadline offset."""
+    original = module.CheckedHTTPConnection
+    module.CheckedHTTPConnection = deadline_offset_connection(make_response, offset)
+    try:
+        with Resolution(port):
+            return timed(module, f"http://{FALLBACK_NAME}:{port}/host")
+    finally:
+        module.CheckedHTTPConnection = original
+
+
+def check_incomplete_body_deadline(module, port):
+    """An incomplete body is the incomplete message before the deadline, timeout after."""
+    for offset, expected, message, when in (
+        (0.4, module.DOH_INCOMPLETE_MESSAGE, "incomplete", "before"),
+        (-1, module.doh_timeout_message(), "timeout", "after"),
+    ):
+        _elapsed, error, result = run_at_deadline_offset(
+            module, port, lambda: FakeResponse(b'{"Status":', length=100), offset
+        )
+        expect(error is None, f"an incomplete body {when} the deadline is a tool result", repr(error))
+        result = result or {}
+        expect(
+            result.get("status") == "error",
+            f"an incomplete body {when} the deadline is an error result",
+            json.dumps(result)[:200],
+        )
+        expect(
+            result.get("error") == expected,
+            f"an incomplete body {when} the deadline reports the {message} message",
+            repr(result.get("error")),
+        )
+
+
+def check_complete_body_deadline(module, port):
+    """A complete body before the deadline succeeds; after it, it reports the timeout."""
+    _elapsed, error, result = run_at_deadline_offset(
+        module, port, lambda: FakeResponse(b'{"Status":0}'), 0.4
+    )
+    expect(error is None, "a complete body before the deadline is a tool result", repr(error))
+    result = result or {}
+    expect(result.get("status") == "ok", "a complete body before the deadline succeeds", json.dumps(result)[:200])
+    expect(
+        result.get("error") is None,
+        "a complete body before the deadline is not reported as a timeout",
+        repr(result.get("error")),
+    )
+    _elapsed, error, result = run_at_deadline_offset(
+        module, port, lambda: FakeResponse(b'{"Status":0}'), -1
+    )
+    expect(error is None, "a complete body after the deadline is a tool result", repr(error))
+    result = result or {}
+    expect(result.get("status") == "error", "a complete body after the deadline is an error result", json.dumps(result)[:200])
+    expect(
+        result.get("error") == module.doh_timeout_message(),
+        "a complete body after the deadline reports the timeout message",
+        repr(result.get("error")),
+    )
+
+
 def check_doh_test_origin_requires_test_env(module, port, fixture):
     """The origin switch grants nothing unless CNDT_ENV=test is also set."""
     before = len(fixture.hits)
@@ -704,6 +859,9 @@ def main():
         check_unresolved(module, port)
         check_literal_not_resolved(module, port, fixture)
         check_tls_failure(module, port)
+        check_tls_handshake_timeout(module, port)
+        check_incomplete_body_deadline(module, port)
+        check_complete_body_deadline(module, port)
         check_doh_test_origin_requires_test_env(module, port, fixture)
         check_doh_test_origin_allowed_in_test_env(module, port, fixture)
         check_node_test_origin_gate(module, port, fixture)

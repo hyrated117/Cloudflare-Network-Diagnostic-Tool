@@ -8068,7 +8068,11 @@ RECHECKS = {
     "ci.yml": {
         "test_pre_push.py": (
             "re-runs the read on Windows, where the fault was, since the suite runs on Linux"
-        )
+        ),
+        "test_doh_peer_check.py": (
+            "re-runs the TLS handshake timeout path on Windows, where the race "
+            "occurs, since the suite runs on Linux"
+        ),
     },
 }
 # A file no workflow can run: the skip is a decision rather than a claim about a step

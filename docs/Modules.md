@@ -287,7 +287,7 @@ record type, with the same five second deadline and 64 KiB body cap as `doh_test
 run that names `CNDT_DOH_TEST_ORIGIN` asks that fixture origin instead, as `doh_test` does.
 
 - `mx_lookup` returns `records`: a list of `{"priority": <int>, "exchange": <name>}`,
-  sorted by priority then exchange.
+  sorted by priority then exchange and de-duplicated.
 - `ns_lookup` returns `servers`: a sorted, de-duplicated list of name servers.
 - `soa_lookup` returns `soa`: `nsname`, `hostmaster`, `serial`, `refresh`, `retry`,
   `expire` and `minimum`.

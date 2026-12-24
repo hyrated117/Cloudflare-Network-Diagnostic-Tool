@@ -82,8 +82,10 @@
   `records` list instead of `addresses`: names lower-case without a trailing dot, MX
   objects sorted by priority then exchange, NS names sorted, TXT chunk lists sorted
   chunk by chunk as UTF-8 bytes, SOA one object, all de-duplicated. Keep both
-  normalisers identical; `Tools/test_parity.py` stubs the answers from one record table
-  and asserts the shape, order and the `-32602` refusal.
+  normalisers identical; the `record_type` query and the DoH record lookups call the
+  same one in each server (Node `formatDnsRecords`, Python `format_dns_records`), so
+  `mx_lookup` drops a repeated MX record too. `Tools/test_parity.py` stubs the answers
+  from one record table and asserts the shape, order and the `-32602` refusal.
 - `ci.yml` runs `validate` on Linux, `core-checks`, `package`, `lint` and `windows`. The
   six checks `core-checks` runs come from `.github/workflows/core-checks.yml`, the one
   copy the daily `.github/workflows/macos.yml` calls too; macOS is not part of the

@@ -19,6 +19,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   still read the raw `minttl` field that Node's resolver and the wire format use; only
   the returned name changes. `Tools/test_parity.py` and `docs/Modules.md` now name
   `minimum`.
+- `mx_lookup` now de-duplicates MX records, as `dns_check` does. Both servers use one
+  record normaliser (Node's `formatDnsRecords`, Python's `format_dns_records`) for the
+  `record_type` query and the DoH record lookups, so the shape, de-duplication and sort
+  order have one definition. Transports, tool names and output shapes are unchanged;
+  `Tools/test_parity.py` and `Tools/check-conformance.py` now serve a repeated MX answer
+  to pin the de-duplication.
 
 ## [1.1.0] - 2026-12-22
 

@@ -713,7 +713,11 @@ def lookup_dns_records(name, qtype):
 
 
 def format_dns_records(record_type, records):
-    """De-duplicated, sorted records in the shape both servers return."""
+    """De-duplicated, sorted records in the shape both servers return.
+
+    The `record_type` query and the DoH record lookups both pass their decoded records
+    here, so one function decides the order and the field names.
+    """
     if not records:
         return []
     if record_type == "MX":
@@ -929,23 +933,20 @@ def parse_mx_answer(answer):
         parts = entry["data"].split()
         if len(parts) == 2 and dns_digits(parts[0]):
             records.append({"priority": int(parts[0]), "exchange": strip_root(parts[1])})
-    if not records:
-        return None
-    records.sort(key=lambda item: (item["priority"], item["exchange"]))
-    return {"records": records}
+    records = format_dns_records("MX", records)
+    return {"records": records} if records else None
 
 
 def parse_ns_answer(answer):
-    servers = set()
+    servers = []
     for entry in dns_answers(answer):
         if not isinstance(entry, dict) or entry.get("type") != 2 or not isinstance(entry.get("data"), str):
             continue
         data = entry["data"].strip()
         if data:
-            servers.add(strip_root(data))
-    if not servers:
-        return None
-    return {"servers": sorted(servers)}
+            servers.append(strip_root(data))
+    servers = format_dns_records("NS", servers)
+    return {"servers": servers} if servers else None
 
 
 def parse_soa_answer(answer):
@@ -956,17 +957,16 @@ def parse_soa_answer(answer):
         if len(parts) != 7 or not all(dns_digits(part) for part in parts[2:]):
             continue
         serial, refresh, retry, expire, minimum = (int(part) for part in parts[2:])
-        return {
-            "soa": {
-                "nsname": strip_root(parts[0]),
-                "hostmaster": strip_root(parts[1]),
-                "serial": serial,
-                "refresh": refresh,
-                "retry": retry,
-                "expire": expire,
-                "minimum": minimum,
-            }
-        }
+        soa = format_dns_records("SOA", [{
+            "nsname": strip_root(parts[0]),
+            "hostmaster": strip_root(parts[1]),
+            "serial": serial,
+            "refresh": refresh,
+            "retry": retry,
+            "expire": expire,
+            "minimum": minimum,
+        }])[0]
+        return {"soa": soa}
     return None
 
 

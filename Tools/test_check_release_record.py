@@ -11,11 +11,13 @@ Stdlib only; no network.
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import pathlib
 import unittest
+import urllib.parse
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -40,6 +42,11 @@ def marker(record):
     return "Notes\n\n<!-- verify-release-record: " + json.dumps(record) + " -->\n"
 
 
+def record_digest(record):
+    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def good_record():
     return {
         "schema": 1,
@@ -59,6 +66,15 @@ def good_record():
     }
 
 
+GOOD_RECORD_DIGEST = record_digest(good_record())
+ATTEST_PATH = f"/attestations/sha256:{GOOD_RECORD_DIGEST}?per_page=100"
+CREATED = urllib.parse.quote(PUBLISHED, safe="")
+MACOS_RUNS_PATH = (
+    "/actions/workflows/verify-release-macos.yml/runs?per_page=100"
+    f"&created=%3E%3D{CREATED}&page=1"
+)
+
+
 def good_job(name):
     return {
         "name": name,
@@ -75,14 +91,16 @@ def good_job(name):
 
 
 def good_release(record=None):
+    payload = good_record() if record is None else record
     return {
         "tag_name": TAG,
-        "body": marker(good_record() if record is None else record),
+        "body": marker(payload),
         "published_at": PUBLISHED,
         "target_commitish": "main",
         "assets": [
             {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
             {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
+            {"name": "verification-record.json", "digest": "sha256:" + record_digest(payload)},
         ],
     }
 
@@ -106,6 +124,19 @@ class Reader:
                 ]
             },
             "/releases/latest": {"tag_name": TAG},
+            ATTEST_PATH: {"attestations": [{"bundle": {}}]},
+            MACOS_RUNS_PATH: {
+                "workflow_runs": [
+                    {
+                        "id": 125,
+                        "display_title": f"Verify release (macOS) {TAG}",
+                        "created_at": "2026-12-01T10:01:00Z",
+                        "conclusion": "success",
+                        "status": "completed",
+                        "html_url": "https://github.com/o/r/actions/runs/125",
+                    }
+                ]
+            },
         }
         for path, value in (overrides or {}).items():
             self.answers[path] = value
@@ -113,12 +144,14 @@ class Reader:
 
     def __call__(self, repo, path, token=None):
         self.asked.append(path)
-        if path not in self.answers:
-            raise AssertionError(f"unexpected read: {path}")
-        value = self.answers[path]
-        if isinstance(value, Exception):
-            raise value
-        return value
+        if path in self.answers:
+            value = self.answers[path]
+            if isinstance(value, Exception):
+                raise value
+            return value
+        if path.startswith("/attestations/sha256:"):
+            return {"attestations": [{"bundle": {}}]}
+        raise AssertionError(f"unexpected read: {path}")
 
 
 class Check(unittest.TestCase):
@@ -211,6 +244,53 @@ class Check(unittest.TestCase):
         release = good_release(record)
         problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
         self.assertTrue(any("rules commit" in problem for problem in problems), problems)
+
+    def test_a_record_without_a_signed_attestation_fails(self):
+        problems = self.problems(Reader({ATTEST_PATH: {"attestations": []}}))
+        self.assertTrue(any("no signed attestation" in problem for problem in problems), problems)
+
+    def test_a_record_asset_that_does_not_match_the_marker_fails(self):
+        release = good_release()
+        release["assets"][2]["digest"] = "sha256:" + "9" * 64
+        problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
+        self.assertTrue(
+            any("record asset was replaced or edited" in problem for problem in problems),
+            problems,
+        )
+
+    def test_a_missing_record_asset_fails(self):
+        release = good_release()
+        del release["assets"][2]
+        problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
+        self.assertTrue(any("no verification-record.json asset" in problem for problem in problems), problems)
+
+    def test_a_missing_macos_run_fails(self):
+        problems = self.problems(Reader({MACOS_RUNS_PATH: {"workflow_runs": []}}))
+        self.assertTrue(
+            any("no green macOS verification run" in problem for problem in problems), problems
+        )
+
+    def test_a_failed_macos_run_fails(self):
+        reader = Reader(
+            {
+                MACOS_RUNS_PATH: {
+                    "workflow_runs": [
+                        {
+                            "id": 125,
+                            "display_title": f"Verify release (macOS) {TAG}",
+                            "created_at": "2026-12-01T10:01:00Z",
+                            "conclusion": "failure",
+                            "status": "completed",
+                            "html_url": "https://github.com/o/r/actions/runs/125",
+                        }
+                    ]
+                }
+            }
+        )
+        problems = self.problems(reader)
+        self.assertTrue(
+            any("failure at 2026-12-01T10:01:00Z" in problem for problem in problems), problems
+        )
 
 
 class Main(unittest.TestCase):

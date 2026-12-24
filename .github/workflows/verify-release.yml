@@ -14,7 +14,8 @@ run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}
 # published releases. Both runners check the archive itself — it is Python, so the verdict
 # cannot differ — and each handshakes the installers it can run: the POSIX ones on Linux,
 # the PowerShell ones on Windows. `.github/workflows/verify-release-macos.yml` runs the
-# same published pack through the POSIX installers and config checks on a macOS runner.
+# same published pack through the POSIX installers and config checks on a macOS runner,
+# and the release audit requires that run to pass before a release counts as verified.
 #
 # A verification that concludes red is reported from here too: the `report` job below files
 # one issue naming the tag, both assets and the digest the served archive actually hashes
@@ -378,10 +379,13 @@ jobs:
     permissions:
       # The issue, the verification record asset and release body marker, and the tag
       # commit status are the writes, granted on this job alone: the two verification jobs
-      # need nothing but reads.
+      # need nothing but reads. Signing the record needs an OIDC token and the attestations
+      # scope, which the attest step uses before the record is published.
       contents: write
       issues: write
       statuses: write
+      id-token: write
+      attestations: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # One title for both steps. Each finds the issue by it, so a second copy in a step
@@ -1397,12 +1401,15 @@ jobs:
           reconcile_alert
 
       # The release page is where a release reader looks, and the tag commit's status is
-      # where branch protection and package tools look. Record the pass or failure there
-      # under the same per-tag report lock as the issue, and attach the verification
-      # record asset on success. The step exits non-zero on a provenance problem (tag
-      # commit not on main, moved tag, target mismatch, or served assets that no longer
-      # match the verified pair), so no passing record is written for a tag that changed.
-      - name: Record a passing verification on the release and tag commit
+      # where branch protection and package tools look. The pass is split into three steps
+      # so the record is signed before anything is published: prepare validates provenance
+      # and writes verification-record.json, actions/attest signs that exact file with a
+      # Sigstore certificate, and publish uploads it, writes the release body marker and
+      # posts the status. A failed attestation leaves no passing record or status behind.
+      # Prepare exits non-zero on a provenance problem (tag commit not on main, moved tag,
+      # target mismatch, or served assets that no longer match the verified pair), so no
+      # passing record is written for a tag that changed.
+      - name: Prepare the verification record
         if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1410,11 +1417,32 @@ jobs:
           VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
         run: |
           python3 Tools/publish-verification-record.py \
+            --phase prepare \
             --repo "$GH_REPO" \
             --tag "$RELEASE_TAG" \
             --result success \
             --assets "$VERIFY_ASSETS" \
             --verified-at "${{ needs.verify.outputs.verified_at }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --run-id "${{ github.run_id }}"
+
+      - name: Attest the verification record
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/verification-record/verification-record.json
+
+      - name: Publish the verification record
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 Tools/publish-verification-record.py \
+            --phase finalize \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --result success \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --run-id "${{ github.run_id }}"
 

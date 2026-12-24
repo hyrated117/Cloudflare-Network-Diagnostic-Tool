@@ -10,16 +10,23 @@ the repository API, that:
 - the release target matches the tag commit,
 - the verification run is a `Verify release <tag>` run created after the publish whose
   two verification jobs passed and checked out the release tag,
-- the served asset digests are the ones recorded at verification time.
+- a `Verify release (macOS) <tag>` run created after the publish concluded success,
+- the served asset digests are the ones recorded at verification time, and the record
+  asset matches the marker and has a signed attestation stored for its digest.
 
     python3 Tools/check-release-record.py --repo owner/name --tag v1.2.3
     python3 Tools/check-release-record.py --tag v1.2.3   # repo from $GITHUB_REPOSITORY
 
-Set `GITHUB_TOKEN` to raise the API quota; none is needed for a public repository.
+Set `GITHUB_TOKEN` to raise the API quota and read attestations (`attestations: read`);
+a public repository's releases can be read without one, but the attestation endpoint
+needs a token. Releases verified before verification records existed have no record to
+check; the release audit accepts them as legacy releases. Use `gh attestation verify`
+on the downloaded record asset to verify the attestation's signature.
 Stdlib only, except that the verifier's job names are read from check-verify-release.py.
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -32,6 +39,7 @@ from datetime import datetime, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 ASSETS = ("mcp-installer-pack.tar.gz", "SHA256SUMS")
+RECORD_ASSET = "verification-record.json"
 MARKER = re.compile(r"<!--\s*verify-release-record:\s*(\{.*?\})\s*-->")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 TAG_PATTERN = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -51,6 +59,8 @@ VERIFIER_MODULE = load_verifier()
 VERIFICATION_JOBS = VERIFIER_MODULE.VERIFICATION_JOBS
 CHECKOUT_STEP = VERIFIER_MODULE.CHECKOUT_STEP
 RUN_PREFIX = VERIFIER_MODULE.RUN_TITLE_PREFIX
+MACOS_VERIFIER = VERIFIER_MODULE.MACOS_VERIFIER
+MACOS_RUN_TITLE_PREFIX = VERIFIER_MODULE.MACOS_RUN_TITLE_PREFIX
 
 
 class ReadError(Exception):
@@ -95,10 +105,69 @@ def normalize_digest(value):
     return text if HEX64.match(text) else ""
 
 
+def record_digest(record):
+    """SHA-256 of the canonical verification-record.json bytes."""
+    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def attestations_for(repo, digest, token, read):
+    """The stored attestations for a subject digest; 404 means none are stored."""
+    try:
+        answer = read(repo, f"/attestations/sha256:{digest}?per_page=100", token)
+    except ReadError as error:
+        if "HTTP 404" in str(error):
+            if not token:
+                raise ReadError(
+                    "could not read the attestation without a token: the attestation "
+                    "read needs `attestations: read`; a release with no stored "
+                    "attestation also answers HTTP 404"
+                ) from error
+            return []
+        raise
+    if not isinstance(answer, dict):
+        raise ReadError(
+            f"the API answered for the attestation of {digest} with no object"
+        )
+    entries = answer.get("attestations")
+    if not isinstance(entries, list):
+        raise ReadError(
+            f"the API answered for the attestation of {digest} with no attestations list"
+        )
+    return entries
+
+
+def macos_problem(repo, tag, published, token, read):
+    """Why the tag has no green macOS verification run, or '' when it has one."""
+    if published is None:
+        return "the release publish time cannot be read, so the macOS run cannot be placed after it"
+    try:
+        runs = VERIFIER_MODULE.runs_after(
+            repo,
+            published,
+            tag,
+            token,
+            read,
+            workflow=MACOS_VERIFIER,
+            title_prefix=MACOS_RUN_TITLE_PREFIX,
+        )
+    except VERIFIER_MODULE.ReadError as error:
+        raise ReadError(str(error)) from error
+    if any(run.conclusion == "success" for run in runs):
+        return ""
+    return (
+        "no green macOS verification run created after the publish: "
+        f"{VERIFIER_MODULE.runs_summary(runs, MACOS_VERIFIER)}"
+    )
+
+
 def extract_record(body):
     matches = MARKER.findall(body or "")
     if not matches:
-        return None, "the release body has no verification record marker"
+        return None, (
+            "the release body has no verification record marker (a release verified "
+            "before records existed has none; the audit accepts such legacy releases)"
+        )
     if len(matches) > 1:
         return None, "the release body carries more than one verification record marker"
     try:
@@ -181,6 +250,7 @@ def check_record(repo, tag, token=None, read=None):
     release = read(repo, f"/releases/tags/{tag}", token)
     if not isinstance(release, dict):
         return ["the release cannot be read"]
+    published = parse_time(release.get("published_at"))
     record, error = extract_record(release.get("body") or "")
     if error:
         return [error]
@@ -230,13 +300,16 @@ def check_record(repo, tag, token=None, read=None):
                 problems.append(
                     f"run {run_id} is titled {run_info.get('display_title')!r}, not for {tag}"
                 )
-            published = parse_time(release.get("published_at"))
             created = parse_time(run_info.get("created_at"))
             if published is not None and created is not None and created < published:
                 problems.append(f"run {run_id} was created before the release was published")
             jobs_problem = verify_jobs_ok(repo, run_id, token, read)
             if jobs_problem:
                 problems.append(jobs_problem)
+
+    macos = macos_problem(repo, tag, published, token, read)
+    if macos:
+        problems.append(macos)
 
     recorded_assets = record.get("assets") if isinstance(record.get("assets"), dict) else {}
     current_assets = {}
@@ -262,6 +335,21 @@ def check_record(repo, tag, token=None, read=None):
             problems.append(
                 f"{name} digest is {served}, record says {recorded}: asset replaced after verification"
             )
+    record_asset = current_assets.get(RECORD_ASSET)
+    expected_digest = record_digest(record)
+    if not isinstance(record_asset, dict):
+        problems.append(f"release has no {RECORD_ASSET} asset")
+    else:
+        served_record = normalize_digest(record_asset.get("digest"))
+        if not served_record:
+            problems.append(f"release asset {RECORD_ASSET} has no digest to compare")
+        elif served_record != expected_digest:
+            problems.append(
+                f"{RECORD_ASSET} digest is {served_record}, the record marker hashes "
+                f"to {expected_digest}: the record asset was replaced or edited"
+            )
+        elif not attestations_for(repo, served_record, token, read):
+            problems.append(f"{RECORD_ASSET} has no signed attestation")
     return problems
 
 
@@ -298,7 +386,8 @@ def main(argv=None):
         return 1
     print(
         f"ok release {tag}: verification record matches the tag commit on main, the "
-        "verification run and the served asset digests"
+        "verification run, the served asset digests, the signed attestation and the "
+        "macOS verification"
     )
     return 0
 

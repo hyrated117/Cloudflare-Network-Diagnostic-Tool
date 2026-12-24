@@ -63,6 +63,16 @@ the oldest it judged, rather than leaving the reader to assume they were covered
 Sunday scheduled run and `--all-releases` judge the whole history, so an old release
 whose green run was deleted is still checked again.
 
+A release needs more than the two-platform run: its verification record must match the
+served record asset and carry a signed attestation stored for that asset digest, and the
+same tag must have a green `verify-release-macos.yml` run created after the publish.
+The audit shows the macOS result beside the Linux and Windows run in each release line.
+A release verified before the record and macOS requirements existed is accepted as a
+legacy release: it has no record marker or asset, and its winning run's jobs list no
+verification-record step, so the audit names it `ok legacy release` instead of failing
+it for a record that run could not have written. Any record marker, record asset or
+record step makes it a record release and the full checks apply.
+
 A read that fails fails the audit. A run that cannot say whether a release was verified has
 not judged it, and exiting zero would claim something it never saw. The retry, the
 rate-limit test and the refusal message are `Tools/check-ruleset.py`'s, imported rather
@@ -80,6 +90,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -123,6 +134,19 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 RECORD_MARKER = re.compile(r"<!--\s*verify-release-record:\s*(\{.*?\})\s*-->")
 RECORD_ASSETS = ("mcp-installer-pack.tar.gz", "SHA256SUMS")
+RECORD_ASSET = "verification-record.json"
+MACOS_VERIFIER = "verify-release-macos.yml"
+MACOS_RUN_TITLE_PREFIX = "Verify release (macOS) "
+# The report job steps that write the verification record. A green run whose jobs list
+# none of these predates records: its release has no record to require, so the audit
+# accepts it as a legacy release instead of failing it forever.
+RECORD_STEP_NAMES = (
+    "Prepare the verification record",
+    "Attest the verification record",
+    "Publish the verification record",
+    "Record a passing verification on the release and tag commit",
+    "Record a failed verification on the release and tag commit",
+)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -176,12 +200,17 @@ class Verdict(NamedTuple):
 
     `problem` is set when a green run exists but the release's verification record does
     not match the current tag, target, run or served assets; `winner` is then `None`.
+    `macos_runs` and `macos_winner` are the macOS verifier's runs and its newest green
+    one. `legacy` is set instead of `problem` for a pre-record release the audit accepts.
     """
 
     release: Release
     runs: tuple
     winner: Optional[Run]
     problem: str = ""
+    macos_runs: tuple = ()
+    macos_winner: Optional[Run] = None
+    legacy: str = ""
 
 
 def support(tool=RULESET_AUDIT):
@@ -260,9 +289,10 @@ def refused(url, error, support_module):
     if error.code in (403, 404):
         return (
             f"HTTP {error.code} reading {url}: {detail or 'refused'}. This read needs "
-            "`contents: read` for the releases and `actions: read` for the verifier's "
-            "runs; a token without them is refused, and a private repository needs one "
-            "that can see it"
+            "`contents: read` for the releases, `actions: read` for the verifier's "
+            "runs and `attestations: read` for verification record attestations; a "
+            "token without them is refused, and a private repository needs one that can "
+            "see it"
         )
     return f"HTTP {error.code} reading {url}: {detail or 'no body'}"
 
@@ -353,13 +383,21 @@ def releases(repo, token=None, read=None):
     return found
 
 
-def run_title(tag):
+def run_title(tag, prefix=RUN_TITLE_PREFIX):
     """The workflow run name that binds a verification to one release tag."""
-    return f"{RUN_TITLE_PREFIX}{tag}"
+    return f"{prefix}{tag}"
 
 
-def runs_after(repo, published, tag, token=None, read=None):
-    """Every run of the verifier for `tag` placed at or after `published`.
+def runs_after(
+    repo,
+    published,
+    tag,
+    token=None,
+    read=None,
+    workflow=VERIFIER,
+    title_prefix=RUN_TITLE_PREFIX,
+):
+    """Every run of `workflow` for `tag` placed at or after `published`.
 
     The verifier is dispatched on the default branch so the workflow and its reporter stay
     current; its verification jobs then check out the release tag for that release's rules.
@@ -375,21 +413,21 @@ def runs_after(repo, published, tag, token=None, read=None):
     for page in range(1, MAX_PAGES + 1):
         answer = read(
             repo,
-            f"/actions/workflows/{VERIFIER}/runs?per_page={PAGE_SIZE}"
+            f"/actions/workflows/{workflow}/runs?per_page={PAGE_SIZE}"
             f"&created=%3E%3D{created}&page={page}",
             token,
         )
         chunk = answer.get("workflow_runs") if isinstance(answer, dict) else None
         if not isinstance(chunk, list):
             raise ReadError(
-                f"the API answered for {VERIFIER}'s runs in {repo} with no workflow_runs "
+                f"the API answered for {workflow}'s runs in {repo} with no workflow_runs "
                 f"list on page {page}, so no release was judged"
             )
         for entry in chunk:
             if not isinstance(entry, dict):
                 continue
             title = str(entry.get("display_title") or "")
-            if title != run_title(tag):
+            if title != run_title(tag, title_prefix):
                 continue
             moment = stamp(entry.get("created_at"))
             if moment is None or moment < published:
@@ -408,7 +446,7 @@ def runs_after(repo, published, tag, token=None, read=None):
             break
     else:
         raise ReadError(
-            f"the API answered with at least {MAX_PAGES * PAGE_SIZE} runs of {VERIFIER} "
+            f"the API answered with at least {MAX_PAGES * PAGE_SIZE} runs of {workflow} "
             f"since {published.strftime(STAMP)}, which is the page limit; a run for {tag} "
             "may be on a page this audit did not read, so no release was judged"
         )
@@ -524,6 +562,111 @@ def judge(release, runs, verified=None):
     return Verdict(release, tuple(runs), winner)
 
 
+def newest_success(runs):
+    """The newest run that concluded success, or None."""
+    winner = None
+    for run in runs:
+        if run.conclusion == "success" and (
+            winner is None or run.created >= winner.created
+        ):
+            winner = run
+    return winner
+
+
+def runs_summary(runs, workflow=VERIFIER):
+    """The runs that came after the publish, as one phrase for a report line."""
+    if not runs:
+        label = "the verifier" if workflow == VERIFIER else workflow
+        return f"no run of {label} for this tag was created after the publish"
+    listed = ", ".join(
+        f"{run.conclusion} at {run.created.strftime(STAMP)}" for run in runs
+    )
+    return f"{len(runs)} run(s) after the publish concluded: {listed}"
+
+
+def record_digest(record):
+    """SHA-256 of the canonical verification-record.json bytes."""
+    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def attestations_for(repo, digest, token, read):
+    """The stored attestations for a subject digest; 404 means none are stored."""
+    try:
+        answer = read(repo, f"/attestations/sha256:{digest}?per_page=100", token)
+    except ReadError as error:
+        if "HTTP 404" in str(error):
+            if not token:
+                raise ReadError(
+                    "could not read the attestation without a token: the attestation "
+                    "read needs `attestations: read`; a release with no stored "
+                    "attestation also answers HTTP 404"
+                ) from error
+            return []
+        raise
+    if not isinstance(answer, dict):
+        raise ReadError(
+            f"the API answered for the attestation of {digest} with no object, so no "
+            "release was judged"
+        )
+    entries = answer.get("attestations")
+    if not isinstance(entries, list):
+        raise ReadError(
+            f"the API answered for the attestation of {digest} with no attestations "
+            "list, so no release was judged"
+        )
+    return entries
+
+
+def has_record_steps(repo, run, token, read):
+    """Whether the run's jobs list includes a verification-record step."""
+    if not run.run_id:
+        raise ReadError(
+            f"run {run.url or 'after the publish'} has no id, so its jobs cannot be "
+            "read and no release was judged"
+        )
+    answer = read(
+        repo,
+        f"/actions/runs/{run.run_id}/jobs?per_page={PAGE_SIZE}&filter=latest&page=1",
+        token,
+    )
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list):
+        raise ReadError(
+            f"the API answered for run {run.url or run.run_id}'s jobs with no jobs "
+            "list, so no release was judged"
+        )
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps")
+        for step in steps if isinstance(steps, list) else []:
+            if isinstance(step, dict) and str(step.get("name") or "") in RECORD_STEP_NAMES:
+                return True
+    return False
+
+
+def legacy_release(repo, release, run, token, read):
+    """Why a release with no record is a legacy release, or '' when it is not.
+
+    A release verified before the verifier wrote records has no record marker, no record
+    asset, and its winning run has no verification-record step. Its old run cannot be
+    re-issued, so the audit accepts the green two-platform run as legacy instead of
+    failing until a record appears. Any marker or asset makes it a record release; a run
+    that includes the record steps but left no record failed to publish it.
+    """
+    if RECORD_MARKER.search(release.body or ""):
+        return ""
+    if RECORD_ASSET in dict(release.assets):
+        return ""
+    if has_record_steps(repo, run, token, read):
+        return ""
+    return (
+        "the winning verification run has no verification-record step, so this release "
+        "was verified before records existed"
+    )
+
+
 def tag_commit_of(repo, tag, token, read):
     """The commit SHA a tag points at, peeling an annotated tag object."""
     ref = read(repo, f"/git/ref/tags/{tag}", token)
@@ -618,6 +761,23 @@ def record_problem(repo, release, token, read):
     run_url = str(record.get("verification_run") or "")
     if not re.search(r"/actions/runs/\d+", run_url):
         return "record names no verification run"
+
+    expected_digest = record_digest(record)
+    if RECORD_ASSET not in served:
+        return f"release has no {RECORD_ASSET} asset to match the record"
+    record_asset_digest = served.get(RECORD_ASSET)
+    if not record_asset_digest:
+        return f"release asset {RECORD_ASSET} has no SHA-256 digest to compare"
+    if record_asset_digest != expected_digest:
+        return (
+            f"{RECORD_ASSET} digest is {record_asset_digest}, the record marker hashes "
+            f"to {expected_digest}: the record asset was replaced or edited"
+        )
+    if not attestations_for(repo, expected_digest, token, read):
+        return (
+            f"{RECORD_ASSET} has no signed attestation; re-run the verifier so the "
+            "report job attests it"
+        )
     return ""
 
 
@@ -644,11 +804,34 @@ def audit_full(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
     for release in found:
         try:
             runs = runs_after(repo, release.published, release.tag, token, read)
-            verdict = judge(release, runs, verified_runs(repo, runs, token, read))
-            if verdict.winner is not None:
-                problem = record_problem(repo, release, token, read)
-                if problem:
-                    verdict = Verdict(release, verdict.runs, None, problem)
+            judged = judge(release, runs, verified_runs(repo, runs, token, read))
+            verdict = judged
+            if judged.winner is not None:
+                legacy = legacy_release(repo, release, judged.winner, token, read)
+                if legacy:
+                    verdict = Verdict(
+                        release, judged.runs, judged.winner, legacy=legacy
+                    )
+                else:
+                    macos_runs = runs_after(
+                        repo,
+                        release.published,
+                        release.tag,
+                        token,
+                        read,
+                        workflow=MACOS_VERIFIER,
+                        title_prefix=MACOS_RUN_TITLE_PREFIX,
+                    )
+                    macos_winner = newest_success(macos_runs)
+                    problem = record_problem(repo, release, token, read)
+                    verdict = Verdict(
+                        release,
+                        judged.runs,
+                        None if problem else judged.winner,
+                        problem,
+                        macos_runs,
+                        macos_winner,
+                    )
             verdicts.append(verdict)
         except ReadError as error:
             problems.append(str(error))
@@ -663,17 +846,43 @@ def audit(repo, token=None, max_releases=DEFAULT_MAX_RELEASES, read=None):
 
 def summary_of(verdict):
     """The runs that came after the publish, as one phrase for a report line."""
-    if not verdict.runs:
-        return "no run of the verifier for this tag was created after the publish"
-    listed = ", ".join(
-        f"{run.conclusion} at {run.created.strftime(STAMP)}" for run in verdict.runs
-    )
-    return f"{len(verdict.runs)} run(s) after the publish concluded: {listed}"
+    return runs_summary(verdict.runs)
 
 
-def dispatch_hint(tag):
+def dispatch_hint(tag, workflow=VERIFIER):
     """What to run to fix an unverified release, in the workflow's own vocabulary."""
-    return f"gh workflow run {VERIFIER} -f tag={tag}"
+    return f"gh workflow run {workflow} -f tag={tag}"
+
+
+def winner_description(release, winner):
+    """How an ok line names the verification run and its time."""
+    if winner.conclusion == "success":
+        return (
+            f"{VERIFIER} concluded success on {winner.url or 'its run'} "
+            f"({winner.created.strftime(STAMP)}, after the publish at "
+            f"{release.published.strftime(STAMP)})"
+        )
+    return (
+        f"both {VERIFIER} verification jobs concluded success on "
+        f"{winner.url or 'its run'} (workflow concluded {winner.conclusion}; "
+        f"{winner.created.strftime(STAMP)}, after the publish at "
+        f"{release.published.strftime(STAMP)})"
+    )
+
+
+def macos_description(release, macos_runs, macos_winner):
+    """How a report line names the macOS verification result."""
+    if macos_winner is not None:
+        return (
+            f"macOS {MACOS_VERIFIER} concluded success on "
+            f"{macos_winner.url or 'its run'} "
+            f"({macos_winner.created.strftime(STAMP)}, after the publish at "
+            f"{release.published.strftime(STAMP)})"
+        )
+    return (
+        "macOS has no green verification run created after the publish: "
+        f"{runs_summary(macos_runs, MACOS_VERIFIER)}"
+    )
 
 
 def report(repo, verdicts, problems, total=None, judged=None):
@@ -690,42 +899,56 @@ def report(repo, verdicts, problems, total=None, judged=None):
     unverified = []
     for verdict in verdicts:
         release = verdict.release
-        if verdict.problem:
+        published = release.published.strftime(STAMP)
+        if verdict.legacy:
+            verified += 1
+            print(
+                f"ok legacy release {release.tag}: "
+                f"{winner_description(release, verdict.winner)}; {verdict.legacy}; "
+                "no verification record, signed attestation or macOS result is required"
+            )
+        elif verdict.problem:
+            unverified.append(release.tag)
+            macos_hint = ""
+            if verdict.macos_winner is None:
+                macos_hint = f" and `{dispatch_hint(release.tag, MACOS_VERIFIER)}`"
+            print(
+                f"FAIL: release {release.tag} (published {published}) has a "
+                f"verification record that does not match the release: "
+                f"{verdict.problem}; "
+                f"{macos_description(release, verdict.macos_runs, verdict.macos_winner)}; "
+                f"run `{dispatch_hint(release.tag)}`{macos_hint} so the verifier "
+                f"records the current tag and assets "
+                f"({release.url or 'no release url'})",
+                file=sys.stderr,
+            )
+        elif verdict.winner is not None and verdict.macos_winner is None:
             unverified.append(release.tag)
             print(
-                f"FAIL: release {release.tag} (published "
-                f"{release.published.strftime(STAMP)}) has a verification record that "
-                f"does not match the release: {verdict.problem}; run "
-                f"`{dispatch_hint(release.tag)}` so the verifier records the current tag "
-                f"and assets ({release.url or 'no release url'})",
+                f"FAIL: release {release.tag} (published {published}) has a green "
+                f"Linux and Windows verification run on "
+                f"{verdict.winner.url or 'its run'} but "
+                f"{macos_description(release, verdict.macos_runs, verdict.macos_winner)}; "
+                f"run `{dispatch_hint(release.tag, MACOS_VERIFIER)}` and let the next "
+                f"audit confirm it ({release.url or 'no release url'})",
                 file=sys.stderr,
             )
         elif verdict.winner is not None:
             verified += 1
-            if verdict.winner.conclusion == "success":
-                line = (
-                    f"ok release {release.tag}: {VERIFIER} concluded success on "
-                    f"{verdict.winner.url or 'its run'} "
-                    f"({verdict.winner.created.strftime(STAMP)}, after the publish at "
-                    f"{release.published.strftime(STAMP)})"
-                )
-            else:
-                line = (
-                    f"ok release {release.tag}: both {VERIFIER} verification jobs "
-                    f"concluded success on {verdict.winner.url or 'its run'} "
-                    f"(workflow concluded {verdict.winner.conclusion}; "
-                    f"{verdict.winner.created.strftime(STAMP)}, after the publish at "
-                    f"{release.published.strftime(STAMP)})"
-                )
-            print(line)
+            print(
+                f"ok release {release.tag}: "
+                f"{winner_description(release, verdict.winner)}; "
+                f"{macos_description(release, verdict.macos_runs, verdict.macos_winner)}"
+            )
         else:
             unverified.append(release.tag)
             print(
-                f"FAIL: release {release.tag} (published "
-                f"{release.published.strftime(STAMP)}) has no green verification run "
-                f"created after it: {summary_of(verdict)}; the bytes GitHub serves for "
-                f"this tag were never checked — run `{dispatch_hint(release.tag)}` and "
-                f"let the next audit confirm it ({release.url or 'no release url'})",
+                f"FAIL: release {release.tag} (published {published}) has no green "
+                f"verification run created after it: {summary_of(verdict)}; the bytes "
+                f"GitHub serves for this tag were never checked — run "
+                f"`{dispatch_hint(release.tag)}` and "
+                f"`{dispatch_hint(release.tag, MACOS_VERIFIER)}` and let the next audit "
+                f"confirm it ({release.url or 'no release url'})",
                 file=sys.stderr,
             )
     for problem in problems:
@@ -746,9 +969,8 @@ def report(repo, verdicts, problems, total=None, judged=None):
         )
     if unverified:
         print(
-            f"{len(unverified)} of {len(verdicts)} published release(s) in {repo} have no "
-            f"green verification run created after their publish: "
-            f"{', '.join(unverified)}",
+            f"{len(unverified)} of {len(verdicts)} published release(s) in {repo} are "
+            f"not verified: {', '.join(unverified)}",
             file=sys.stderr,
         )
     if problems or unverified:

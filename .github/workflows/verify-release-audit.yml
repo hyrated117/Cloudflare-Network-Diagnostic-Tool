@@ -1,8 +1,9 @@
 name: Verify release audit
 
-# Tools/check-verify-release.py asks GitHub for every published release and for the
-# `verify-release.yml` runs created after each one was published, so it needs the API and a
-# token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
+# Tools/check-verify-release.py asks GitHub for every published release, the
+# `verify-release.yml` and `verify-release-macos.yml` runs created after each one was
+# published, and the release's verification record and signed attestation, so it needs the
+# API and a token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
 # question this asks — whether the bytes a release serves were ever verified — is answered
 # here.
 #
@@ -74,11 +75,13 @@ on:
 permissions:
   contents: read
   issues: write
-  # Dispatching the verifier for an unverified release needs this scope, alongside the
-  # read below that lists its runs.
+  # Dispatching the verifiers for an unverified release needs this scope, alongside the
+  # read below that lists their runs.
   actions: write
   # `write` covers the read this audit needs for listing runs, and the dispatch of the
-  # verifier for an unverified release.
+  # verifiers for an unverified release. Reading the stored attestation for a record asset
+  # needs the attestations scope.
+  attestations: read
 
 jobs:
   audit:
@@ -218,7 +221,7 @@ jobs:
             opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) failed verification.' "$trigger" "$run_url" "$count")
             sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
             detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
-            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all — or when its npm or PyPI package is missing, wrong, or fails to install and handshake. Read the line, fix what it reports, then re-run the verifier with workflow_dispatch for that tag (for an archive failure) or republish the registry package (for a registry failure): the dispatch runs the current workflow and reporter, while its verification jobs check out the release tag and apply the rules from that tag.'
+            closing='Each line names the release, when it was published, what the verifier runs for that exact tag created after that publish concluded, and any macOS, verification-record or attestation problem. Releases verified before verification records and the macOS job existed are accepted as legacy releases and are not listed. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all — when its macOS run is missing or failed, when its verification record or signed attestation is missing or does not match the served tag and assets, or when its npm or PyPI package is missing, wrong, or fails to install and handshake. Read the line, fix what it reports, then re-run the workflow the line names with workflow_dispatch (or let the next audit dispatch it), or republish the registry package: the dispatch runs the current workflow and reporter, while its verification jobs check out the release tag and apply the rules from that tag.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line
@@ -254,10 +257,12 @@ jobs:
             echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
           fi
 
-      # A failing audit names releases with no green verification. Dispatch the verifier
-      # for each of them, so the gap the audit reports is closed without a hand-run
-      # `gh workflow run`. The audit step already printed the tag in its `FAIL: release`
-      # line, so the tags are read from that log rather than re-querying the API.
+      # A failing audit names releases with no green verification. Dispatch the workflow
+      # each `FAIL: release` line names with `gh workflow run <workflow> -f tag=<tag>`, so
+      # the gap is closed without a hand-run dispatch: verify-release.yml for a missing
+      # archive verification or record, and verify-release-macos.yml for a missing macOS
+      # run. A registry-package failure needs a republish instead and names no workflow,
+      # so its line is skipped.
       - name: Dispatch the verifier for unverified releases
         if: failure()
         env:
@@ -266,27 +271,50 @@ jobs:
         run: |
           set -o errexit
           set -o pipefail
-          # An archive-verification or verification-record failure can be fixed by
-          # dispatching the verifier; a registry-package failure needs a republish
-          # instead, so its line is skipped.
-          tags=$(grep '^FAIL: release ' verify-release-audit.log 2>/dev/null | grep -Fv 'registry package check failed' | sed -n 's/^FAIL: release \([^ ]*\).*/\1/p' | sort -u || true)
-          if [ -z "$tags" ]; then
+          pairs=$(grep '^FAIL: release ' verify-release-audit.log 2>/dev/null \
+            | grep -Fv 'registry package check failed' \
+            | grep -oE 'gh workflow run verify-release(-macos)?\.yml -f tag=[A-Za-z0-9._-]+' \
+            | awk '{ tag=$6; sub(/^tag=/, "", tag); print $4, tag }' \
+            | sort -u || true)
+          if [ -z "$pairs" ]; then
             echo "No unverified release tag found in the audit log; nothing to dispatch"
             exit 0
           fi
-          # One lookup of the latest verifier runs, read against GitHub's own clock so
-          # the cooldown does not depend on the runner's clock. A tag with a queued or
-          # running run is skipped: the next audit would otherwise start another copy,
-          # because a run in progress still reads as unverified. A tag already retried
-          # in the last six hours is skipped too, so a verification that keeps failing
-          # is retried at most a few times a day instead of once per audit trigger.
+          # One lookup of each named workflow's latest runs, read against GitHub's own
+          # clock so the cooldown does not depend on the runner's clock. A tag with a queued
+          # or running run for that workflow is skipped: the next audit would otherwise
+          # start another copy, because a run in progress still reads as unverified. A tag
+          # already retried for that workflow in the last six hours is skipped too, so a
+          # verification that keeps failing is retried at most a few times a day instead of
+          # once per audit trigger.
           now_line=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1)
           now=$(date -u -d "$now_line" +%s)
-          runs=$(gh run list --workflow verify-release.yml --limit 100 --json displayTitle,status,conclusion,createdAt)
+          verify_runs=''
+          macos_runs=''
+          if printf '%s\n' "$pairs" | grep -q '^verify-release\.yml '; then
+            verify_runs=$(gh run list --workflow verify-release.yml --limit 100 --json displayTitle,status,conclusion,createdAt)
+          fi
+          if printf '%s\n' "$pairs" | grep -q '^verify-release-macos\.yml '; then
+            macos_runs=$(gh run list --workflow verify-release-macos.yml --limit 100 --json displayTitle,status,conclusion,createdAt)
+          fi
           refused=0
-          for tag in $tags; do
-            decision=$(printf '%s\n' "$runs" | jq -r --arg tag "$tag" --argjson now "$now" '
-              [ .[] | select(.displayTitle == "Verify release \($tag)") ] as $matching
+          while read -r workflow tag; do
+            [ -n "$workflow" ] || continue
+            case "$workflow" in
+              verify-release.yml)
+                runs=$verify_runs
+                title="Verify release $tag"
+                ;;
+              verify-release-macos.yml)
+                runs=$macos_runs
+                title="Verify release (macOS) $tag"
+                ;;
+              *)
+                continue
+                ;;
+            esac
+            decision=$(printf '%s\n' "$runs" | jq -r --arg title "$title" --argjson now "$now" '
+              [ .[] | select(.displayTitle == $title) ] as $matching
               | ($matching | map(select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending")) | length) as $active
               | ($matching | map(select((.createdAt | fromdateiso8601) >= ($now - 21600))) | length) as $recent
               | if $active > 0 then "active"
@@ -294,20 +322,20 @@ jobs:
                 else "dispatch" end')
             case "$decision" in
               active)
-                echo "Skipping $tag: a queued or running verification already exists"
+                echo "Skipping $tag ($workflow): a queued or running verification already exists"
                 ;;
               recent)
-                echo "Skipping $tag: a verification was already started in the last six hours"
+                echo "Skipping $tag ($workflow): a verification was already started in the last six hours"
                 ;;
               *)
-                echo "Dispatching verify-release.yml for $tag"
-                if ! gh workflow run verify-release.yml -f tag="$tag"; then
-                  echo "::error::could not dispatch the verifier for $tag; the release stays unverified" >&2
+                echo "Dispatching $workflow for $tag"
+                if ! gh workflow run "$workflow" -f tag="$tag"; then
+                  echo "::error::could not dispatch the verifier for $tag ($workflow); the release stays unverified" >&2
                   refused=$((refused + 1))
                 fi
                 ;;
             esac
-          done
+          done <<< "$pairs"
           if [ "$refused" -gt 0 ]; then
             echo "::error::$refused verification dispatch(es) were refused" >&2
             exit 1

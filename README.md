@@ -71,19 +71,33 @@ same stdio server with no third-party dependencies.
 ### Verify a release
 
 The verifier records each result on the tag commit and the release page. A verified
-release carries `verification-record.json` as an asset, and a short
-`**Verification:** verified` line in its body names the verification run. Check a
-release against GitHub yourself:
+release carries `verification-record.json` as an asset, a `**Verification:** verified`
+line and a hidden record marker in its body, and a `release-verification` commit
+status. The report job signs the record with a GitHub artifact attestation, and the
+release audit requires the separate macOS verification job (`verify-release-macos.yml`)
+to pass before a release counts as verified. Check a release against GitHub yourself:
 
 ```bash
 python3 Tools/check-release-record.py --tag v1.1.0
 ```
 
 The command checks that the tag still points at the recorded commit on `main`, the
-release target matches it, the verification run's two verification jobs passed, and
-the served asset SHA-256 digests match the record. Set `GITHUB_TOKEN` to raise the API
-quota; no token is needed for a public repository. A separate macOS job
-(`verify-release-macos.yml`) also extracts each published pack, runs the POSIX
+release target matches it, the verification run's two verification jobs passed, the
+macOS verification passed, the served asset SHA-256 digests match the record, and the
+record asset has a stored signed attestation. Set `GITHUB_TOKEN` (with
+`attestations: read`) to raise the API quota and read attestations. Verify the
+attestation's signature with the GitHub CLI:
+
+```bash
+gh release download v1.1.0 --repo hyrated117/Cloudflare-Network-Diagnostic-Tool \
+  --pattern verification-record.json
+gh attestation verify verification-record.json \
+  --repo hyrated117/Cloudflare-Network-Diagnostic-Tool
+```
+
+Releases verified before verification records and the macOS job existed are accepted
+by the audit as legacy releases; re-run the verifier for such a tag to record, attest
+and check it on macOS. The macOS workflow extracts each published pack, runs the POSIX
 installers and checks the generated client config on a macOS runner.
 
 ### Python installer

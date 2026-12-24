@@ -1,4 +1,7 @@
 name: Verify release (macOS)
+# The same tag binding as verify-release.yml: the release audit reads this display title
+# and requires a green macOS run created after the release was published.
+run-name: Verify release (macOS) ${{ github.event.release.tag_name || inputs.tag }}
 
 # The verifier's Linux job handshakes the POSIX installers and its Windows job the
 # PowerShell installers. Neither sees macOS paths, permissions or shell behavior, so this

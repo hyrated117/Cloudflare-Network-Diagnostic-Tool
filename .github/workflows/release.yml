@@ -255,8 +255,9 @@ jobs:
           gh workflow run verify-release.yml \
             --ref "$DEFAULT_BRANCH" \
             -f "tag=${RELEASE_TAG}"
-          # The macOS runner is not part of verify-release.yml's report state machine;
-          # it runs the POSIX installer handshake against the same published pair.
+          # The macOS runner is a separate workflow; it runs the POSIX installer handshake
+          # against the same published pair, and the release audit requires its pass before
+          # the release counts as verified.
           gh workflow run verify-release-macos.yml \
             --ref "$DEFAULT_BRANCH" \
             -f "tag=${RELEASE_TAG}"

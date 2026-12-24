@@ -9,6 +9,11 @@ The verifier's report job runs this after the two verification jobs conclude:
   published (a moved tag). The record names the tag commit (also the rules commit, since
   the verification jobs checked out the tag), the asset SHA-256 digests, the verification
   run and the finish time.
+- The success path has two phases so `verify-release.yml` can sign the record before it
+  becomes public: `--phase prepare` writes `verification-record.json` and the release body
+  file, the workflow's `actions/attest` step signs that exact file, and `--phase finalize`
+  uploads it, edits the release body and posts the status. Without `--phase` both run in
+  one call, which the failure path still uses.
 - `verification-record.json` is attached to the release as an asset on success, a short
   `**Verification:** verified` (or `failed`) line and a hidden record marker are written
   into the release body, and a `release-verification` commit status is posted on the tag
@@ -32,6 +37,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 TAG_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+)$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -40,6 +46,8 @@ SCHEMA = 1
 MARKER_PREFIX = "<!-- verify-release-record:"
 VERIFICATION_LINE = "**Verification:**"
 STATUS_CONTEXT = "release-verification"
+RECORD_FILE = "verification-record.json"
+STATE_FILE = "publish-state.json"
 
 
 class RecordError(Exception):
@@ -188,8 +196,34 @@ def compose_body(existing, visible, record):
     return (text + "\n\n" + block if text else block) + "\n"
 
 
-def publish(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
+def canonical_record_text(record):
+    """The canonical bytes of verification-record.json, which the attestation covers."""
+    return json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+class Prepared(NamedTuple):
+    """A validated verification record ready to be attested and then published."""
+
+    repo: str
+    tag: str
+    result: str
+    run_url: str
+    run_id: str
+    commit: str
+    record: dict
+    body: str
+    record_file: pathlib.Path
+    body_file: pathlib.Path
+
+
+def prepare(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
             run=run_command):
+    """Validate provenance, check the served assets and write the record files.
+
+    Nothing is uploaded, edited or posted here. The success path runs this first so the
+    signed attestation covers verification-record.json before the asset, body marker or
+    commit status exist, and a failed attestation leaves no passing record behind.
+    """
     if not TAG_PATTERN.match(tag or ""):
         raise RecordError(f"tag {tag!r} is not vMAJOR.MINOR.PATCH")
     if result not in ("success", "failure"):
@@ -282,7 +316,7 @@ def publish(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
     if result == "success":
         visible = (
             f"{VERIFICATION_LINE} verified by [run {run_id}]({run_url}); the record is "
-            "attached as `verification-record.json`."
+            "attached as `verification-record.json` with a signed attestation."
         )
     else:
         visible = (
@@ -290,21 +324,58 @@ def publish(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
             "verification issue for details."
         )
     body = compose_body(release.get("body") or "", visible, record)
-    record_file = workdir / "verification-record.json"
-    record_file.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    record_file = workdir / RECORD_FILE
+    record_file.write_text(canonical_record_text(record), encoding="utf-8")
     body_file = workdir / "release-body.md"
     body_file.write_text(body, encoding="utf-8")
+    state_file = workdir / STATE_FILE
+    state_file.write_text(
+        json.dumps(
+            {
+                "repo": repo,
+                "tag": tag,
+                "result": result,
+                "run_url": run_url,
+                "run_id": str(run_id),
+                "commit": commit,
+                "record": record,
+                "body": body,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return Prepared(
+        repo, tag, result, run_url, str(run_id), commit, record, body,
+        record_file, body_file,
+    )
 
-    if result == "success":
+
+def finalize(prepared, run=run_command):
+    """Upload the prepared record, write the release body marker and post the status."""
+    if not prepared.record_file.is_file():
+        raise RecordError(f"the prepared record file {prepared.record_file} is missing")
+    if prepared.record_file.read_text(encoding="utf-8") != canonical_record_text(
+        prepared.record
+    ):
+        raise RecordError(
+            "verification-record.json changed after it was prepared; refusing to "
+            "publish a record the signed attestation does not cover"
+        )
+    if not prepared.body_file.is_file():
+        raise RecordError(f"the prepared release body file {prepared.body_file} is missing")
+    if prepared.result == "success":
         completed = run(
             [
                 "gh",
                 "release",
                 "upload",
-                tag,
-                str(record_file),
+                prepared.tag,
+                str(prepared.record_file),
                 "--repo",
-                repo,
+                prepared.repo,
                 "--clobber",
             ]
         )
@@ -312,29 +383,92 @@ def publish(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
             detail = (completed.stderr or completed.stdout).strip()[:400]
             raise RecordError(f"could not attach verification-record.json: {detail}")
     completed = run(
-        ["gh", "release", "edit", tag, "--repo", repo, "--notes-file", str(body_file)]
+        [
+            "gh",
+            "release",
+            "edit",
+            prepared.tag,
+            "--repo",
+            prepared.repo,
+            "--notes-file",
+            str(prepared.body_file),
+        ]
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()[:400]
-        raise RecordError(f"could not write the verification marker into the release body: {detail}")
-    state = "success" if result == "success" else "failure"
+        raise RecordError(
+            f"could not write the verification marker into the release body: {detail}"
+        )
+    state = "success" if prepared.result == "success" else "failure"
     description = (
-        f"Release {tag} assets verified"
-        if result == "success"
-        else f"Release {tag} verification failed"
+        f"Release {prepared.tag} assets verified"
+        if prepared.result == "success"
+        else f"Release {prepared.tag} verification failed"
     )
     gh_api(
         run,
-        f"repos/{repo}/statuses/{commit}",
+        f"repos/{prepared.repo}/statuses/{prepared.commit}",
         method="POST",
         fields={
             "state": state,
             "context": STATUS_CONTEXT,
             "description": description[:140],
-            "target_url": run_url,
+            "target_url": prepared.run_url,
         },
     )
-    return record
+    return prepared.record
+
+
+def publish(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
+            run=run_command):
+    """Prepare and finalize one verification record in one call."""
+    prepared = prepare(
+        repo, tag, result, run_url, run_id, assets_id, verified_at, workdir, run=run
+    )
+    return finalize(prepared, run=run)
+
+
+def load_prepared(repo, tag, result, run_url, run_id, workdir):
+    """Read the state written by --phase prepare and rebuild `Prepared`."""
+    workdir = pathlib.Path(workdir)
+    state_file = workdir / STATE_FILE
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RecordError(f"could not read the prepared state {state_file}: {error}") from error
+    if not isinstance(state, dict):
+        raise RecordError(f"the prepared state {state_file} is not a JSON object")
+    expected = {
+        "repo": repo,
+        "tag": tag,
+        "result": result,
+        "run_url": run_url,
+        "run_id": str(run_id),
+    }
+    for key, value in expected.items():
+        if str(state.get(key)) != value:
+            raise RecordError(
+                f"the prepared state names {key}={state.get(key)!r}, not {value!r}"
+            )
+    record = state.get("record")
+    body = state.get("body")
+    commit = str(state.get("commit") or "")
+    if not isinstance(record, dict) or not isinstance(body, str):
+        raise RecordError(f"the prepared state {state_file} has no record or body")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RecordError(f"the prepared state {state_file} has no valid commit")
+    return Prepared(
+        repo,
+        tag,
+        result,
+        run_url,
+        str(run_id),
+        commit,
+        record,
+        body,
+        workdir / RECORD_FILE,
+        workdir / "release-body.md",
+    )
 
 
 def main(argv=None):
@@ -347,6 +481,12 @@ def main(argv=None):
     parser.add_argument("--verified-at", default="", help="finish time in epoch nanoseconds")
     parser.add_argument("--workdir", default="dist/verification-record")
     parser.add_argument(
+        "--phase",
+        choices=("all", "prepare", "finalize"),
+        default="all",
+        help="prepare writes the record files for attestation; finalize publishes them",
+    )
+    parser.add_argument(
         "--repo",
         default=os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY"),
     )
@@ -355,16 +495,44 @@ def main(argv=None):
         print("ERROR: no repository: pass --repo owner/name or set GH_REPO", file=sys.stderr)
         return 1
     try:
-        record = publish(
-            args.repo,
-            args.tag,
-            args.result,
-            args.run_url,
-            args.run_id,
-            args.assets,
-            args.verified_at,
-            args.workdir,
-        )
+        if args.phase == "prepare":
+            prepared = prepare(
+                args.repo,
+                args.tag,
+                args.result,
+                args.run_url,
+                args.run_id,
+                args.assets,
+                args.verified_at,
+                args.workdir,
+            )
+            print(
+                f"ok release {args.tag}: verification record prepared at "
+                f"{prepared.record_file} for commit {prepared.commit} "
+                f"(run {prepared.run_id})"
+            )
+            return 0
+        if args.phase == "finalize":
+            prepared = load_prepared(
+                args.repo,
+                args.tag,
+                args.result,
+                args.run_url,
+                args.run_id,
+                args.workdir,
+            )
+            record = finalize(prepared)
+        else:
+            record = publish(
+                args.repo,
+                args.tag,
+                args.result,
+                args.run_url,
+                args.run_id,
+                args.assets,
+                args.verified_at,
+                args.workdir,
+            )
     except RecordError as error:
         print(f"ERROR: verification record not published: {error}", file=sys.stderr)
         return 1

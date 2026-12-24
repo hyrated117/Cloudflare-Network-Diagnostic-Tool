@@ -175,6 +175,56 @@ class Publish(unittest.TestCase):
         self.assertEqual("success", fields["state"])
         self.assertEqual(RUN_URL, fields["target_url"])
 
+    def test_prepare_writes_the_record_before_anything_is_published(self):
+        gh = Gh()
+        prepared = record_module.prepare(
+            REPO, TAG, "success", RUN_URL, "123", ASSETS_ID, VERIFIED_AT, self.workdir, run=gh
+        )
+
+        self.assertEqual([], gh.uploads)
+        self.assertEqual([], gh.statuses)
+        self.assertFalse(
+            any(command[:3] == ["gh", "release", "edit"] for command in gh.commands),
+            gh.commands,
+        )
+        self.assertTrue(prepared.record_file.is_file())
+        self.assertEqual(
+            record_module.canonical_record_text(prepared.record),
+            prepared.record_file.read_text(encoding="utf-8"),
+        )
+        self.assertTrue((self.workdir / record_module.STATE_FILE).is_file())
+
+        record = record_module.finalize(prepared, run=gh)
+        self.assertEqual(prepared.record, record)
+        self.assertEqual(1, len(gh.uploads))
+        self.assertEqual(1, len(gh.statuses))
+        self.assertIn("**Verification:** verified", gh.body)
+
+    def test_finalize_refuses_a_record_changed_after_it_was_prepared(self):
+        gh = Gh()
+        prepared = record_module.prepare(
+            REPO, TAG, "success", RUN_URL, "123", ASSETS_ID, VERIFIED_AT, self.workdir, run=gh
+        )
+        prepared.record_file.write_text('{"tampered": true}\n', encoding="utf-8")
+
+        with self.assertRaises(record_module.RecordError) as caught:
+            record_module.finalize(prepared, run=gh)
+        self.assertIn("changed after it was prepared", str(caught.exception))
+        self.assertEqual([], gh.uploads)
+        self.assertEqual([], gh.statuses)
+
+    def test_prepared_state_must_match_the_finalize_arguments(self):
+        gh = Gh()
+        record_module.prepare(
+            REPO, TAG, "success", RUN_URL, "123", ASSETS_ID, VERIFIED_AT, self.workdir, run=gh
+        )
+
+        with self.assertRaises(record_module.RecordError) as caught:
+            record_module.load_prepared(
+                REPO, TAG, "failure", RUN_URL, "123", self.workdir
+            )
+        self.assertIn("prepared state names result", str(caught.exception))
+
     def test_a_failure_writes_a_failed_marker_and_status_without_a_record_asset(self):
         gh = Gh()
         record = self.publish(gh, result="failure", assets_id="")

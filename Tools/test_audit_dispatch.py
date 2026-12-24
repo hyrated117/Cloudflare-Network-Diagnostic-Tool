@@ -2,9 +2,11 @@
 """Drill the verifier auto-dispatch step in verify-release-audit.yml with a fake `gh`.
 
 The step is shell inside the workflow, so this test extracts that step's `run:` block
-from the shipped file and runs it with a stub `gh` on PATH. It pins the three safety
-rules: a tag with a queued or running verification is skipped, a tag retried in the last
-six hours is skipped, and a refused dispatch exits non-zero instead of only warning.
+from the shipped file and runs it with a stub `gh` on PATH. It pins the safety rules: a
+tag with a queued or running verification is skipped, a tag retried in the last six
+hours is skipped, and a refused dispatch exits non-zero instead of only warning. It also
+pins that the workflow named in each `FAIL: release` line is the one dispatched, so a
+missing macOS run dispatches verify-release-macos.yml without re-running the verifier.
 
     python3 Tools/test_audit_dispatch.py
 
@@ -38,7 +40,12 @@ if args[:3] == ["api", "--include", "rate_limit"]:
     sys.stdout.write("HTTP/2 200\\r\\nDate: " + os.environ["FAKE_GH_DATE"] + "\\r\\n\\r\\n{}")
     sys.exit(0)
 if args[:2] == ["run", "list"]:
-    sys.stdout.write(open(os.environ["FAKE_GH_RUNS"], encoding="utf-8").read())
+    workflow = ""
+    for index, arg in enumerate(args):
+        if arg == "--workflow" and index + 1 < len(args):
+            workflow = args[index + 1]
+    variable = "FAKE_GH_MACOS_RUNS" if workflow == "verify-release-macos.yml" else "FAKE_GH_RUNS"
+    sys.stdout.write(open(os.environ[variable], encoding="utf-8").read())
     sys.exit(0)
 if args[:2] == ["workflow", "run"]:
     tag = ""
@@ -74,9 +81,25 @@ def dispatch_script():
     return "\n".join(body) + "\n"
 
 
-def run_entry(tag, created, status="completed", conclusion="failure"):
+def fail_line(tag, workflows=("verify-release.yml",)):
+    hints = " and ".join(
+        f"`gh workflow run {workflow} -f tag={tag}`" for workflow in workflows
+    )
+    return (
+        f"FAIL: release {tag} (published ...) has no green verification run: "
+        f"run {hints} and let the next audit confirm it\n"
+    )
+
+
+def run_entry(tag, created, status="completed", conclusion="failure",
+              workflow="verify-release.yml"):
+    title = (
+        f"Verify release (macOS) {tag}"
+        if workflow == "verify-release-macos.yml"
+        else f"Verify release {tag}"
+    )
     return {
-        "displayTitle": f"Verify release {tag}",
+        "displayTitle": title,
         "status": status,
         "conclusion": conclusion,
         "createdAt": created,
@@ -97,11 +120,13 @@ class Dispatch(unittest.TestCase):
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         self.log = self.dir / "gh.log"
         self.runs_path = self.dir / "runs.json"
+        self.macos_runs_path = self.dir / "macos-runs.json"
         self.log.write_text("", encoding="utf-8")
 
-    def run_step(self, log_text, runs=(), refuse=""):
+    def run_step(self, log_text, runs=(), macos_runs=(), refuse=""):
         (self.dir / "verify-release-audit.log").write_text(log_text, encoding="utf-8")
         self.runs_path.write_text(json.dumps(list(runs)), encoding="utf-8")
+        self.macos_runs_path.write_text(json.dumps(list(macos_runs)), encoding="utf-8")
         env = {
             "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
             "HOME": str(self.dir),
@@ -109,6 +134,7 @@ class Dispatch(unittest.TestCase):
             "GH_TOKEN": "test-token",
             "FAKE_GH_LOG": str(self.log),
             "FAKE_GH_RUNS": str(self.runs_path),
+            "FAKE_GH_MACOS_RUNS": str(self.macos_runs_path),
             "FAKE_GH_DATE": NOW,
             "FAKE_GH_REFUSE": refuse,
         }
@@ -130,7 +156,7 @@ class Dispatch(unittest.TestCase):
 
     def test_skips_active_and_recent_tags_and_dispatches_the_rest(self):
         tags = ["v1.1.0", "v1.2.0", "v1.3.0", "v1.4.0", "v1.5.0"]
-        log = "".join(f"FAIL: release {tag} (published ...) has no green\n" for tag in tags)
+        log = "".join(fail_line(tag) for tag in tags)
         runs = [
             run_entry("v1.1.0", "2026-12-24T11:50:00Z", status="queued", conclusion=None),
             run_entry("v1.2.0", "2026-12-24T10:00:00Z", status="in_progress", conclusion=None),
@@ -142,18 +168,86 @@ class Dispatch(unittest.TestCase):
 
         self.assertEqual(0, completed.returncode, completed.stderr)
         dispatched = [
-            call[4].split("=", 1)[1]
+            (call[2], call[4].split("=", 1)[1])
             for call in calls
             if call[:2] == ["workflow", "run"]
         ]
-        self.assertEqual(["v1.4.0", "v1.5.0"], dispatched)
+        self.assertEqual(
+            [("verify-release.yml", "v1.4.0"), ("verify-release.yml", "v1.5.0")],
+            dispatched,
+        )
         self.assertIn("Skipping v1.1.0", completed.stdout)
         self.assertIn("Skipping v1.2.0", completed.stdout)
         self.assertIn("Skipping v1.3.0", completed.stdout)
+        self.assertFalse(
+            any(call[:2] == ["run", "list"] and "verify-release-macos.yml" in call
+                for call in calls),
+            calls,
+        )
+
+    def test_macos_hint_dispatches_macos_and_honors_its_own_cooldown(self):
+        log = (
+            fail_line("v1.1.0", ("verify-release-macos.yml",))
+            + fail_line("v1.2.0", ("verify-release-macos.yml",))
+            + fail_line("v1.3.0", ("verify-release-macos.yml",))
+        )
+        macos_runs = [
+            run_entry("v1.1.0", "2026-12-24T11:50:00Z", status="queued",
+                      conclusion=None, workflow="verify-release-macos.yml"),
+            run_entry("v1.2.0", "2026-12-24T09:00:00Z",
+                      workflow="verify-release-macos.yml"),
+        ]
+        completed, calls = self.run_step(log, (), macos_runs)
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        dispatched = [
+            (call[2], call[4].split("=", 1)[1])
+            for call in calls
+            if call[:2] == ["workflow", "run"]
+        ]
+        self.assertEqual([("verify-release-macos.yml", "v1.3.0")], dispatched)
+        self.assertIn("Skipping v1.1.0 (verify-release-macos.yml)", completed.stdout)
+        self.assertIn("Skipping v1.2.0 (verify-release-macos.yml)", completed.stdout)
+        self.assertTrue(
+            any(call[:2] == ["run", "list"] and "verify-release-macos.yml" in call
+                for call in calls),
+            calls,
+        )
+        self.assertFalse(
+            any(call[:2] == ["run", "list"] and "verify-release.yml" in call
+                for call in calls),
+            calls,
+        )
+
+    def test_a_no_green_line_dispatches_both_workflows(self):
+        log = fail_line("v1.5.0", ("verify-release.yml", "verify-release-macos.yml"))
+        completed, calls = self.run_step(log)
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        dispatched = sorted(
+            (call[2], call[4].split("=", 1)[1])
+            for call in calls
+            if call[:2] == ["workflow", "run"]
+        )
+        self.assertEqual(
+            [
+                ("verify-release-macos.yml", "v1.5.0"),
+                ("verify-release.yml", "v1.5.0"),
+            ],
+            dispatched,
+        )
+        listed = [
+            call[call.index("--workflow") + 1]
+            for call in calls
+            if call[:2] == ["run", "list"]
+        ]
+        self.assertEqual(
+            ["verify-release.yml", "verify-release-macos.yml"], listed
+        )
 
     def test_a_refused_dispatch_fails_the_step_visibly(self):
         completed, calls = self.run_step(
-            "FAIL: release v1.5.0 (published ...) has no green\n",
+            fail_line("v1.5.0"),
             [],
             refuse="v1.5.0",
         )

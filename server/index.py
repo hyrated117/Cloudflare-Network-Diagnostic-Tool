@@ -75,8 +75,9 @@ DNSSEC_BOGUS = "DNSSEC validation failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
-# On Windows a socket timeout can raise another error type before the guard timer fires.
-# Anything within this many seconds of the deadline counts as the timeout.
+# On Windows a socket timeout during the TLS handshake can raise another error type before
+# the guard timer fires. While the handshake runs, anything within this many seconds of the
+# deadline counts as the timeout; once it is done, only a passed deadline does.
 DOH_DEADLINE_GRACE_SECONDS = 0.5
 # A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
 # `http.client` error quotes) stays one short line.
@@ -238,6 +239,7 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
     deadline = None
     fixture = False
     guard = None
+    tls_handshake = False
 
     def open_socket(self, timeout):
         """A connected TCP socket: a literal dialed as itself,
@@ -290,7 +292,9 @@ class CheckedHTTPSConnection(CheckedHTTPConnection, http.client.HTTPSConnection)
         if remaining <= 0:
             raise TimeoutError(doh_timeout_message())
         self.sock.settimeout(remaining)
+        self.tls_handshake = True
         self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        self.tls_handshake = False
 
 
 class DeadlineGuard:
@@ -1545,10 +1549,10 @@ class DiagnosticServer:
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
             # A socket timeout during the TLS handshake on Windows can raise ssl.SSLError
             # or OSError rather than socket.timeout, and the guard timer may not have
-            # fired yet. If the deadline has essentially passed, treat it as a timeout
-            # whatever the exception type.
-            near_deadline = guard.remaining() <= DOH_DEADLINE_GRACE_SECONDS
-            timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or near_deadline
+            # fired yet. Only the handshake gets the grace window; after it, only a passed
+            # deadline turns another error into the timeout message.
+            grace = DOH_DEADLINE_GRACE_SECONDS if getattr(connection, "tls_handshake", False) else 0
+            timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or guard.remaining() <= grace
             if timed_out:
                 return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
             # The detail stays out of the caller's answer: it names the endpoint, the

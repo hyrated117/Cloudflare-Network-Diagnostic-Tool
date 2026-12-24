@@ -1,8 +1,9 @@
 name: Verify release audit
 
-# Tools/check-verify-release.py asks GitHub for every published release and for the
-# `verify-release.yml` runs created after each one was published, so it needs the API and a
-# token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
+# Tools/check-verify-release.py asks GitHub for every published release, the
+# `verify-release.yml` and `verify-release-macos.yml` runs created after each one was
+# published, and the release's verification record and signed attestation, so it needs the
+# API and a token and cannot run in `Validate`: the workflow shapes are checked offline there, and the
 # question this asks — whether the bytes a release serves were ever verified — is answered
 # here.
 #
@@ -62,6 +63,10 @@ on:
     - cron: '26 7 * * *'
   workflow_dispatch:
     inputs:
+      all_releases:
+        description: 'Judge every published release, not only the newest ten'
+        type: boolean
+        default: false
       simulate_failure:
         description: 'Drill the issue steps: fail with canned output instead of auditing the releases'
         type: boolean
@@ -70,10 +75,13 @@ on:
 permissions:
   contents: read
   issues: write
-  # Listing a workflow's runs is a read of the Actions API, refused without this scope: the
-  # audit would fail every run with `HTTP 403` and file an issue saying no release could be
-  # read, which is the one failure that hides the releases it exists to judge.
-  actions: read
+  # Dispatching the verifiers for an unverified release needs this scope, alongside the
+  # read below that lists their runs.
+  actions: write
+  # `write` covers the read this audit needs for listing runs, and the dispatch of the
+  # verifiers for an unverified release. Reading the stored attestation for a record asset
+  # needs the attestations scope.
+  attestations: read
 
 jobs:
   audit:
@@ -108,6 +116,14 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The registry check runs the installed Node server's handshake, so npm and node
+      # must be the same major the release publishes with.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
       # The drill goes first so that it fails the job on its own terms: the audit step
       # below is skipped on that run, no release is read, and the reporter runs because this
       # step failed. It writes the same file the audit step writes, with the one line the
@@ -123,9 +139,30 @@ jobs:
       - name: Audit every published release for a green verification
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALL_RELEASES: ${{ inputs.all_releases || 'false' }}
         run: |
           set -o pipefail
-          python Tools/check-verify-release.py 2>&1 | tee verify-release-audit.log
+          # Sunday's scheduled run judges the whole history: an old release whose only
+          # green run was deleted would otherwise stay outside the newest ten forever.
+          # A hand dispatch can ask for the same scope with `all_releases`.
+          args=()
+          if [ "$ALL_RELEASES" = 'true' ] || { [ "${{ github.event_name }}" = 'schedule' ] && [ "$(date -u +%u)" = '7' ]; }; then
+            args+=(--all-releases)
+          fi
+          python Tools/check-verify-release.py "${args[@]}" 2>&1 | tee verify-release-audit.log
+
+      # The GitHub assets can verify while the npm or PyPI package a user installs is
+      # missing, wrong, or broken. Clean-install each registry package for every release
+      # the audit just judged verified, and handshake the server it installs. This runs
+      # after a failed audit too, so a registry fault is reported beside an archive one;
+      # a simulated drill only exercises the reporter and names no release.
+      - name: Check the npm and PyPI packages
+        if: ${{ !cancelled() && !inputs.simulate_failure }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python Tools/check-registry-packages.py --audit-log verify-release-audit.log 2>&1 | tee -a verify-release-audit.log
 
       - name: Open or refresh the audit issue
         if: failure()
@@ -181,10 +218,10 @@ jobs:
             detail=$(printf '%s\n' "$output" | tail -20)
             closing='The audit stopped without naming a release, so the run log and the output above are where the cause is. A refused API request reads this way, and the token the job passes is what makes it unlikely.'
           else
-            opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) have no green verification.' "$trigger" "$run_url" "$count")
+            opening=$(printf 'The %s verify release audit failed on run %s: %s published release(s) failed verification.' "$trigger" "$run_url" "$count")
             sanitized_problems=$(printf '%s\n' "$problems" | sed -E 's/(reading [^ ]+): .*/\1/')
             detail=$(printf '%s\n%s\n' "$release_failures" "$sanitized_problems" | sed '/^$/d')
-            closing='Each line names the release, when it was published and what the verifier runs for that exact tag created after that publish concluded. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all. Read the verification run the line names, fix what it reports, then re-run the verifier with workflow_dispatch for that tag: the dispatch runs the current workflow and reporter, while its verification jobs check out the release tag and apply the rules from that tag.'
+            closing='Each line names the release, when it was published, what the verifier runs for that exact tag created after that publish concluded, and any macOS, verification-record or attestation problem. Releases verified before verification records and the macOS job existed are accepted as legacy releases and are not listed. A release lands here when the dispatch in release.yml never reached a successful verify-release.yml run — it was refused, the run failed, or the release was published by hand and never verified at all — when its macOS run is missing or failed, when its verification record or signed attestation is missing or does not match the served tag and assets, or when its npm or PyPI package is missing, wrong, or fails to install and handshake. Read the line, fix what it reports, then re-run the workflow the line names with workflow_dispatch (or let the next audit dispatch it), or republish the registry package: the dispatch runs the current workflow and reporter, while its verification jobs check out the release tag and apply the rules from that tag.'
           fi
           # GitHub refuses a body past 65,536 characters with a 422 and files nothing, and
           # the log quoted above is the one input whose size nobody controls: a single line
@@ -218,6 +255,90 @@ jobs:
             python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file verify-release-audit-issue.md
           else
             echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
+          fi
+
+      # A failing audit names releases with no green verification. Dispatch the workflow
+      # each `FAIL: release` line names with `gh workflow run <workflow> -f tag=<tag>`, so
+      # the gap is closed without a hand-run dispatch: verify-release.yml for a missing
+      # archive verification or record, and verify-release-macos.yml for a missing macOS
+      # run. A registry-package failure needs a republish instead and names no workflow,
+      # so its line is skipped.
+      - name: Dispatch the verifier for unverified releases
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o errexit
+          set -o pipefail
+          pairs=$(grep '^FAIL: release ' verify-release-audit.log 2>/dev/null \
+            | grep -Fv 'registry package check failed' \
+            | grep -oE 'gh workflow run verify-release(-macos)?\.yml -f tag=[A-Za-z0-9._-]+' \
+            | awk '{ tag=$6; sub(/^tag=/, "", tag); print $4, tag }' \
+            | sort -u || true)
+          if [ -z "$pairs" ]; then
+            echo "No unverified release tag found in the audit log; nothing to dispatch"
+            exit 0
+          fi
+          # One lookup of each named workflow's latest runs, read against GitHub's own
+          # clock so the cooldown does not depend on the runner's clock. A tag with a queued
+          # or running run for that workflow is skipped: the next audit would otherwise
+          # start another copy, because a run in progress still reads as unverified. A tag
+          # already retried for that workflow in the last six hours is skipped too, so a
+          # verification that keeps failing is retried at most a few times a day instead of
+          # once per audit trigger.
+          now_line=$(gh api --include rate_limit | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1)
+          now=$(date -u -d "$now_line" +%s)
+          verify_runs=''
+          macos_runs=''
+          if printf '%s\n' "$pairs" | grep -q '^verify-release\.yml '; then
+            verify_runs=$(gh run list --workflow verify-release.yml --limit 100 --json displayTitle,status,conclusion,createdAt)
+          fi
+          if printf '%s\n' "$pairs" | grep -q '^verify-release-macos\.yml '; then
+            macos_runs=$(gh run list --workflow verify-release-macos.yml --limit 100 --json displayTitle,status,conclusion,createdAt)
+          fi
+          refused=0
+          while read -r workflow tag; do
+            [ -n "$workflow" ] || continue
+            case "$workflow" in
+              verify-release.yml)
+                runs=$verify_runs
+                title="Verify release $tag"
+                ;;
+              verify-release-macos.yml)
+                runs=$macos_runs
+                title="Verify release (macOS) $tag"
+                ;;
+              *)
+                continue
+                ;;
+            esac
+            decision=$(printf '%s\n' "$runs" | jq -r --arg title "$title" --argjson now "$now" '
+              [ .[] | select(.displayTitle == $title) ] as $matching
+              | ($matching | map(select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending")) | length) as $active
+              | ($matching | map(select((.createdAt | fromdateiso8601) >= ($now - 21600))) | length) as $recent
+              | if $active > 0 then "active"
+                elif $recent > 0 then "recent"
+                else "dispatch" end')
+            case "$decision" in
+              active)
+                echo "Skipping $tag ($workflow): a queued or running verification already exists"
+                ;;
+              recent)
+                echo "Skipping $tag ($workflow): a verification was already started in the last six hours"
+                ;;
+              *)
+                echo "Dispatching $workflow for $tag"
+                if ! gh workflow run "$workflow" -f tag="$tag"; then
+                  echo "::error::could not dispatch the verifier for $tag ($workflow); the release stays unverified" >&2
+                  refused=$((refused + 1))
+                fi
+                ;;
+            esac
+          done <<< "$pairs"
+          if [ "$refused" -gt 0 ]; then
+            echo "::error::$refused verification dispatch(es) were refused" >&2
+            exit 1
           fi
 
       # An issue that outlives its fault is noise nobody re-reads, so a passing run closes

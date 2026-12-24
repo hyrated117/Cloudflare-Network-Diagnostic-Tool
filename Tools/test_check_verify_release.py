@@ -30,7 +30,8 @@ passing — without a `Validate` run saying so:
 - an API read problem prints an `ERROR: ` line, not a `FAIL: release ` line, so it cannot
   read as an unverified release;
 - an invocation with no repository fails instead of judging nothing, and a negative
-  `--max-releases` fails instead of judging everything.
+  `--max-releases` fails instead of judging everything, a limit names the oldest release
+  it judged and how many it skipped, and `--all-releases` judges every older release.
 
     python3 Tools/test_check_verify_release.py
 
@@ -39,8 +40,10 @@ fakes the opener the way the other audits' self-tests do.
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 import pathlib
 import unittest
 import urllib.error
@@ -69,6 +72,36 @@ PUBLISHED = "2026-12-01T10:00:00Z"
 LATER = "2026-12-01T10:00:41Z"
 EARLIER = "2026-12-01T09:59:59Z"
 RED_THEN_GREEN = "2026-12-01T10:05:00Z"
+TAG_COMMIT = "a" * 40
+ARCHIVE_SHA = "1" * 64
+SUMS_SHA = "2" * 64
+
+
+def record_digest(record):
+    """SHA-256 of the canonical verification-record.json bytes."""
+    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def default_record(tag, **overrides):
+    """A verification record marker body that matches the default release."""
+    record = {
+        "schema": 1,
+        "tag": tag,
+        "tag_commit": TAG_COMMIT,
+        "rules_commit": TAG_COMMIT,
+        "target_commitish": "main",
+        "verified": True,
+        "verified_at": PUBLISHED,
+        "verification_run": "https://github.com/o/r/actions/runs/9",
+        "verification_run_id": "9",
+        "assets": {
+            "mcp-installer-pack.tar.gz": {"sha256": ARCHIVE_SHA},
+            "SHA256SUMS": {"sha256": SUMS_SHA},
+        },
+    }
+    record.update(overrides)
+    return record
 
 
 def release(
@@ -77,14 +110,41 @@ def release(
     draft=False,
     prerelease=False,
     url=None,
+    body=None,
+    assets=None,
+    target="main",
+    record_overrides=None,
 ):
     """One release as the API lists it, in the fields this audit reads."""
+    record = default_record(tag, **(record_overrides or {}))
+    has_record = body is None
+    if has_record:
+        body = (
+            "Release notes\n\n<!-- verify-release-record: "
+            + json.dumps(record, sort_keys=True, separators=(",", ":"))
+            + " -->\n"
+        )
+    if assets is None:
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
+            {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
+        ]
+        if has_record:
+            assets.append(
+                {
+                    "name": verify.RECORD_ASSET,
+                    "digest": "sha256:" + record_digest(record),
+                }
+            )
     return {
         "tag_name": tag,
         "published_at": published,
         "draft": draft,
         "prerelease": prerelease,
         "html_url": url or f"https://github.com/o/r/releases/tag/{tag}",
+        "body": body,
+        "assets": assets,
+        "target_commitish": target,
     }
 
 
@@ -109,13 +169,51 @@ def run(
     }
 
 
-def job(name, conclusion="success", status="completed"):
-    """One verifier job as the jobs API lists it."""
+def macos_run(
+    created=LATER,
+    conclusion="success",
+    status="completed",
+    number=99,
+    tag="v1.0.1",
+    display_title=None,
+):
+    """One macOS verifier run as the API lists it."""
     return {
+        "id": number,
+        "created_at": created,
+        "conclusion": conclusion if status == "completed" else None,
+        "status": status,
+        "display_title": (
+            f"Verify release (macOS) {tag}" if display_title is None else display_title
+        ),
+        "html_url": f"https://github.com/o/r/actions/runs/{number}",
+    }
+
+
+def job(name, conclusion="success", status="completed", checkout=True, record=False):
+    """One verifier job as the jobs API lists it."""
+    entry = {
         "name": name,
         "conclusion": conclusion if status == "completed" else None,
         "status": status,
     }
+    if checkout:
+        entry["steps"] = [
+            {
+                "name": "Checkout the verifier at the release tag",
+                "conclusion": "success" if status == "completed" else None,
+                "status": "completed" if status == "completed" else status,
+            }
+        ]
+    if record:
+        entry.setdefault("steps", []).append(
+            {
+                "name": "Prepare the verification record",
+                "conclusion": "success",
+                "status": "completed",
+            }
+        )
+    return entry
 
 
 def jobs(*entries):
@@ -136,9 +234,31 @@ class Server:
 
     def __call__(self, _repo, path, _token=None):
         self.asked.append(path)
+        if "verify-release-macos.yml" in path:
+            for fragment, payload in self.answers:
+                if "verify-release-macos" in fragment and fragment in path:
+                    return payload
+            for fragment, payload in self.answers:
+                if fragment in path and isinstance(payload, dict):
+                    for entry in payload.get("workflow_runs") or []:
+                        title = str(entry.get("display_title") or "")
+                        if title.startswith("Verify release "):
+                            tag = title[len("Verify release ") :]
+                            return {"workflow_runs": [macos_run(tag=tag)]}
+            return {"workflow_runs": []}
         for fragment, payload in self.answers:
             if fragment in path:
                 return payload
+        if "/attestations/sha256:" in path:
+            return {"attestations": [{"bundle": {}}]}
+        if "/git/ref/tags/" in path:
+            return {"object": {"sha": TAG_COMMIT, "type": "commit"}}
+        if "/git/tags/" in path:
+            return {"object": {"sha": TAG_COMMIT, "type": "commit"}}
+        if "/compare/main..." in path:
+            return {"status": "behind"}
+        if "/git/ref/heads/" in path:
+            return {"object": {"sha": "c" * 40, "type": "commit"}}
         raise AssertionError(f"unexpected read: {path}")
 
 
@@ -187,7 +307,9 @@ class Accepted(Audit, unittest.TestCase):
         self.assertIn(
             "ok release v1.0.1: verify-release.yml concluded success on "
             "https://github.com/o/r/actions/runs/9 (2026-12-01T10:00:41Z, after the "
-            "publish at 2026-12-01T10:00:00Z)",
+            "publish at 2026-12-01T10:00:00Z); macOS verify-release-macos.yml "
+            "concluded success on https://github.com/o/r/actions/runs/99 "
+            "(2026-12-01T10:00:41Z, after the publish at 2026-12-01T10:00:00Z)",
             out,
         )
         self.assertIn(
@@ -527,9 +649,7 @@ class Refused(Audit, unittest.TestCase):
         )
         self.assertIn("gh workflow run verify-release.yml -f tag=v1.0.1", err)
         self.assertIn(
-            "1 of 1 published release(s) in o/r have no green verification run "
-            "created after their publish: v1.0.1",
-            err,
+            "1 of 1 published release(s) in o/r are not verified: v1.0.1", err
         )
         self.assertEqual("", out)
 
@@ -573,6 +693,24 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("1 run(s) after the publish concluded: failure", err)
         self.assertIn("the bytes GitHub serves for this tag were never checked", err)
+
+    def test_a_run_whose_job_never_checked_out_the_tag_stays_unverified(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                (
+                    "/actions/runs/12/jobs",
+                    jobs(
+                        job("Verify published assets", checkout=False),
+                        job("Verify published assets (Windows)"),
+                    ),
+                ),
+                ("/runs", runs(run(LATER, "failure", number=12))),
+            ]
+        )
+
+        self.assertEqual(1, status)
+        self.assertIn("were never checked", err)
 
     def test_a_run_missing_a_verification_job_stays_unverified(self):
         status, _out, err, _server = self.report(
@@ -659,6 +797,259 @@ class Refused(Audit, unittest.TestCase):
         self.assertEqual(["/releases?per_page=100&page=1"], server.asked)
 
 
+class RecordChecks(Audit, unittest.TestCase):
+    """The verification record must match the current tag, target and served assets."""
+
+    def test_a_replaced_asset_fails_the_audit(self):
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": "sha256:" + "9" * 64},
+            {"name": "SHA256SUMS", "digest": "sha256:" + SUMS_SHA},
+        ]
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(assets=assets))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("asset replaced after verification", err)
+        self.assertIn("FAIL: release v1.0.1", err)
+
+    def test_a_new_run_that_left_no_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(body="Notes only\n"))),
+                (
+                    "/actions/runs/9/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                        job("Report a verification that failed", record=True),
+                    ),
+                ),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("no verification record", err)
+
+    def test_a_legacy_release_without_a_record_passes_with_a_note(self):
+        status, out, err, server = self.report(
+            [
+                ("/releases", releases(release(body="Notes only\n"))),
+                (
+                    "/actions/runs/9/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                        job("Report a verification that failed"),
+                    ),
+                ),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(0, status, err)
+        self.assertEqual("", err)
+        self.assertIn("ok legacy release v1.0.1", out)
+        self.assertIn("before records existed", out)
+        self.assertIn("no verification record, signed attestation or macOS result is required", out)
+        self.assertFalse(
+            any("verify-release-macos" in path for path in server.asked), server.asked
+        )
+
+    def test_a_record_asset_that_does_not_match_the_marker_fails(self):
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
+            {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
+            {"name": verify.RECORD_ASSET, "digest": "sha256:" + "9" * 64},
+        ]
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(assets=assets))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("record asset was replaced or edited", err)
+
+    def test_a_record_without_a_signed_attestation_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/attestations/", {"attestations": []}),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("no signed attestation", err)
+        self.assertIn("gh workflow run verify-release.yml -f tag=v1.0.1", err)
+
+    def test_a_record_failure_with_no_macos_run_names_both_dispatches(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(body="Notes only\n"))),
+                (
+                    "/actions/runs/9/jobs",
+                    jobs(
+                        job("Verify published assets"),
+                        job("Verify published assets (Windows)"),
+                        job("Report a verification that failed", record=True),
+                    ),
+                ),
+                ("/runs", runs(run())),
+                ("/verify-release-macos.yml/runs", runs()),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("gh workflow run verify-release.yml -f tag=v1.0.1", err)
+        self.assertIn("gh workflow run verify-release-macos.yml -f tag=v1.0.1", err)
+
+    def test_a_tag_that_moved_after_the_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/tags/v1.0.1",
+                    {"object": {"sha": "b" * 40, "type": "commit"}},
+                ),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("tag moved", err)
+
+    def test_a_tag_commit_not_on_main_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/compare/main...", {"status": "ahead"}),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("not on main", err)
+
+    def test_a_release_target_on_another_commit_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                (
+                    "/releases",
+                    releases(
+                        release(
+                            target="release-1.2",
+                            record_overrides={"target_commitish": "release-1.2"},
+                        )
+                    ),
+                ),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/heads/release-1.2",
+                    {"object": {"sha": "b" * 40, "type": "commit"}},
+                ),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("does not match tag commit", err)
+
+    def test_a_release_target_that_changed_since_the_record_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(target="release-1.2"))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("release target changed from 'main' to 'release-1.2'", err)
+
+    def test_a_rules_commit_that_is_not_the_tag_commit_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(record_overrides={"rules_commit": "b" * 40}))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("rules commit", err)
+
+    def test_a_record_without_a_verification_run_fails(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release(record_overrides={"verification_run": ""}))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("names no verification run", err)
+
+    def test_an_annotated_tag_is_peeled_and_accepted(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                (
+                    "/git/ref/tags/v1.0.1",
+                    {"object": {"sha": "c" * 40, "type": "tag"}},
+                ),
+                ("/git/tags/", {"object": {"sha": TAG_COMMIT, "type": "commit"}}),
+            ]
+        )
+        self.assertEqual(0, status, err)
+        self.assertIn("ok release v1.0.1", out)
+
+
+class MacOSChecks(Audit, unittest.TestCase):
+    """The audit requires a green macOS verification run created after the publish."""
+
+    def test_a_missing_macos_run_fails_and_names_the_macos_dispatch(self):
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/verify-release-macos.yml/runs", runs()),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertEqual("", out)
+        self.assertIn("FAIL: release v1.0.1", err)
+        self.assertIn("has a green Linux and Windows verification run", err)
+        self.assertIn("macOS has no green verification run created after the publish", err)
+        self.assertIn("gh workflow run verify-release-macos.yml -f tag=v1.0.1", err)
+
+    def test_a_failed_macos_run_is_named_with_its_conclusion(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/verify-release-macos.yml/runs", runs(macos_run(conclusion="failure"))),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("1 run(s) after the publish concluded: failure at", err)
+        self.assertIn("macOS has no green verification run", err)
+
+    def test_a_macos_run_for_another_tag_does_not_count(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/verify-release-macos.yml/runs", runs(macos_run(tag="v9.9.9"))),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("macOS has no green verification run created after the publish", err)
+
+    def test_a_macos_run_before_the_publish_does_not_count(self):
+        status, _out, err, _server = self.report(
+            [
+                ("/releases", releases(release())),
+                ("/runs", runs(run())),
+                ("/verify-release-macos.yml/runs", runs(macos_run(created=EARLIER))),
+            ]
+        )
+        self.assertEqual(1, status)
+        self.assertIn("macOS has no green verification run created after the publish", err)
+
+
 class Limit(Audit, unittest.TestCase):
     """`--max-releases`, and what it leaves unjudged."""
 
@@ -684,6 +1075,60 @@ class Limit(Audit, unittest.TestCase):
         self.assertIn("--max-releases takes a whole number of releases, not -1", err)
         self.assertEqual([], server.asked)
         self.assertEqual("", out)
+
+    def test_the_limit_says_what_it_left_unjudged_and_names_the_oldest_it_read(self):
+        answers = [
+            (
+                "/releases",
+                releases(release("v1.1.0"), release("v1.0.0", "2026-11-01T09:00:00Z")),
+            ),
+            ("/runs", runs(run(tag="v1.1.0"))),
+        ]
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r", "--max-releases", "1")
+        )
+
+        self.assertEqual(0, status, err)
+        self.assertIn(
+            "note: judged the newest 1 of 2 published release(s); 1 older "
+            "release(s) were not judged; the oldest judged release is v1.1.0",
+            out,
+        )
+        self.assertIn("--all-releases", out)
+        # The skipped tag is not named: the note reports the coverage, not the holes.
+        self.assertNotIn("v1.0.0", out)
+
+    def test_all_releases_judges_older_releases_past_the_default(self):
+        # Newest first, as the API lists them: index 10 is the oldest release, and only
+        # it lacks a green run. The default limit of ten never reaches it.
+        entries = []
+        answers = [("/releases", None)]
+        for index in range(11):
+            tag = f"v1.0.{10 - index}"
+            published = f"2026-11-{11 - index:02d}T09:00:00Z"
+            entries.append(release(tag, published))
+            answers.append(
+                (
+                    f"created=%3E%3D{published[:10]}",
+                    runs() if index == 10 else runs(run(LATER, tag=tag)),
+                )
+            )
+        answers[0] = ("/releases", releases(*entries))
+
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r")
+        )
+        self.assertEqual(0, status, err)
+        self.assertIn("note: judged the newest 10 of 11 published release(s)", out)
+        self.assertIn("the oldest judged release is v1.0.1", out)
+
+        status, out, err, _server = self.report(
+            answers, argv=("--repo", "o/r", "--all-releases")
+        )
+        self.assertEqual(1, status)
+        self.assertIn("FAIL: release v1.0.0", err)
+        self.assertNotIn("FAIL: release v1.0.1", err)
+        self.assertNotIn("note:", out)
 
 
 class Pages(Audit, unittest.TestCase):

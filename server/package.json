@@ -25,7 +25,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0.git",
+    "url": "git+https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool.git",
     "directory": "server"
   },
   "homepage": "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0#readme",

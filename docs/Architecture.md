@@ -155,6 +155,13 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   addressed without a path, so a normalising echo fails, and every `dns_check` address
   list is compared with a sorted, de-duplicated copy of itself. Deterministic;
   `Validate` runs it as `Diff the servers on randomized requests`.
+- `Tools/test_mcp_sdk.py` — drives both servers with the official
+  `@modelcontextprotocol/client` `2.6.0` SDK in its legacy (`2025-11-25`) and modern
+  (`2026-07-28`) modes: each combination must negotiate the expected era and version,
+  list all nine annotated tools, and call `export_results` with the shared result shape
+  and modern server-info `_meta`. The SDK is test-only, installed into `.venv/mcp-sdk`
+  from the pinned tarballs under `Tools/mcp-sdk` with `npm --offline` on first run, and
+  needs Node 20 or newer; the Node 18 floor leg reports a skip.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.

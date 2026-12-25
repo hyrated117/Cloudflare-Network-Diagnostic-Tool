@@ -21,9 +21,11 @@ names no workflow, a table it cannot read as literals), when a workflow names a 
 runner already runs, because a second list is a list that drifts, and when a script in
 `Tools/` is in neither family and named nowhere.
 
-One package is needed: `check-dependabot.py` imports PyYAML, and so does a workflow check
-that reads a file. `suite_python()` runs the suite with the interpreter it was started
-with when that interpreter has PyYAML, and otherwise builds `.venv` beside the checkout
+One Python package is needed: `check-dependabot.py` imports PyYAML, and so does a workflow
+check that reads a file. `test_mcp_sdk.py` installs its pinned Node tarballs from
+`Tools/mcp-sdk` into `.venv/mcp-sdk`. `suite_python()` runs the suite with the
+interpreter it was started with when that interpreter has PyYAML, and otherwise builds
+`.venv` beside the checkout
 from the wheels committed under `Tools/wheels` — `--no-index`, the same pin `ci.yml`
 installs — and runs the suite inside it, so a host with no package index still runs every
 check. A build or install that fails is named and the suite runs anyway, because only the
@@ -139,9 +141,10 @@ NOT_HERE = {
         "`Tools/validate-json.py .`"
     ),
 }
-# The one package the suite needs, and where it comes from. The wheels are the files the
-# PyPI project publishes for that release, committed here, so an install asks no index and
-# a registry outage cannot turn a local run red. `.venv` is the environment built from them.
+# The one Python package the suite needs, and where it comes from. The wheels are the
+# files the PyPI project publishes for that release, committed here, so an install asks no
+# index and a registry outage cannot turn a local run red. `.venv` is the environment built
+# from them.
 PIN = "pyyaml==6.0.3"
 WHEELS = HERE / "wheels"
 VENV = ROOT / ".venv"

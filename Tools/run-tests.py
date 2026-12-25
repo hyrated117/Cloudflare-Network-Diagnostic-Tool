@@ -53,6 +53,10 @@ TIMEOUT = 300
 # Named here and run somewhere else, with what that somewhere has. Anything else in the two
 # families runs below, so a new check or self-test needs no edit here to be run.
 NOT_HERE = {
+    "check-package-builds.py": (
+        "builds and installs the npm tarball and Python wheel; "
+        "package-builds.yml runs it on every pull request"
+    ),
     "check-archive.py": "checks a built archive; ci.yml's package and Windows jobs pass one",
     "check-reproducibility.py": (
         "compares a published archive to a fresh build; verify-release.yml runs it "

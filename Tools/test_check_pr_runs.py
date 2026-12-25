@@ -314,8 +314,12 @@ class ReportTest(unittest.TestCase):
         self.assertIn("has no run of ci.yml or pin-review.yml 3.0h after", out)
         self.assertIn("2026-12-10T09:00:00Z", out)
         self.assertIn("it has no workflow run at all", out)
-        self.assertIn("Push a commit to that branch (an empty one is enough)", out)
-        self.assertIn("`pin-review.yml` has no `workflow_dispatch`", out)
+        self.assertIn(
+            "Push a commit to that branch (an empty one is enough), or dispatch "
+            "`.github/workflows/ci.yml` and `.github/workflows/pin-review.yml` on it; "
+            "either starts both gate workflows on the existing head",
+            out,
+        )
         self.assertIn("::warning title=pull request whose head cannot report", out)
         self.assertIn("state: complete", out)
 
@@ -330,6 +334,10 @@ class ReportTest(unittest.TestCase):
             out,
         )
         self.assertIn("an empty commit does not start the workflows", out)
+        self.assertIn(
+            "a dispatch starts both gate workflows on the branch but does not clear them",
+            out,
+        )
         self.assertNotIn("Push a commit to that branch", out)
 
     def test_a_conflicting_head_names_conflicts_before_an_approval(self):

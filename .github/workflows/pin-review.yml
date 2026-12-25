@@ -39,11 +39,18 @@ name: Pin review
 # status check on anything, so this trigger can carry the `branches:` filter the
 # `pull_request` one must not: `main` is where a pin lands, and a branch is judged by the
 # pull request that merges it.
+#
+# A required check can also be missing on a head that already exists: a head whose push
+# started neither gate workflow waits for a status nothing sends, and no red row says so.
+# Both `ci.yml` and this workflow take `workflow_dispatch`, so a maintainer can start both
+# checks on that head's branch by hand. A dispatch has no base range to diff, so the gate
+# step below audits every pin the head carries.
 on:
   pull_request:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -64,11 +71,12 @@ jobs:
           persist-credentials: false
 
       # The paths filter the trigger cannot carry, over the range the event supplies: a
-      # pull request is judged from its merge base, a push from the tip it replaces. It
-      # only reads the diff, so the job reports a result either way: when nothing under
+      # pull request is judged from its merge base, a push from the tip it replaces, and a
+      # hand dispatch judges every pin because it has no range to diff. It only reads the
+      # diff, so the job reports a result either way: when nothing under
       # `.github/workflows/` changed, the audit steps are skipped and the check passes over
       # pins that are already what the tree has.
-      - name: Check whether the change touches a workflow
+      - name: Check whether this run audits the pins
         id: changed
         env:
           EVENT: ${{ github.event_name }}
@@ -78,7 +86,10 @@ jobs:
           PUSH_HEAD: ${{ github.event.after }}
         run: |
           set -o errexit
-          if [ "$EVENT" = 'push' ]; then
+          if [ "$EVENT" = 'workflow_dispatch' ]; then
+            # A hand dispatch has no range to diff, so it audits every pin.
+            changed='workflow_dispatch'
+          elif [ "$EVENT" = 'push' ]; then
             # The tip this push replaces; a branch's first push has none, so every file
             # in that commit is new and there is no range to diff.
             if git cat-file -e "$PUSH_BASE^{commit}" 2>/dev/null; then

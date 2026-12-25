@@ -9150,7 +9150,7 @@ class MacOSOutsideGateRule(unittest.TestCase):
 
 
 class PinReviewRule(unittest.TestCase):
-    """The pin review must always report, and judge only a workflow change."""
+    """The pin review must always report, judge a workflow change, and audit a dispatch."""
 
     def setUp(self):
         check_workflows.problems.clear()
@@ -9161,7 +9161,7 @@ class PinReviewRule(unittest.TestCase):
 
     def workflow(self):
         return {
-            "on": {"pull_request": None},
+            "on": {"pull_request": None, "workflow_dispatch": None},
             "permissions": {"contents": "read"},
             "jobs": {
                 "audit": {
@@ -9170,10 +9170,13 @@ class PinReviewRule(unittest.TestCase):
                     "timeout-minutes": 15,
                     "steps": [
                         {
-                            "name": "Check whether the pull request changes a workflow",
+                            "name": "Check whether this run audits the pins",
                             "id": "changed",
                             "run": (
-                                "set -o pipefail\n"
+                                "set -o errexit\n"
+                                "if [ \"$EVENT\" = 'workflow_dispatch' ]; then\n"
+                                "  changed='workflow_dispatch'\n"
+                                "fi\n"
                                 'git diff --name-only "$BASE...$HEAD" -- '
                                 "'.github/workflows/**' | grep -q ."
                             ),
@@ -9211,6 +9214,11 @@ class PinReviewRule(unittest.TestCase):
         data = self.workflow()
         data["on"]["pull_request_target"] = None
         self.assert_fails(data, "pull_request_target")
+
+    def test_a_workflow_without_workflow_dispatch_fails(self):
+        data = self.workflow()
+        del data["on"]["workflow_dispatch"]
+        self.assert_fails(data, "has no workflow_dispatch")
 
     def test_a_trigger_paths_filter_fails(self):
         data = self.workflow()
@@ -9252,9 +9260,18 @@ class PinReviewRule(unittest.TestCase):
     def test_a_gate_without_the_workflow_directory_fails(self):
         data = self.workflow()
         data["jobs"]["audit"]["steps"][0]["run"] = (
+            "changed='workflow_dispatch'\n"
             'git diff --name-only "$BASE...$HEAD" | grep -q .'
         )
         self.assert_fails(data, "never names '.github/workflows/**'")
+
+    def test_a_gate_without_a_hand_dispatch_branch_fails(self):
+        data = self.workflow()
+        data["jobs"]["audit"]["steps"][0]["run"] = (
+            'git diff --name-only "$BASE...$HEAD" -- '
+            "'.github/workflows/**' | grep -q ."
+        )
+        self.assert_fails(data, "does not mark a hand dispatch")
 
     def test_an_audit_in_another_job_fails(self):
         data = self.workflow()

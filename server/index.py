@@ -856,11 +856,10 @@ def trim_domain(domain):
     typed = domain.strip()
     name = typed
     if not name.isascii():
-        # Both servers start with NFC, lower-case and the IDNA2003 deviation mappings,
-        # so Python's idna codec and Node's domainToASCII (UTS#46) reach the same ASCII
-        # name: ß -> ss, final sigma -> sigma, and zero-width joiners are removed.
+        # Python's idna codec is IDNA2003: it applies the deviation mappings itself
+        # (ß -> ss, final sigma -> sigma, zero-width joiners removed). Node's
+        # domainToASCII (UTS#46) maps them first to reach the same ASCII name.
         name = unicodedata.normalize("NFC", name).lower()
-        name = name.replace("ß", "ss").replace("ς", "σ").replace("\u200c", "").replace("\u200d", "")
         try:
             name = name.encode("idna").decode("ascii")
         except UnicodeError:

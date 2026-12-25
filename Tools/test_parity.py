@@ -30,9 +30,9 @@ record answer is checked for the documented shape, sort order and de-duplication
 Unicode host names, including `ß`, final sigma and zero-width joiners, resolve to one
 ASCII name on both servers, and `export_results` JSON is compared byte for byte,
 including JavaScript number rendering. It also pins each tool's MCP annotations and
-both protocol eras: legacy `initialize`
-negotiation and the stateless 2026-07-28 requests (`server/discover`, per-request `_meta`,
-`resultType: "complete"`, and `-32022` for an unsupported version).
+both protocol eras: legacy `initialize` negotiation and the stateless 2026-07-28
+requests (`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022`
+for an unsupported version).
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """

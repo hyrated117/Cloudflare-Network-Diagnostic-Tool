@@ -43,8 +43,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   that matches Node's `JSON.stringify(results, null, 2)`.
 - Unicode domains now resolve to the same ASCII name on both servers for the IDNA2003
   deviation characters: `ß` maps to `ss`, final sigma `ς` maps to `σ`, and zero-width
-  joiners U+200C and U+200D are removed before conversion. `faß.test` and `ς.test` now
-  report `fass.test` and `xn--4xa.test` on both servers.
+  joiners U+200C and U+200D are removed. `faß.test` and `ς.test` now report `fass.test`
+  and `xn--4xa.test` on both servers.
 - `Tools/test_parity.py` checks the Unicode deviation names and the exact
   `export_results` JSON output in the strict diff, and the docs and roadmap drop the
   remaining-difference notes.

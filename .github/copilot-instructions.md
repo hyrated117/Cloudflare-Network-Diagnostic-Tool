@@ -72,13 +72,14 @@
   the string that was sent. Both servers de-duplicate and sort `dns_check` addresses; keep
   the order identical, because the parity diff checks every list against a sorted copy of
   itself rather than only against the other server.
-- `dns_check` lowercases and NFC-normalises a Unicode domain, applies the shared IDNA2003
-  deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, remove U+200C and U+200D),
-  then converts it with each runtime's IDNA (Python: IDNA2003, Node: UTS#46) and reports
-  the resolved ASCII name. Keep those steps identical: `faß.test` resolves to `fass.test`
-  and `ς.test` to `xn--4xa.test` on both servers. Only a name
-  that needed conversion is label-checked: one that is not a valid hostname is refused
-  with `domain is not a valid hostname` on both servers. Plain ASCII input still goes to
+- `dns_check` lowercases and NFC-normalises a Unicode domain, then converts it with each
+  runtime's IDNA (Python: IDNA2003, Node: UTS#46) and reports the resolved ASCII name.
+  Python's codec applies the IDNA2003 deviation mappings itself, so Node maps them first
+  (`ß` to `ss`, final sigma `ς` to `σ`, remove U+200C and U+200D). Keep those steps
+  identical: `faß.test` resolves to `fass.test` and `ς.test` to `xn--4xa.test` on both
+  servers. Only a name that needed conversion is label-checked: one that is not a valid
+  hostname is refused with `domain is not a valid hostname` on both servers. Plain ASCII
+  input still goes to
   the resolver, but a malformed ASCII name the resolver rejects gets that same shared
   message instead of CPython's `UnicodeError` or c-ares's `EBADNAME`.
 - A name that produced no addresses reports the shared `domain does not resolve` on both

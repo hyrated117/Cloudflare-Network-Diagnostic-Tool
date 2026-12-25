@@ -70,11 +70,11 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
 - **Python:** `socket.getaddrinfo` returns all address families.
 - **Both:** addresses are de-duplicated and sorted, so the two servers report the same
   order and `Tools/test_parity.py` checks every list against a sorted copy of itself.
-- **Both:** a Unicode domain is converted to ASCII before resolution. The shared steps
-  are NFC normalisation, lower-casing, and the IDNA2003 deviation mappings (`ß` to `ss`,
-  final sigma `ς` to `σ`, and removal of zero-width joiners U+200C and U+200D); Node
-  then uses `domainToASCII` (UTS#46) and Python the `idna` codec. Names such as
-  `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`) and `ς.test`
+- **Both:** a Unicode domain is converted to ASCII before resolution. Both servers
+  normalise with NFC and lower-case; Python's `idna` codec (IDNA2003) applies the
+  deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C
+  and U+200D removed), and Node maps them first before `domainToASCII` (UTS#46). Names
+  such as `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`) and `ς.test`
   (`xn--4xa.test`) resolve to one ASCII name on both servers, and each reports the name
   it resolved. A name that needed conversion but is not a valid hostname (empty label, a
   label over 63 characters, a leading or trailing hyphen) is refused with

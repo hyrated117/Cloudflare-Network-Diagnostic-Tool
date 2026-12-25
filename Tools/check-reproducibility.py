@@ -78,69 +78,54 @@ def main():
     args = parser.parse_args()
 
     version = args.version.lstrip("v")
-    code = 0
     if not version or not all(part.isdigit() for part in version.split(".")):
         print(f"FAIL: version must look like 1.2.3, got {args.version!r}", file=sys.stderr)
-        code = 2
-    else:
-        assets = Path(args.assets_dir)
-        published = assets / "mcp-installer-pack.tar.gz"
-        if not published.is_file():
-            print(f"FAIL: no published archive at {published}", file=sys.stderr)
-            code = 1
-        else:
-            with tempfile.TemporaryDirectory() as tmp:
-                tmp_path = Path(tmp)
-                built_dir = tmp_path / "built"
-                built_dir.mkdir()
-                subprocess.run(
-                    [str(REPO_ROOT / "Tools" / "build-package.sh"), version, str(built_dir)],
-                    check=True,
-                    cwd=str(REPO_ROOT),
-                )
-                built_archive = built_dir / f"v{version}" / "mcp-installer-pack.tar.gz"
-                if not built_archive.is_file():
-                    print(f"FAIL: build produced no archive at {built_archive}", file=sys.stderr)
-                    code = 1
-                else:
-                    published_tree = tmp_path / "published"
-                    built_tree = tmp_path / "fresh"
-                    if not extract(published, published_tree) or not extract(
-                        built_archive, built_tree
-                    ):
-                        code = 1
-                    else:
-                        left = file_digests(published_tree)
-                        right = file_digests(built_tree)
-                        if left != right:
-                            only_left = sorted(set(left) - set(right))
-                            only_right = sorted(set(right) - set(left))
-                            changed = sorted(
-                                name
-                                for name in set(left) & set(right)
-                                if left[name] != right[name]
-                            )
-                            if only_left:
-                                print(
-                                    f"FAIL: published archive has extra files: {only_left}",
-                                    file=sys.stderr,
-                                )
-                            if only_right:
-                                print(
-                                    f"FAIL: fresh build has extra files: {only_right}",
-                                    file=sys.stderr,
-                                )
-                            if changed:
-                                print(
-                                    f"FAIL: files differ between published and fresh build: {changed}",
-                                    file=sys.stderr,
-                                )
-                            code = 1
-                        else:
-                            print(
-                                f"ok reproducibility: published archive matches a fresh build of v{version}"
-                            )
-    return code
+        return 2
+
+    assets = Path(args.assets_dir)
+    published = assets / "mcp-installer-pack.tar.gz"
+    if not published.is_file():
+        print(f"FAIL: no published archive at {published}", file=sys.stderr)
+        return 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        built_dir = tmp_path / "built"
+        built_dir.mkdir()
+        subprocess.run(
+            [str(REPO_ROOT / "Tools" / "build-package.sh"), version, str(built_dir)],
+            check=True,
+            cwd=str(REPO_ROOT),
+        )
+        built_archive = built_dir / f"v{version}" / "mcp-installer-pack.tar.gz"
+        if not built_archive.is_file():
+            print(f"FAIL: build produced no archive at {built_archive}", file=sys.stderr)
+            return 1
+
+        published_tree = tmp_path / "published"
+        built_tree = tmp_path / "fresh"
+        if not extract(published, published_tree) or not extract(built_archive, built_tree):
+            return 1
+
+        left = file_digests(published_tree)
+        right = file_digests(built_tree)
+
+        if left != right:
+            only_left = sorted(set(left) - set(right))
+            only_right = sorted(set(right) - set(left))
+            changed = sorted(
+                name for name in set(left) & set(right) if left[name] != right[name]
+            )
+            if only_left:
+                print(f"FAIL: published archive has extra files: {only_left}", file=sys.stderr)
+            if only_right:
+                print(f"FAIL: fresh build has extra files: {only_right}", file=sys.stderr)
+            if changed:
+                print(f"FAIL: files differ between published and fresh build: {changed}", file=sys.stderr)
+            return 1
+
+    print(f"ok reproducibility: published archive matches a fresh build of v{version}")
+    return 0
 
 
 if __name__ == "__main__":

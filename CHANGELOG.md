@@ -20,9 +20,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   (`io.modelcontextprotocol/protocolVersion` and
   `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
   `_meta["io.modelcontextprotocol/serverInfo"]`, and cache hints (`ttlMs: 3600000`,
-  `cacheScope: "public"`) on discovery and tool listing. Missing modern metadata is
-  `-32602`; an unsupported version is `-32022` with `data.supported` and
-  `data.requested`.
+  `cacheScope: "public"`) on discovery and tool listing. A modern request missing
+  `protocolVersion` (on `server/discover`) or `clientCapabilities` is `-32602`; an
+  unsupported version is `-32022` with `data.supported` and `data.requested`.
 - Every tool in `tools/list` now carries MCP `annotations`: a `title`, with
   `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
   `openWorldHint` true for the eight network or process tools and false for

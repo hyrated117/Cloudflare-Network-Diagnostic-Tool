@@ -45,7 +45,7 @@ The servers speak JSON-RPC 2.0, one message per line:
 | `-32700` | Parse error | not valid JSON, or a frame split across lines |
 | `-32600` | Invalid Request | missing `"jsonrpc": "2.0"` or a non-string `method` |
 | `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` and `server/discover` exist |
-| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format`, or a modern request without `params._meta` `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` |
+| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format`, or a modern request (`server/discover`, or a request whose `_meta` names a non-legacy version) without the required `protocolVersion` or `clientCapabilities` |
 | `-32022` | Unsupported protocol version | a modern request whose `params._meta` names a version other than `2026-07-28`; `data.supported` lists all versions and `data.requested` names the value sent |
 
 Legacy clients negotiate with `initialize` and can request `2024-11-05`, `2025-03-26`,

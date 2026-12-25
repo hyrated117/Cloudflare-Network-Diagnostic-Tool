@@ -31,17 +31,19 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
   negotiate with `initialize`, which echoes a requested legacy version and answers
   `2025-11-25` for any other value — a newer or older version, or a non-string — so a
   client is never told a legacy version the server does not speak.
-- Modern protocol version: `2026-07-28`. Requests are stateless and carry
-  `params._meta["io.modelcontextprotocol/protocolVersion"]` and
+- Modern protocol version: `2026-07-28`. `server/discover`, and any request whose
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` is not a legacy version,
+  use the stateless path and must also send
   `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
   answers `supportedVersions: ["2026-07-28"]`, `capabilities: {"tools": {}}`,
   `ttlMs: 3600000`, `cacheScope: "public"`, `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `tools/list` and `tools/call` add
   `resultType: "complete"` and server info; `tools/list` also carries the same cache
   hints. A request naming a legacy version in `_meta` stays on the legacy path; a
-  missing `protocolVersion` or `clientCapabilities` is `-32602`; an unsupported version
-  is `-32022` with `data.supported` and `data.requested`. Legacy responses keep their
-  old shape, and notifications are never modern requests.
+  modern request missing `protocolVersion` (on `server/discover`) or
+  `clientCapabilities` is `-32602`; an unsupported version is `-32022` with
+  `data.supported` and `data.requested`. Legacy responses keep their old shape, and
+  notifications are never modern requests.
 - Every tool in `tools/list` carries MCP `annotations`: a `title`, `readOnlyHint: true`,
   `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint` true for the
   eight network or process tools and false for `export_results`. See

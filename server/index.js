@@ -14,12 +14,11 @@ import { domainToASCII, pathToFileURL } from 'node:url';
 // are listed newest first for the -32022 error's `supported` list.
 const LEGACY_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 const MODERN_PROTOCOL_VERSIONS = ['2026-07-28'];
-const SUPPORTED_PROTOCOL_VERSIONS = [...MODERN_PROTOCOL_VERSIONS, ...LEGACY_PROTOCOL_VERSIONS].slice().sort().reverse();
+const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const LATEST_LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[LEGACY_PROTOCOL_VERSIONS.length - 1];
-const MODERN_META_PREFIX = 'io.modelcontextprotocol/';
-const MODERN_META_VERSION = `${MODERN_META_PREFIX}protocolVersion`;
-const MODERN_META_CAPABILITIES = `${MODERN_META_PREFIX}clientCapabilities`;
-const MODERN_META_SERVER_INFO = `${MODERN_META_PREFIX}serverInfo`;
+const MODERN_META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const MODERN_META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
+const MODERN_META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
 const MODERN_CACHE_TTL_MS = 3600000;
 const MODERN_META_ERROR = 'params._meta must include io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities';
 // MCP tool hints (ToolAnnotations): every tool only reads, `export_results` formats its
@@ -923,6 +922,17 @@ class DiagnosticServer {
     return tool.run(args);
   }
 
+  async toolResult(params, modern = false) {
+    // Only an omitted `arguments` is empty; an explicit null is not an object.
+    const output = await this.callTool(params.name, params.arguments === undefined ? {} : params.arguments);
+    const result = {
+      content: [{ type: 'text', text: JSON.stringify(output) }],
+      structuredContent: output,
+      isError: output.status === 'error',
+    };
+    return modern ? { resultType: 'complete', ...result, _meta: this.serverInfoMeta() } : result;
+  }
+
   listTools() {
     return Object.entries(this.tools).map(([name, tool]) => ({
       name,
@@ -940,13 +950,10 @@ class DiagnosticServer {
     if (method === 'initialize') return false;
     if (method === 'server/discover') return true;
     const meta = params._meta;
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
-    if (Object.hasOwn(meta, MODERN_META_VERSION)) {
-      const version = meta[MODERN_META_VERSION];
-      // A legacy version string in `_meta` stays on the initialize-based path.
-      return !(typeof version === 'string' && LEGACY_PROTOCOL_VERSIONS.includes(version));
-    }
-    return Object.keys(meta).some((key) => key.startsWith(MODERN_META_PREFIX));
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !Object.hasOwn(meta, MODERN_META_VERSION)) return false;
+    const version = meta[MODERN_META_VERSION];
+    // A legacy version string in `_meta` stays on the initialize-based path.
+    return !(typeof version === 'string' && LEGACY_PROTOCOL_VERSIONS.includes(version));
   }
 
   modernMetaError(params) {
@@ -1006,20 +1013,8 @@ class DiagnosticServer {
               cacheScope: 'public',
             };
             break;
-          case 'tools/call': {
-            // Only an omitted `arguments` is empty; an explicit null is not an object.
-            const output = await this.callTool(params.name, params.arguments === undefined ? {} : params.arguments);
-            result = {
-              resultType: 'complete',
-              content: [{ type: 'text', text: JSON.stringify(output) }],
-              structuredContent: output,
-              isError: output.status === 'error',
-              _meta: this.serverInfoMeta(),
-            };
-            break;
-          }
-          case 'ping':
-            result = { resultType: 'complete', _meta: this.serverInfoMeta() };
+          case 'tools/call':
+            result = await this.toolResult(params, true);
             break;
           default:
             return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${message.method}` } };
@@ -1047,12 +1042,9 @@ class DiagnosticServer {
         case 'tools/list':
           result = { tools: this.listTools() };
           break;
-        case 'tools/call': {
-          // Only an omitted `arguments` is empty; an explicit null is not an object.
-          const output = await this.callTool(params.name, params.arguments === undefined ? {} : params.arguments);
-          result = { content: [{ type: 'text', text: JSON.stringify(output) }], structuredContent: output, isError: output.status === 'error' };
+        case 'tools/call':
+          result = await this.toolResult(params);
           break;
-        }
         default:
           if (notification) return null;
           return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${message.method}` } };

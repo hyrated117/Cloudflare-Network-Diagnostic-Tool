@@ -28,12 +28,11 @@ from datetime import datetime, timezone
 # are listed newest first for the -32022 error's `supported` list.
 LEGACY_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MODERN_PROTOCOL_VERSIONS = ("2026-07-28",)
-SUPPORTED_PROTOCOL_VERSIONS = tuple(sorted(MODERN_PROTOCOL_VERSIONS + LEGACY_PROTOCOL_VERSIONS, reverse=True))
+SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[-1]
-MODERN_META_PREFIX = "io.modelcontextprotocol/"
-MODERN_META_VERSION = MODERN_META_PREFIX + "protocolVersion"
-MODERN_META_CAPABILITIES = MODERN_META_PREFIX + "clientCapabilities"
-MODERN_META_SERVER_INFO = MODERN_META_PREFIX + "serverInfo"
+MODERN_META_VERSION = "io.modelcontextprotocol/protocolVersion"
+MODERN_META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+MODERN_META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 MODERN_CACHE_TTL_MS = 3600000
 MODERN_META_ERROR = "params._meta must include io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities"
 
@@ -1731,13 +1730,11 @@ class DiagnosticServer:
         if method == "server/discover":
             return True
         meta = params.get("_meta")
-        if not isinstance(meta, dict):
+        if not isinstance(meta, dict) or MODERN_META_VERSION not in meta:
             return False
-        if MODERN_META_VERSION in meta:
-            version = meta[MODERN_META_VERSION]
-            # A legacy version string in `_meta` stays on the initialize-based path.
-            return not (isinstance(version, str) and version in LEGACY_PROTOCOL_VERSIONS)
-        return any(isinstance(key, str) and key.startswith(MODERN_META_PREFIX) for key in meta)
+        version = meta[MODERN_META_VERSION]
+        # A legacy version string in `_meta` stays on the initialize-based path.
+        return not (isinstance(version, str) and version in LEGACY_PROTOCOL_VERSIONS)
 
     @staticmethod
     def modern_meta_error(params):
@@ -1771,6 +1768,13 @@ class DiagnosticServer:
         if schema.get("additionalProperties") is False and extra:
             raise ValueError(f"Unexpected argument '{sorted(extra)[0]}'")
         return tool["handler"](**arguments)
+
+    def tool_result(self, params, modern=False):
+        output = self.call_tool(params)
+        result = {"content": [{"type": "text", "text": json.dumps(output)}], "structuredContent": output, "isError": output.get("status") == "error"}
+        if not modern:
+            return result
+        return {"resultType": "complete", **result, "_meta": self.server_info_meta()}
 
     def process_message(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
@@ -1807,16 +1811,7 @@ class DiagnosticServer:
                         "cacheScope": "public",
                     }
                 elif method == "tools/call":
-                    output = self.call_tool(params)
-                    result = {
-                        "resultType": "complete",
-                        "content": [{"type": "text", "text": json.dumps(output)}],
-                        "structuredContent": output,
-                        "isError": output.get("status") == "error",
-                        "_meta": self.server_info_meta(),
-                    }
-                elif method == "ping":
-                    result = {"resultType": "complete", "_meta": self.server_info_meta()}
+                    result = self.tool_result(params, True)
                 else:
                     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
             except Exception as exc:
@@ -1835,8 +1830,7 @@ class DiagnosticServer:
             result = {"tools": self.list_tools()}
         elif method == "tools/call":
             try:
-                output = self.call_tool(params)
-                result = {"content": [{"type": "text", "text": json.dumps(output)}], "structuredContent": output, "isError": output.get("status") == "error"}
+                result = self.tool_result(params)
             except Exception as exc:
                 # The Node server answers any handler failure with -32602, and a handler
                 # that raises something other than TypeError or ValueError would otherwise

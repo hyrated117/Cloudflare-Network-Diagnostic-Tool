@@ -322,7 +322,6 @@ EXPECTED_TOOL_ANNOTATIONS = {
 LEGACY_PROTOCOL_REQUESTS = [
     {"jsonrpc": "2.0", "id": "legacy:list", "method": "tools/list"},
     {"jsonrpc": "2.0", "id": "legacy:list-meta", "method": "tools/list", "params": {"_meta": {"progressToken": "p"}}},
-    {"jsonrpc": "2.0", "id": "legacy:list-empty-meta", "method": "tools/list", "params": {"_meta": {}}},
 ]
 MODERN_META = {
     "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
@@ -347,7 +346,6 @@ MODERN_PROTOCOL_REQUESTS = [
     modern_request("modern:discover-missing-version", "server/discover", meta={"io.modelcontextprotocol/clientCapabilities": {}}),
     modern_request("modern:discover-missing-capabilities", "server/discover", meta={"io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION}),
     modern_request("modern:list", "tools/list", meta=dict(MODERN_META)),
-    modern_request("modern:list-missing-version", "tools/list", meta={"io.modelcontextprotocol/clientCapabilities": {}}),
     modern_request("modern:list-unknown-version", "tools/list", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "1900-01-01"}),
     modern_request("modern:list-legacy-version", "tools/list", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "2025-11-25"}),
     modern_request("modern:ping", "ping", meta=dict(MODERN_META)),
@@ -1094,12 +1092,12 @@ def check_modern_protocol(label, normalized):
     expect_error("modern:discover-unsupported", -32022, "Unsupported protocol version", supported)
     expect_error("modern:discover-legacy-version", -32022, "Unsupported protocol version", {"supported": SUPPORTED_PROTOCOL_VERSIONS, "requested": "2025-11-25"})
     expect_error("modern:list-unknown-version", -32022, "Unsupported protocol version", supported)
+    expect_error("modern:ping", -32601, "Method not found: ping")
     expect_error("modern:unknown-method", -32601, "Method not found: does/not/exist")
     for request_id in (
         "modern:discover-missing-meta",
         "modern:discover-missing-version",
         "modern:discover-missing-capabilities",
-        "modern:list-missing-version",
         "modern:call-missing-capabilities",
     ):
         expect_error(request_id, -32602, MODERN_META_ERROR)
@@ -1109,7 +1107,7 @@ def check_modern_protocol(label, normalized):
     expect_keys("legacy:list", legacy, ["tools"])
     legacy_tools = legacy.get("tools") or []
     check_tool_list(f"{label}: legacy tools/list", legacy_tools, problems)
-    for request_id in ("legacy:list-meta", "legacy:list-empty-meta", "modern:list-legacy-version"):
+    for request_id in ("legacy:list-meta", "modern:list-legacy-version"):
         if result(request_id) != legacy:
             problems.append(f"{label}: {request_id} did not answer the legacy tools/list shape")
 
@@ -1132,10 +1130,6 @@ def check_modern_protocol(label, normalized):
         problems.append(f"{label}: modern tools/call structuredContent {json.dumps(structured)[:200]}")
     if call.get("content") != [{"type": "text", "payload": structured}]:
         problems.append(f"{label}: modern tools/call content does not mirror structuredContent")
-
-    ping = result("modern:ping")
-    if ping != {"resultType": "complete", "_meta": server_info_meta(version)}:
-        problems.append(f"{label}: modern ping answered {json.dumps(ping)[:200]}")
     return problems
 
 

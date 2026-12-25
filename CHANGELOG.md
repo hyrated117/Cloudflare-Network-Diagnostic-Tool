@@ -13,6 +13,29 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
+  versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Modern requests
+  use `server/discover`, per-request `params._meta`
+  (`io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
+  `_meta["io.modelcontextprotocol/serverInfo"]`, and cache hints (`ttlMs: 3600000`,
+  `cacheScope: "public"`) on discovery and tool listing. A modern request missing
+  `protocolVersion` (on `server/discover`) or `clientCapabilities` is `-32602`; an
+  unsupported version is `-32022` with `data.supported` and `data.requested`.
+- Every tool in `tools/list` now carries MCP `annotations`: a `title`, with
+  `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
+  `openWorldHint` true for the eight network or process tools and false for
+  `export_results`.
+
+### Changed
+- `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
+  `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
+  version, instead of always answering `2024-11-05`. Legacy result shapes are
+  unchanged apart from the new tool annotations.
+- `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
+  modern stateless requests; its randomized corpus now includes both protocol eras.
+
 ## [1.1.1] - 2026-12-24
 
 ### Changed

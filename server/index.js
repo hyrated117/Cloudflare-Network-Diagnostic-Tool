@@ -9,11 +9,27 @@ import https from 'node:https';
 import net from 'node:net';
 import { domainToASCII, pathToFileURL } from 'node:url';
 
-const PROTOCOL_VERSION = '2024-11-05';
-// The only version this server speaks. `initialize` echoes it when a client asks for it
-// and answers with it for anything else, so a client is never told a version the server
-// cannot speak.
-const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION]);
+// Legacy protocol versions negotiate once with `initialize`; a modern version carries
+// its version and client capabilities in every request's `_meta`. All released versions
+// are listed newest first for the -32022 error's `supported` list.
+const LEGACY_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
+const MODERN_PROTOCOL_VERSIONS = ['2026-07-28'];
+const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const LATEST_LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[LEGACY_PROTOCOL_VERSIONS.length - 1];
+const MODERN_META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const MODERN_META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
+const MODERN_META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
+const MODERN_CACHE_TTL_MS = 3600000;
+const MODERN_META_ERROR = 'params._meta must include io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities';
+// MCP tool hints (ToolAnnotations): every tool only reads, `export_results` formats its
+// argument in-process while the others reach the network or start the local tracer.
+const toolAnnotations = (title, openWorld) => ({
+  title,
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: openWorld,
+});
 const TRACE_TIMEOUT_MS = 20000;
 const MAX_DOH_BYTES = 65536;
 // health_score runs three checks at once. A passing check adds its weight to the score.
@@ -566,6 +582,7 @@ class DiagnosticServer {
     this.tools = {
       dns_check: {
         description: 'Resolve IPv4/IPv6 addresses, or MX, NS, SOA or TXT records, for a domain.',
+        annotations: toolAnnotations('DNS Check', true),
         inputSchema: {
           type: 'object',
           properties: {
@@ -579,41 +596,49 @@ class DiagnosticServer {
       },
       doh_test: {
         description: 'Send a request to a DNS-over-HTTPS endpoint.',
+        annotations: toolAnnotations('DoH Test', true),
         inputSchema: { type: 'object', properties: { url: { type: 'string', format: 'uri', description: 'HTTP(S) DoH endpoint URL' } }, required: ['url'], additionalProperties: false },
         run: (args) => this.dohTest(args.url),
       },
       trace_route: {
         description: 'Run traceroute or tracepath to a destination when available.',
+        annotations: toolAnnotations('Trace Route', true),
         inputSchema: { type: 'object', properties: { destination: { type: 'string', description: 'Host or IP address' } }, required: ['destination'], additionalProperties: false },
         run: (args) => this.traceRoute(args.destination),
       },
       health_score: {
         description: 'Run TCP, DNS and DNS-over-HTTPS checks against Cloudflare and return a weighted health score with per-check results.',
+        annotations: toolAnnotations('Health Score', true),
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         run: () => this.healthScore(),
       },
       export_results: {
         description: 'Format diagnostic results as JSON or CSV.',
+        annotations: toolAnnotations('Export Results', false),
         inputSchema: { type: 'object', properties: { format: { type: 'string', enum: ['json', 'csv'] }, results: { type: 'object', description: 'Diagnostic payload to export' } }, additionalProperties: false },
         run: (args) => this.exportResults(args.format, args.results),
       },
       mx_lookup: {
         description: 'Look up MX records for a domain.',
+        annotations: toolAnnotations('MX Lookup', true),
         inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
         run: (args) => this.mxLookup(args.domain),
       },
       ns_lookup: {
         description: 'Look up NS records for a domain.',
+        annotations: toolAnnotations('NS Lookup', true),
         inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
         run: (args) => this.nsLookup(args.domain),
       },
       soa_lookup: {
         description: 'Look up the SOA record for a domain.',
+        annotations: toolAnnotations('SOA Lookup', true),
         inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to look up' } }, required: ['domain'], additionalProperties: false },
         run: (args) => this.soaLookup(args.domain),
       },
       dnssec_check: {
         description: "Check whether a domain's answer is DNSSEC validated.",
+        annotations: toolAnnotations('DNSSEC Check', true),
         inputSchema: { type: 'object', properties: { domain: { type: 'string', description: 'Domain name to check' } }, required: ['domain'], additionalProperties: false },
         run: (args) => this.dnssecCheck(args.domain),
       },
@@ -897,6 +922,59 @@ class DiagnosticServer {
     return tool.run(args);
   }
 
+  async toolResult(params, modern = false) {
+    // Only an omitted `arguments` is empty; an explicit null is not an object.
+    const output = await this.callTool(params.name, params.arguments === undefined ? {} : params.arguments);
+    const result = {
+      content: [{ type: 'text', text: JSON.stringify(output) }],
+      structuredContent: output,
+      isError: output.status === 'error',
+    };
+    return modern ? { resultType: 'complete', ...result, _meta: this.serverInfoMeta() } : result;
+  }
+
+  listTools() {
+    return Object.entries(this.tools).map(([name, tool]) => ({
+      name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      annotations: tool.annotations,
+    }));
+  }
+
+  serverInfoMeta() {
+    return { [MODERN_META_SERVER_INFO]: { name: this.name, version: this.version } };
+  }
+
+  isModernRequest(method, params) {
+    if (method === 'initialize') return false;
+    if (method === 'server/discover') return true;
+    const meta = params._meta;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !Object.hasOwn(meta, MODERN_META_VERSION)) return false;
+    const version = meta[MODERN_META_VERSION];
+    // A legacy version string in `_meta` stays on the initialize-based path.
+    return !(typeof version === 'string' && LEGACY_PROTOCOL_VERSIONS.includes(version));
+  }
+
+  modernMetaError(params) {
+    const meta = params._meta;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      return { code: -32602, message: MODERN_META_ERROR };
+    }
+    const version = meta[MODERN_META_VERSION];
+    if (typeof version !== 'string') {
+      return { code: -32602, message: MODERN_META_ERROR };
+    }
+    if (!MODERN_PROTOCOL_VERSIONS.includes(version)) {
+      return { code: -32022, message: 'Unsupported protocol version', data: { supported: SUPPORTED_PROTOCOL_VERSIONS, requested: version } };
+    }
+    const capabilities = meta[MODERN_META_CAPABILITIES];
+    if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) {
+      return { code: -32602, message: MODERN_META_ERROR };
+    }
+    return null;
+  }
+
   async processMessage(message) {
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
       return { jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
@@ -908,12 +986,51 @@ class DiagnosticServer {
       return notification ? null : { jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object' } };
     }
 
+    // A modern request is served statelessly with its per-request `_meta`; everything
+    // else (including notifications and `initialize`) keeps the legacy result shape.
+    if (!notification && this.isModernRequest(message.method, params)) {
+      const metaError = this.modernMetaError(params);
+      if (metaError) return { jsonrpc: '2.0', id, error: metaError };
+      let result;
+      try {
+        switch (message.method) {
+          case 'server/discover':
+            result = {
+              resultType: 'complete',
+              supportedVersions: [...MODERN_PROTOCOL_VERSIONS],
+              capabilities: { tools: {} },
+              _meta: this.serverInfoMeta(),
+              ttlMs: MODERN_CACHE_TTL_MS,
+              cacheScope: 'public',
+            };
+            break;
+          case 'tools/list':
+            result = {
+              resultType: 'complete',
+              tools: this.listTools(),
+              _meta: this.serverInfoMeta(),
+              ttlMs: MODERN_CACHE_TTL_MS,
+              cacheScope: 'public',
+            };
+            break;
+          case 'tools/call':
+            result = await this.toolResult(params, true);
+            break;
+          default:
+            return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${message.method}` } };
+        }
+      } catch (error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: error.message } };
+      }
+      return { jsonrpc: '2.0', id, result };
+    }
+
     let result;
     try {
       switch (message.method) {
         case 'initialize': {
           const requested = params.protocolVersion;
-          const version = typeof requested === 'string' && SUPPORTED_PROTOCOL_VERSIONS.has(requested) ? requested : PROTOCOL_VERSION;
+          const version = typeof requested === 'string' && LEGACY_PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_LEGACY_PROTOCOL_VERSION;
           result = { protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: this.name, version: this.version } };
           break;
         }
@@ -923,14 +1040,11 @@ class DiagnosticServer {
           result = {};
           break;
         case 'tools/list':
-          result = { tools: Object.entries(this.tools).map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema })) };
+          result = { tools: this.listTools() };
           break;
-        case 'tools/call': {
-          // Only an omitted `arguments` is empty; an explicit null is not an object.
-          const output = await this.callTool(params.name, params.arguments === undefined ? {} : params.arguments);
-          result = { content: [{ type: 'text', text: JSON.stringify(output) }], structuredContent: output, isError: output.status === 'error' };
+        case 'tools/call':
+          result = await this.toolResult(params);
           break;
-        }
         default:
           if (notification) return null;
           return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${message.method}` } };

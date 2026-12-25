@@ -23,11 +23,23 @@ import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
-PROTOCOL_VERSION = "2024-11-05"
-# The only version this server speaks. `initialize` echoes it when a client asks for
-# it and answers with it for anything else, so a client is never told a version the
-# server cannot speak.
-SUPPORTED_PROTOCOL_VERSIONS = (PROTOCOL_VERSION,)
+# Legacy protocol versions negotiate once with `initialize`; a modern version carries
+# its version and client capabilities in every request's `_meta`. All released versions
+# are listed newest first for the -32022 error's `supported` list.
+LEGACY_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+MODERN_PROTOCOL_VERSIONS = ("2026-07-28",)
+SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+LATEST_LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[-1]
+MODERN_META_VERSION = "io.modelcontextprotocol/protocolVersion"
+MODERN_META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+MODERN_META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+MODERN_CACHE_TTL_MS = 3600000
+MODERN_META_ERROR = "params._meta must include io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities"
+
+
+def tool_annotations(title, open_world):
+    """MCP tool hints: every tool only reads; export_results formats in-process."""
+    return {"title": title, "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": open_world}
 MAX_DOH_BYTES = 65536
 TRACE_TIMEOUT_SECONDS = 20
 # health_score runs three checks at once. A passing check adds its weight to the score.
@@ -1299,46 +1311,55 @@ class DiagnosticServer:
         self.tools = {
             "dns_check": {
                 "description": "Resolve IPv4/IPv6 addresses, or MX, NS, SOA or TXT records, for a domain.",
+                "annotations": tool_annotations("DNS Check", True),
                 "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to resolve"}, "record_type": {"type": "string", "enum": ["MX", "NS", "SOA", "TXT"], "description": "DNS record type to query"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.dns_check,
             },
             "doh_test": {
                 "description": "Send a request to a DNS-over-HTTPS endpoint.",
+                "annotations": tool_annotations("DoH Test", True),
                 "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri", "description": "HTTP(S) DoH endpoint URL"}}, "required": ["url"], "additionalProperties": False},
                 "handler": self.doh_test,
             },
             "trace_route": {
                 "description": "Run traceroute or tracepath to a destination when available.",
+                "annotations": tool_annotations("Trace Route", True),
                 "inputSchema": {"type": "object", "properties": {"destination": {"type": "string", "description": "Host or IP address"}}, "required": ["destination"], "additionalProperties": False},
                 "handler": self.trace_route,
             },
             "health_score": {
                 "description": "Run TCP, DNS and DNS-over-HTTPS checks against Cloudflare and return a weighted health score with per-check results.",
+                "annotations": tool_annotations("Health Score", True),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
                 "handler": self.health_score,
             },
             "export_results": {
                 "description": "Format diagnostic results as JSON or CSV.",
+                "annotations": tool_annotations("Export Results", False),
                 "inputSchema": {"type": "object", "properties": {"format": {"type": "string", "enum": ["json", "csv"]}, "results": {"type": "object", "description": "Diagnostic payload to export"}}, "additionalProperties": False},
                 "handler": self.export_results,
             },
             "mx_lookup": {
                 "description": "Look up MX records for a domain.",
+                "annotations": tool_annotations("MX Lookup", True),
                 "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.mx_lookup,
             },
             "ns_lookup": {
                 "description": "Look up NS records for a domain.",
+                "annotations": tool_annotations("NS Lookup", True),
                 "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.ns_lookup,
             },
             "soa_lookup": {
                 "description": "Look up the SOA record for a domain.",
+                "annotations": tool_annotations("SOA Lookup", True),
                 "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to look up"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.soa_lookup,
             },
             "dnssec_check": {
                 "description": "Check whether a domain's answer is DNSSEC validated.",
+                "annotations": tool_annotations("DNSSEC Check", True),
                 "inputSchema": {"type": "object", "properties": {"domain": {"type": "string", "description": "Domain name to check"}}, "required": ["domain"], "additionalProperties": False},
                 "handler": self.dnssec_check,
             },
@@ -1694,7 +1715,66 @@ class DiagnosticServer:
         return {"tool": "export_results", "format": format, "status": "ok", "content": content, "timestamp": now()}
 
     def list_tools(self):
-        return [{"name": name, "description": tool["description"], "inputSchema": tool["inputSchema"]} for name, tool in self.tools.items()]
+        return [
+            {"name": name, "description": tool["description"], "inputSchema": tool["inputSchema"], "annotations": tool["annotations"]}
+            for name, tool in self.tools.items()
+        ]
+
+    def server_info_meta(self):
+        return {MODERN_META_SERVER_INFO: {"name": self.name, "version": self.version}}
+
+    @staticmethod
+    def is_modern_request(method, params):
+        if method == "initialize":
+            return False
+        if method == "server/discover":
+            return True
+        meta = params.get("_meta")
+        if not isinstance(meta, dict) or MODERN_META_VERSION not in meta:
+            return False
+        version = meta[MODERN_META_VERSION]
+        # A legacy version string in `_meta` stays on the initialize-based path.
+        return not (isinstance(version, str) and version in LEGACY_PROTOCOL_VERSIONS)
+
+    @staticmethod
+    def modern_meta_error(params):
+        meta = params.get("_meta")
+        if not isinstance(meta, dict):
+            return {"code": -32602, "message": MODERN_META_ERROR}
+        version = meta.get(MODERN_META_VERSION)
+        if not isinstance(version, str):
+            return {"code": -32602, "message": MODERN_META_ERROR}
+        if version not in MODERN_PROTOCOL_VERSIONS:
+            return {"code": -32022, "message": "Unsupported protocol version", "data": {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": version}}
+        if not isinstance(meta.get(MODERN_META_CAPABILITIES), dict):
+            return {"code": -32602, "message": MODERN_META_ERROR}
+        return None
+
+    def call_tool(self, params):
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise ValueError("tool name must be a string")
+        tool = self.tools.get(name)
+        if tool is None:
+            raise ValueError(f"Unknown tool '{name}'")
+        arguments = params.get("arguments", {})
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be a JSON object")
+        schema = tool["inputSchema"]
+        missing = [key for key in schema.get("required", []) if key not in arguments]
+        if missing:
+            raise ValueError(f"Missing required argument '{missing[0]}'")
+        extra = set(arguments) - set(schema.get("properties", {}))
+        if schema.get("additionalProperties") is False and extra:
+            raise ValueError(f"Unexpected argument '{sorted(extra)[0]}'")
+        return tool["handler"](**arguments)
+
+    def tool_result(self, params, modern=False):
+        output = self.call_tool(params)
+        result = {"content": [{"type": "text", "text": json.dumps(output)}], "structuredContent": output, "isError": output.get("status") == "error"}
+        if not modern:
+            return result
+        return {"resultType": "complete", **result, "_meta": self.server_info_meta()}
 
     def process_message(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
@@ -1706,11 +1786,43 @@ class DiagnosticServer:
             return None if notification else {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "params must be an object"}}
 
         method = message["method"]
+        # A modern request is served statelessly with its per-request `_meta`; everything
+        # else (including notifications and `initialize`) keeps the legacy result shape.
+        if not notification and self.is_modern_request(method, params):
+            meta_error = self.modern_meta_error(params)
+            if meta_error is not None:
+                return {"jsonrpc": "2.0", "id": msg_id, "error": meta_error}
+            try:
+                if method == "server/discover":
+                    result = {
+                        "resultType": "complete",
+                        "supportedVersions": list(MODERN_PROTOCOL_VERSIONS),
+                        "capabilities": {"tools": {}},
+                        "_meta": self.server_info_meta(),
+                        "ttlMs": MODERN_CACHE_TTL_MS,
+                        "cacheScope": "public",
+                    }
+                elif method == "tools/list":
+                    result = {
+                        "resultType": "complete",
+                        "tools": self.list_tools(),
+                        "_meta": self.server_info_meta(),
+                        "ttlMs": MODERN_CACHE_TTL_MS,
+                        "cacheScope": "public",
+                    }
+                elif method == "tools/call":
+                    result = self.tool_result(params, True)
+                else:
+                    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+            except Exception as exc:
+                return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": str(exc)}}
+            return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
         if method == "notifications/initialized":
             return None
         if method == "initialize":
             requested = params.get("protocolVersion")
-            version = requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
+            version = requested if isinstance(requested, str) and requested in LEGACY_PROTOCOL_VERSIONS else LATEST_LEGACY_PROTOCOL_VERSION
             result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": self.name, "version": self.version}}
         elif method == "ping":
             result = {}
@@ -1718,24 +1830,7 @@ class DiagnosticServer:
             result = {"tools": self.list_tools()}
         elif method == "tools/call":
             try:
-                name = params.get("name")
-                if not isinstance(name, str):
-                    raise ValueError("tool name must be a string")
-                tool = self.tools.get(name)
-                if tool is None:
-                    raise ValueError(f"Unknown tool '{name}'")
-                arguments = params.get("arguments", {})
-                if not isinstance(arguments, dict):
-                    raise ValueError("arguments must be a JSON object")
-                schema = tool["inputSchema"]
-                missing = [key for key in schema.get("required", []) if key not in arguments]
-                if missing:
-                    raise ValueError(f"Missing required argument '{missing[0]}'")
-                extra = set(arguments) - set(schema.get("properties", {}))
-                if schema.get("additionalProperties") is False and extra:
-                    raise ValueError(f"Unexpected argument '{sorted(extra)[0]}'")
-                output = tool["handler"](**arguments)
-                result = {"content": [{"type": "text", "text": json.dumps(output)}], "structuredContent": output, "isError": output.get("status") == "error"}
+                result = self.tool_result(params)
             except Exception as exc:
                 # The Node server answers any handler failure with -32602, and a handler
                 # that raises something other than TypeError or ValueError would otherwise

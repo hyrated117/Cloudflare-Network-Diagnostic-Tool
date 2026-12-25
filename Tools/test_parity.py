@@ -27,6 +27,9 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
+It also pins each tool's MCP annotations and both protocol eras: legacy `initialize`
+negotiation and the stateless 2026-07-28 requests (`server/discover`, per-request `_meta`,
+`resultType: "complete"`, and `-32022` for an unsupported version).
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """
@@ -278,20 +281,77 @@ RECORD_REQUESTS = [
 ODD_NAMES = ["", "nope", "tools/list", "dns_check ", 42, 1.5, None, True, [], {"name": "dns_check"}]
 PROTOCOL_METHODS = [
     "initialize", "ping", "tools/list", "notifications/initialized",
-    "does/not/exist", "Initialize", "",
+    "server/discover", "does/not/exist", "Initialize", "",
 ]
-# The version both servers speak, and the only one they echo. `initialize` must answer
-# with it for every request below that is not this exact string.
-PROTOCOL_VERSION = "2024-11-05"
+# Legacy versions negotiate with `initialize`; a modern version travels in every
+# request's `_meta`. All released versions are listed newest first for `-32022`.
+LEGACY_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+MODERN_PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION, *reversed(LEGACY_PROTOCOL_VERSIONS)]
+LATEST_LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[-1]
+SERVER_NAME = "Cloudflare Network Diagnostic Tool"
+MODERN_CACHE_TTL_MS = 3600000
+MODERN_META_ERROR = "params._meta must include io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities"
 PROTOCOL_VERSION_CASES = [
-    ("supported", PROTOCOL_VERSION),
-    ("newer", "2025-06-18"),
-    ("older", "2024-10-07"),
-    ("malformed", 42),
+    ("legacy-2024-11-05", "2024-11-05", "2024-11-05"),
+    ("legacy-2025-03-26", "2025-03-26", "2025-03-26"),
+    ("legacy-2025-06-18", "2025-06-18", "2025-06-18"),
+    ("legacy-2025-11-25", "2025-11-25", "2025-11-25"),
+    ("modern", MODERN_PROTOCOL_VERSION, LATEST_LEGACY_PROTOCOL_VERSION),
+    ("older", "2024-10-07", LATEST_LEGACY_PROTOCOL_VERSION),
+    ("malformed", 42, LATEST_LEGACY_PROTOCOL_VERSION),
 ]
 PROTOCOL_VERSION_REQUESTS = [
     {"jsonrpc": "2.0", "id": f"init:{case}", "method": "initialize", "params": {"protocolVersion": requested}}
-    for case, requested in PROTOCOL_VERSION_CASES
+    for case, requested, _ in PROTOCOL_VERSION_CASES
+]
+EXPECTED_TOOL_ANNOTATIONS = {
+    name: {"title": title, "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": open_world}
+    for name, title, open_world in (
+        ("dns_check", "DNS Check", True),
+        ("doh_test", "DoH Test", True),
+        ("trace_route", "Trace Route", True),
+        ("health_score", "Health Score", True),
+        ("export_results", "Export Results", False),
+        ("mx_lookup", "MX Lookup", True),
+        ("ns_lookup", "NS Lookup", True),
+        ("soa_lookup", "SOA Lookup", True),
+        ("dnssec_check", "DNSSEC Check", True),
+    )
+}
+LEGACY_PROTOCOL_REQUESTS = [
+    {"jsonrpc": "2.0", "id": "legacy:list", "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": "legacy:list-meta", "method": "tools/list", "params": {"_meta": {"progressToken": "p"}}},
+]
+MODERN_META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def modern_request(request_id, method, params=None, meta=None):
+    message = {"jsonrpc": "2.0", "id": request_id, "method": method}
+    request_params = {} if params is None else dict(params)
+    if meta is not None:
+        request_params["_meta"] = meta
+    message["params"] = request_params
+    return message
+
+
+MODERN_PROTOCOL_REQUESTS = [
+    modern_request("modern:discover", "server/discover", meta=dict(MODERN_META)),
+    modern_request("modern:discover-unsupported", "server/discover", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "1900-01-01"}),
+    modern_request("modern:discover-legacy-version", "server/discover", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "2025-11-25"}),
+    modern_request("modern:discover-missing-meta", "server/discover"),
+    modern_request("modern:discover-missing-version", "server/discover", meta={"io.modelcontextprotocol/clientCapabilities": {}}),
+    modern_request("modern:discover-missing-capabilities", "server/discover", meta={"io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION}),
+    modern_request("modern:list", "tools/list", meta=dict(MODERN_META)),
+    modern_request("modern:list-unknown-version", "tools/list", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "1900-01-01"}),
+    modern_request("modern:list-legacy-version", "tools/list", meta={**MODERN_META, "io.modelcontextprotocol/protocolVersion": "2025-11-25"}),
+    modern_request("modern:ping", "ping", meta=dict(MODERN_META)),
+    modern_request("modern:unknown-method", "does/not/exist", meta=dict(MODERN_META)),
+    modern_request("modern:call", "tools/call", params={"name": "export_results", "arguments": {"format": "json", "results": {"ok": True}}}, meta=dict(MODERN_META)),
+    modern_request("modern:call-missing-capabilities", "tools/call", params={"name": "export_results", "arguments": {}}, meta={"io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION}),
 ]
 PARAMS = [{}, None, [], "x", 42, {"cursor": "c"}, {"name": "dns_check", "arguments": {"domain": ""}}]
 IDS = [1, "text-id", None, 1.5, -3, 10**12, {"a": 1}, [1, 2]]
@@ -643,7 +703,7 @@ def corpus(seed, count):
     messages = (
         list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(DNS_CHECK_RECORD_REQUESTS)
         + list(BAD_RECORD_TYPE_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS)
-        + list(RECORD_REQUESTS)
+        + list(LEGACY_PROTOCOL_REQUESTS) + list(MODERN_PROTOCOL_REQUESTS) + list(RECORD_REQUESTS)
     )
     for index in range(count):
         roll = rng.random()
@@ -960,23 +1020,116 @@ def check_record_type_validation(label, normalized):
 
 
 def check_protocol_versions(label, normalized):
-    """`initialize` echoes the supported version and falls back to it otherwise.
-
-    With one supported version the echoed and the fallback answer are the same string,
-    so the `supported` row cannot tell the two apart. The newer, older and malformed
-    rows are the ones that fail if a server echoes a version it does not speak, or if a
-    version is added to SUPPORTED_PROTOCOL_VERSIONS without updating this table.
-    """
+    """`initialize` echoes a legacy version it speaks and falls back to the newest one."""
     answered = {
         response.get("id"): (response.get("result") or {}).get("protocolVersion")
         for response in normalized
         if isinstance(response.get("id"), str) and response["id"].startswith("init:")
     }
     problems = []
-    for case, requested in PROTOCOL_VERSION_CASES:
+    for case, requested, expected in PROTOCOL_VERSION_CASES:
         actual = answered.get(f"init:{case}")
-        if actual != PROTOCOL_VERSION:
-            problems.append(f"{label}: initialize with {requested!r} answered {actual!r}, expected {PROTOCOL_VERSION!r}")
+        if actual != expected:
+            problems.append(f"{label}: initialize with {requested!r} answered {actual!r}, expected {expected!r}")
+    return problems
+
+
+def server_info_meta(version):
+    return {"io.modelcontextprotocol/serverInfo": {"name": SERVER_NAME, "version": version}}
+
+
+def check_tool_list(label, tools, problems):
+    names = [tool.get("name") for tool in tools if isinstance(tool, dict)]
+    if names != list(EXPECTED_TOOL_ANNOTATIONS):
+        problems.append(f"{label}: tool names {names}, expected {list(EXPECTED_TOOL_ANNOTATIONS)}")
+        return
+    for tool in tools:
+        expected = EXPECTED_TOOL_ANNOTATIONS[tool["name"]]
+        if tool.get("annotations") != expected:
+            problems.append(f"{label}: {tool['name']} annotations {tool.get('annotations')}, expected {expected}")
+        allowed = {"name", "description", "inputSchema", "annotations"}
+        if set(tool) != allowed:
+            problems.append(f"{label}: {tool['name']} fields {sorted(tool)}, expected {sorted(allowed)}")
+
+
+def check_modern_protocol(label, normalized):
+    """Modern requests use per-request metadata, a complete result envelope, and -32022."""
+    answered = {response.get("id"): response for response in normalized if isinstance(response.get("id"), str)}
+    version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    problems = []
+
+    def result(request_id):
+        return (answered.get(request_id) or {}).get("result") or {}
+
+    def error(request_id):
+        return (answered.get(request_id) or {}).get("error") or {}
+
+    def expect_error(request_id, code, message, data=None):
+        expected = {"code": code, "message": message}
+        if data is not None:
+            expected["data"] = data
+        actual = error(request_id)
+        if actual != expected:
+            problems.append(f"{label}: {request_id} answered {json.dumps(actual)[:200]}, expected {json.dumps(expected)[:200]}")
+
+    def expect_keys(request_id, value, keys):
+        if set(value) != set(keys):
+            problems.append(f"{label}: {request_id} keys {sorted(value)}, expected {sorted(keys)}")
+
+    expected_discover = {
+        "resultType": "complete",
+        "supportedVersions": [MODERN_PROTOCOL_VERSION],
+        "capabilities": {"tools": {}},
+        "_meta": server_info_meta(version),
+        "ttlMs": MODERN_CACHE_TTL_MS,
+        "cacheScope": "public",
+    }
+    discover = result("modern:discover")
+    if discover != expected_discover:
+        problems.append(f"{label}: server/discover answered {json.dumps(discover)[:300]}, expected {json.dumps(expected_discover)[:300]}")
+
+    supported = {"supported": SUPPORTED_PROTOCOL_VERSIONS, "requested": "1900-01-01"}
+    expect_error("modern:discover-unsupported", -32022, "Unsupported protocol version", supported)
+    expect_error("modern:discover-legacy-version", -32022, "Unsupported protocol version", {"supported": SUPPORTED_PROTOCOL_VERSIONS, "requested": "2025-11-25"})
+    expect_error("modern:list-unknown-version", -32022, "Unsupported protocol version", supported)
+    expect_error("modern:ping", -32601, "Method not found: ping")
+    expect_error("modern:unknown-method", -32601, "Method not found: does/not/exist")
+    for request_id in (
+        "modern:discover-missing-meta",
+        "modern:discover-missing-version",
+        "modern:discover-missing-capabilities",
+        "modern:call-missing-capabilities",
+    ):
+        expect_error(request_id, -32602, MODERN_META_ERROR)
+
+    # Legacy requests keep the old result shape; only the tools gained annotations.
+    legacy = result("legacy:list")
+    expect_keys("legacy:list", legacy, ["tools"])
+    legacy_tools = legacy.get("tools") or []
+    check_tool_list(f"{label}: legacy tools/list", legacy_tools, problems)
+    for request_id in ("legacy:list-meta", "modern:list-legacy-version"):
+        if result(request_id) != legacy:
+            problems.append(f"{label}: {request_id} did not answer the legacy tools/list shape")
+
+    listing = result("modern:list")
+    expect_keys("modern:list", listing, ["resultType", "tools", "_meta", "ttlMs", "cacheScope"])
+    modern_tools = listing.get("tools") or []
+    check_tool_list(f"{label}: modern tools/list", modern_tools, problems)
+    if modern_tools != legacy_tools:
+        problems.append(f"{label}: modern tools/list tools differ from legacy tools/list")
+    for key, expected in (("resultType", "complete"), ("_meta", server_info_meta(version)), ("ttlMs", MODERN_CACHE_TTL_MS), ("cacheScope", "public")):
+        if listing.get(key) != expected:
+            problems.append(f"{label}: modern tools/list {key} is {listing.get(key)!r}, expected {expected!r}")
+
+    call = result("modern:call")
+    expect_keys("modern:call", call, ["resultType", "content", "structuredContent", "isError", "_meta"])
+    if call.get("resultType") != "complete" or call.get("isError") is not False or call.get("_meta") != server_info_meta(version):
+        problems.append(f"{label}: modern tools/call envelope {json.dumps({key: value for key, value in call.items() if key not in ('content', 'structuredContent')})}")
+    structured = call.get("structuredContent") or {}
+    if structured.get("tool") != "export_results" or structured.get("status") != "ok":
+        problems.append(f"{label}: modern tools/call structuredContent {json.dumps(structured)[:200]}")
+    if call.get("content") != [{"type": "text", "payload": structured}]:
+        problems.append(f"{label}: modern tools/call content does not mirror structuredContent")
     return problems
 
 
@@ -1042,6 +1195,8 @@ def main():
                 + check_outcomes("server/index.js", actual)
                 + check_protocol_versions("server/index.py", expected)
                 + check_protocol_versions("server/index.js", actual)
+                + check_modern_protocol("server/index.py", expected)
+                + check_modern_protocol("server/index.js", actual)
             )
             # A resolver that never answers is timed on its own, with both servers in
             # parallel so the 5 second deadline costs one wait, not two.

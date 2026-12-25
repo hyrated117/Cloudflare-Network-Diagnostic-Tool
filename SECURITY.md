@@ -12,7 +12,7 @@ protection of user systems.
 
 If you discover a security issue, **DO NOT** open a public GitHub Issue.
 
-Instead, please report it privately using [GitHub's private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/security/advisories/new).
+Instead, please report it privately using [GitHub's private vulnerability reporting](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/security/advisories/new).
 
 Please include:
 
@@ -52,7 +52,8 @@ The MCP server is designed with a **restricted execution model**:
 ### ✔ Tools Are Explicitly Whitelisted  
 Only the tools implemented in `server/index.py` and `server/index.js` are exposed:
 
-- `dns_check` — resolves IPv4/IPv6 addresses for a caller-supplied domain  
+- `dns_check` — resolves IPv4/IPv6 addresses for a caller-supplied domain, or queries
+  its MX, NS, SOA or TXT records  
 - `doh_test` — sends a request to a caller-supplied HTTP(S) DNS-over-HTTPS URL  
 - `trace_route` — runs the system `traceroute`, `tracepath` or `tracert` for a host or IP  
 - `health_score` — TCP, DNS and DoH health checks against Cloudflare
@@ -60,8 +61,8 @@ Only the tools implemented in `server/index.py` and `server/index.js` are expose
 
 Every tool validates its arguments (types, required keys, no whitespace in
 destinations, no credentials in URLs). Every network or process operation is
-bounded: DoH 5 s, trace 20 s, and `health_score` 3 s overall; DNS runs through the
-system resolver's own timeouts.
+bounded: DoH 5 s, trace 20 s, `health_score` 3 s overall, and `dns_check` record queries
+5 s; A/AAAA lookups run through the system resolver's own timeouts.
 
 ### ✔ No Resource or Prompt Access  
 The servers expose tools only. No MCP resources, prompts, or file templates are

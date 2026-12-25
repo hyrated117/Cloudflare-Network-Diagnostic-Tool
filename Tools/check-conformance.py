@@ -10,15 +10,15 @@ the value cannot match because the servers run at different moments) and the tex
 of a tool result, which the runtimes serialize with different whitespace; its payload
 is compared instead.
 
-No request reaches the internet. Everything except `health_score` and the `doh_test`
-cases is answered without any network access at all: the arguments are
-rejected before a lookup, or PATH is emptied so trace_route reports that no
-traceroute tool exists. The `doh_test` cases talk only to the loopback fixture this
-script starts for itself (see below). `health_score` runs a TCP connect, a DNS lookup
-and a DoH request, so the check replaces those calls in both runtimes (a sitecustomize
-stub for Python, a --require stub for Node) and asks three times. The stubs answer the
-three checks differently on each call, so the documented results are asserted in both
-servers - 100/healthy, 30/degraded and 0/down - instead of accepting whichever way a
+No request reaches the internet. Everything except `health_score`, `doh_test` and the
+record and DNSSEC lookups is answered without any network access at all: the arguments
+are rejected before a lookup, or PATH is emptied so trace_route reports that no
+traceroute tool exists. The `doh_test` and record-lookup cases talk only to the loopback
+fixture this script starts for itself (see below). `health_score` runs a TCP connect, a
+DNS lookup and a DoH request, so the check replaces those calls in both runtimes (a
+sitecustomize stub for Python, a --require stub for Node) and asks three times. The stubs
+answer the three checks differently on each call, so the documented results are asserted
+in both servers - 100/healthy, 30/degraded and 0/down - instead of accepting whichever way a
 real network happened to go. Each stub names the outcome it handed back on stderr,
 and the check counts those markers, so a changed probe target fails instead of
 silently falling back to the network.
@@ -30,8 +30,9 @@ The DoH cases are served by a loopback HTTP fixture listening on 127.0.0.1:0: it
 returns JSON bodies of exactly 64 KiB and one byte more,
 a body nested 20,000 levels deep, and a
 302, so the shared body cap, the shared parse depth and the refused redirect are asserted
-without contacting a DoH provider. `CNDT_DOH_TEST_ORIGIN` names that fixture's origin, so
-the session also proves a second private target is still refused with the switch set.
+without contacting a DoH provider. The record and DNSSEC lookups get their answers from
+the same fixture's `/dns-query` path. `CNDT_DOH_TEST_ORIGIN` names that fixture's origin,
+so the session also proves a second private target is still refused with the switch set.
 Every range in the expected set is probed with one literal from it, and each server's
 declared list is compared with that set, so neither a one-sided nor a both-sided change
 can pass unnoticed.
@@ -431,6 +432,16 @@ REQUESTS = [
     # it, while a string that only holds one further in is untouched and the row is still
     # quoted for its comma. `check_csv_formula` asserts every one of them.
     {"jsonrpc": "2.0", "id": CSV_FORMULA_ID, "method": "tools/call", "params": {"name": "export_results", "arguments": {"format": "csv", "results": {"=cmd": "v", "equals": "=1+1", "plus": "+1", "minus": "-1", "at": "@SUM(A1)", "tab": "\t=1+1", "cr": "\r=1+1", "safe": "a=b", "quoted": "=a, b"}}}},
+    # Record and DNSSEC lookups are answered by the loopback fixture's /dns-query path.
+    {"jsonrpc": "2.0", "id": "mx:mx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "ns:mx.records.test", "method": "tools/call", "params": {"name": "ns_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "soa:mx.records.test", "method": "tools/call", "params": {"name": "soa_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:mx.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:insecure.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "insecure.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:bogus.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "bogus.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:missing.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "missing.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:error.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "error.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:invalid.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "a..b"}}},
     # Served by the loopback fixture in main(); the port is filled in by payload().
     {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP}"}}},
     {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": f"http://127.0.0.1:{DOH_PORT_PLACEHOLDER}/doh/{DOH_CAP + 1}"}}},
@@ -847,6 +858,54 @@ def check_probe_stub(label, stderr):
         fail(f"{label}: the health_score probe stub answered {answered} of {expected} checks (probe target or stubbing changed)")
 
 
+# DoH JSON answers for the record and DNSSEC fixtures, keyed by name and query type.
+DNS_FIXTURE = {
+    "mx.records.test": {
+        "15": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+        "2": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
+        "6": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
+        "1": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),
+    },
+    "insecure.records.test": {
+        "1": (200, '{"Status":0,"AD":false,"Answer":[{"name":"insecure.records.test.","type":1,"TTL":300,"data":"192.0.2.2"}]}'),
+    },
+    "bogus.records.test": {
+        "1": (200, '{"Status":2,"AD":false}'),
+    },
+    "missing.records.test": {
+        "15": (200, '{"Status":3,"AD":false}'),
+    },
+    "error.records.test": {
+        "15": (500, '{"error":"fixture failed"}'),
+    },
+}
+
+RECORD_LOOKUP_EXPECTED = {
+    "mx:mx.records.test": {"tool": "mx_lookup", "domain": "mx.records.test", "status": "ok", "records": [{"priority": 10, "exchange": "a.mx.records.test"}, {"priority": 20, "exchange": "b.mx.records.test"}]},
+    "ns:mx.records.test": {"tool": "ns_lookup", "domain": "mx.records.test", "status": "ok", "servers": ["ns1.records.test", "ns2.records.test"]},
+    "soa:mx.records.test": {"tool": "soa_lookup", "domain": "mx.records.test", "status": "ok", "soa": {"nsname": "ns1.records.test", "hostmaster": "hostmaster.records.test", "serial": 2026010101, "refresh": 7200, "retry": 3600, "expire": 1209600, "minimum": 300}},
+    "dnssec:mx.records.test": {"tool": "dnssec_check", "domain": "mx.records.test", "status": "ok", "validated": True},
+    "dnssec:insecure.records.test": {"tool": "dnssec_check", "domain": "insecure.records.test", "status": "ok", "validated": False},
+    "dnssec:bogus.records.test": {"tool": "dnssec_check", "domain": "bogus.records.test", "status": "error", "validated": False, "error": "DNSSEC validation failed"},
+    "mx:missing.records.test": {"tool": "mx_lookup", "domain": "missing.records.test", "status": "error", "records": [], "error": "domain does not resolve"},
+    "mx:error.records.test": {"tool": "mx_lookup", "domain": "error.records.test", "status": "error", "records": [], "error": "DNS lookup failed"},
+    "mx:invalid.records.test": {"tool": "mx_lookup", "domain": "a..b", "status": "error", "records": [], "error": "domain is not a valid hostname"},
+}
+
+
+def check_record_lookups(label, normalized):
+    """Each record and DNSSEC lookup must return its documented fields."""
+    results = {
+        response.get("id"): (response.get("result") or {}).get("structuredContent")
+        for response in normalized
+        if isinstance(response.get("id"), str)
+    }
+    for key, expected in RECORD_LOOKUP_EXPECTED.items():
+        actual = {field: (results.get(key) or {}).get(field) for field in expected}
+        if actual != expected:
+            fail(f"{label}: {key} returned {actual}, expected {expected}")
+
+
 def check_health_scores(label, normalized):
     """The documented outcomes must come back exactly, in request order."""
     results = []
@@ -886,12 +945,25 @@ def check_health_scores(label, normalized):
 
 
 class DohFixtureHandler(BaseHTTPRequestHandler):
-    """Answer `/doh/<bytes>` with a JSON body of exactly that many bytes."""
+    """Serve the DoH fixtures on loopback, including `/dns-query` record answers."""
 
     def do_GET(self):
         # Every request that reaches the fixture is recorded, so a hostile spelling that
         # escaped the address check is visible even when it also fails to answer.
         self.server.requests.append(self.path)
+        if self.path.startswith("/dns-query?"):
+            query = dict(part.split("=", 1) for part in self.path.split("?", 1)[1].split("&") if "=" in part)
+            entry = DNS_FIXTURE.get(query.get("name"), {}).get(query.get("type"))
+            if entry is None:
+                return self.send_error(404)
+            status, text = entry
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/dns-json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/stall":
             # Accept the connection and write nothing: only a deadline covering the status
             # line and the headers can end this request.
@@ -1174,6 +1246,7 @@ def run_server(command, workdir, label, doh_fixture):
         return []
     check_probe_stub(label, completed.stderr)
     check_health_scores(label, normalized)
+    check_record_lookups(label, normalized)
     check_doh_cap(label, normalized)
     check_doh_redirect(label, normalized)
     check_doh_truncated(label, normalized)

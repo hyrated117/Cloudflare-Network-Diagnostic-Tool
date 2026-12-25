@@ -19,16 +19,17 @@ The repository ships two MCP stdio servers, their installers and documentation â
 
 ## 2. Servers
 
-- [x] Both servers expose the same five tools (`dns_check`, `doh_test`, `trace_route`,
-      `health_score`, `export_results`)
+- [x] Both servers expose the same nine tools (`dns_check`, `doh_test`, `trace_route`,
+      `health_score`, `export_results`, `mx_lookup`, `ns_lookup`, `soa_lookup`,
+      `dnssec_check`)
 - [x] `initialize` echoes `protocolVersion` `2024-11-05` when it is requested and answers
   the same version for a newer, older or malformed request **(automated:
   `Tools/test_parity.py`, plus `Tools/check-installers.py` for the echoed case)**
 - [x] Node/Python differences documented and intentional (the "Behavioural differences
   between the two servers" section of [docs/Modules.md](./docs/Modules.md))
 - [x] Protocol frames on stdout only; no logging calls, stderr silent except startup errors
-- [x] DoH (5 s), trace (20 s) and TCP probe (3 s) timeouts in place; DNS uses resolver
-      defaults
+- [x] DoH (5 s), trace (20 s), TCP probe (3 s) and `record_type` DNS (5 s) timeouts in
+      place; A/AAAA DNS uses resolver defaults
 - [x] No runtime dependencies in `server/package.json`
 
 ## 3. Installers

@@ -31,7 +31,7 @@
   with a raw control character, or a port that is not a number or is above 65535, is
   `-32602` on both servers: refuse it rather than stripping, encoding or dialling it.
 - Every network or process operation needs a timeout (DoH 5 s, trace 20 s, TCP probe
-  3 s today) and must return a status instead of raising.
+  3 s, `dns_check` record queries 5 s today) and must return a status instead of raising.
 - Handle DNS failure, refused connections, offline hosts and missing utilities without
   crashing; `trace_route` returns `"unavailable"` when the platform's tracer is
   missing: `traceroute` or `tracepath` on Linux/macOS, `tracert` on Windows. Windows
@@ -43,7 +43,7 @@
 
 ## Node and Python parity
 
-- Both servers implement the same five tools; keep argument handling, result fields and
+- Both servers implement the same nine tools; keep argument handling, result fields and
   statuses aligned.
 - Both servers reject unknown tools, missing required arguments and unexpected
   arguments with `-32602`; keep it that way on both sides.
@@ -74,6 +74,16 @@
   `dns.promises.lookup` with `all`, not `resolve4`/`resolve6`, which only query DNS and so
   could not answer `localhost` or a hosts-file alias. A literal IPv4/IPv6 address is its
   own answer on both, in canonical form for IPv6 (`2001:db8::1` for `2001:DB8::1`).
+- `dns_check` also takes an optional `record_type` of `MX`, `NS`, `SOA` or `TXT`; any
+  other value is refused with `-32602`. A record query goes to DNS only (no hosts file),
+  bounded at 5 s: Node uses a `dns.promises.Resolver`, and Python builds and sends the DNS
+  wire query itself (UDP, TCP for a truncated answer, `/etc/resolv.conf` or the Windows
+  registry for the servers) and follows a CNAME chain. Both return `recordType` and a
+  `records` list instead of `addresses`: names lower-case without a trailing dot, MX
+  objects sorted by priority then exchange, NS names sorted, TXT chunk lists sorted
+  chunk by chunk as UTF-8 bytes, SOA one object, all de-duplicated. Keep both
+  normalisers identical; `Tools/test_parity.py` stubs the answers from one record table
+  and asserts the shape, order and the `-32602` refusal.
 - `ci.yml` runs `validate` on Linux, `core-checks`, `package`, `lint` and `windows`. The
   six checks `core-checks` runs come from `.github/workflows/core-checks.yml`, the one
   copy the daily `.github/workflows/macos.yml` calls too; macOS is not part of the

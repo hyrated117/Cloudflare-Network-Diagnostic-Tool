@@ -59,12 +59,22 @@ A tool that completes but fails returns a normal result with
 
 - `status: "error"` with `domain does not resolve` means the name did not resolve
   (typo, NXDOMAIN, or no connectivity). The resolver's own wording is not reported,
-  because it differs by runtime and platform. Only A/AAAA lookups are made.
+  because it differs by runtime and platform. Without `record_type`, only A/AAAA
+  lookups are made.
+- `record_type` (`MX`, `NS`, `SOA` or `TXT`) queries DNS only, not the hosts file, with
+  a 5 second deadline. A name with no record of that type returns `domain does not
+  resolve` with `records: []`. Any other value is refused with `-32602` and
+  `record_type must be 'MX', 'NS', 'SOA' or 'TXT'` before any lookup.
+- A `record_type` result carries `recordType` and a `records` list, not `addresses`:
+  MX items hold `priority` and `exchange`, NS items are names, SOA is one object, and
+  TXT items are lists of chunks. Names are lower-case without a trailing dot, and
+  records are de-duplicated and sorted.
 - A literal address (`0.0.0.0`, `127.0.0.1`, `::1`) answers `ok` without a DNS query.
   Both servers use the system resolver, which consults the hosts file first, so
   `localhost` and a hosts-file alias resolve on both.
 - Node resolves IPv4 and IPv6 independently, so a host with only A records still
-  reports `ok`. Both servers de-duplicate and sort the merged list.
+  reports `ok`. Both servers de-duplicate and sort the merged list. Record lookups
+  (`record_type`) are sorted and de-duplicated the same way.
 - There is no configurable timeout for resolution — it follows the system resolver.
 - A Unicode domain is converted to ASCII and reported in that form
   (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case and
@@ -169,7 +179,7 @@ servers before filing a bug.
 
 ## Getting help
 
-1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/issues).
+1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issues).
 2. Review [Architecture](./Architecture.md) and [Modules](./Modules.md).
 3. Open an issue with the request frame, the response (or stderr) and your
    runtime versions.

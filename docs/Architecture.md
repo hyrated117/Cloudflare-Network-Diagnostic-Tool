@@ -55,7 +55,7 @@ All diagnostics use the standard library or the operating system's utilities:
 
 | Tool | Mechanism | Timeout |
 |---|---|---|
-| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first | resolver default |
+| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first. With `record_type`: `dns.promises.Resolver` (Node) or a UDP/TCP DNS query to the system resolvers (Python) | resolver default (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | `fetch` (Node), `urllib` (Python) | 5 s |
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
@@ -125,7 +125,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
   which the two IDNA standards encode differently and the test pins as deliberate, plus
   structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. DoH is served by a loopback fixture, so the success and
+  one shared message. MX, NS, SOA and TXT answers are stubbed from one record table — the
+  Python stub answers the server's wire query through a socket fake — and every record
+  answer is asserted for shape, sort order and de-duplication. DoH is served by a loopback
+  fixture, so the success and
   error results that normally need a network are compared and asserted too. Timestamps are
   compared by shape (`YYYY-MM-DDTHH:MM:SS.mmmZ`) rather than ignored, each `doh_test`
   result's `url` is compared with the string that was sent, including a fixture endpoint
@@ -211,9 +214,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author, the Actions bot (`app/github-actions` from `gh issue list --json author`,
-  `github-actions[bot]` from REST), because an issue a participant files under the audit's
-  title is neither written to nor closed as the audit's, and both must set
+  the logins the GitHub Actions app renders as — `app/github-actions`,
+  `github-actions[bot]` and `github-actions` — because an issue a participant files under
+  the audit's title is neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -227,20 +230,21 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   oldest open match instead of a newer duplicate, and whose author names the account that
   filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
-  the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
-  newer run wrote there, so a participant's comment cannot steer the close and an older
+  the issue names and leaves it open when a newer run wrote there, so an older
   pass cannot close a newer report, comparing digit strings by length then order so an
-  out-of-range id cannot fail open, and `verify-release.yml`'s closer reads the same run
-  id, held by `check_verify_report` in the same script, and the reporter refreshes
-  it by replacing the body, because a comment per run would bury the set a reader comes
-  for; `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets
-  `body_compare` to reading the lines its body quotes and the open body's own and writing
-  only when the two differ. That write has to sit inside the branch the comparison opens,
-  not beside it, since an edit made after the comparison runs on a run whose findings
-  already match the open body. The comparison's else branch posts one short comment naming
-  the run, so an unchanged failure still names the newer run the closer reads; the comment
-  is allowed there and nowhere else.
+  out-of-range id cannot fail open: main-health reads the writer id from the body's
+  opening sentence only and reads no comments, so quoted check-run links or a
+  participant's comment cannot veto a close, while the other audit closers read the body
+  and the comments `github-actions[bot]` wrote, paged, so a participant's comment cannot
+  steer them. The reporter refreshes the issue by replacing the body, because a comment
+  per run would bury the set a reader comes for; `Tools/check-workflows.py` names each
+  audit's form in its `SCHEDULED_AUDITS` entry and fails the other one. It rejects a
+  report whose body refresh sits inside a comparison guard such as the pinned
+  `ISSUE_BODY_DIFFERS` line or an `if [ "$open" != "$list" ]; then` test; an equivalent
+  comparison written another way can pass, but every newer failure must still replace the
+  body, even when the findings match, because the body names the run that wrote it and
+  the closer reads that run id: a skipped edit leaves an older run id there and lets a
+  delayed passing run close the issue over a newer failure.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with
@@ -413,11 +417,36 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
   a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
-  release actually serves, on Linux and again on Windows. A verification that concludes
+  release actually serves, on Linux and again on Windows. Each verification job validates
+  the tag and checks out the release tag before running the checks from that tree, so a
+  release is judged by the rules it shipped with — v1.0.1 and v1.0.2 ship five-tool
+  installers and their own tags' checks expect five tools — while the workflow and its
+  reporter stay current from the dispatch ref. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the
-  issue rather than in a log. A later verification of the same tag closes it. Each step
+  issue rather than in a log. A later verification of the same tag closes it when
+  per-platform completion markers in the issue body and bot comments show no current
+  failure, using passes that match the served assets; a mixed run can reconcile an alert
+  when stored passes cover the remaining failures. The verification history keeps at most
+  the newest 32 platform/asset pass entries and 50,000 characters, always keeping the
+  served pair's passes and the latest pending marker so the body stays inside GitHub's
+  size limit. An untimestamped failure is
+  cleared only by a later pass on the same served pair with a greater run id, and a
+  failure on a replaced asset pair is suppressed once the served pair has passed. The closer
+  records the
+  alert as pending reconciliation before closing, resumes it on retry even when closed, and
+  clears the record only after the post-close asset recheck and any required reopen
+  succeed. A failed restore keeps the pending record for a later retry. When the closer
+  cannot download the assets, it reopens a closed pending alert if no distinct successor
+  is open; if a distinct successor is open, it clears the pending record only when that
+  successor already carries the pending issue's failure markers, and otherwise keeps the
+  record for the next conclusive reconciliation. A closed pending alert with an open
+  successor transfers its current failure markers to that successor before the record is
+  cleared, and a changed served pair during the post-close recheck is classified again
+  against the pair served now. An inconclusive recheck reopens the original alert when no
+  distinct successor is open and leaves it closed when one is; in both cases the run fails
+  and the pending record is kept for retry. Each step
   reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
   which report the report job's own status and are green under `always()` — a drill
   against a published tag found the filing step skipped on the run it exists for.

@@ -30,7 +30,7 @@ Every network or process operation is bounded:
 
 | Tool | Operation | Bound |
 |---|---|---|
-| `dns_check` | system resolver | resolver defaults — no explicit timeout |
+| `dns_check` | system resolver (A/AAAA) or DNS query (`record_type`) | resolver defaults (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | HTTP(S) request | 5 s |
 | `trace_route` | `traceroute` / `tracepath` (`tracert` on Windows) | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |

@@ -1,8 +1,8 @@
 # Diagnostic Tools
 
-The project ships two MCP servers that expose the **same five tools**. There is no
-SwiftUI application, WARP module, DNSSEC module or resolver benchmark in this
-repository — see [Planned tools](#planned-tools-not-implemented).
+The project ships two MCP servers that expose the **same nine tools**. There is no
+SwiftUI application, WARP module or resolver benchmark in this repository — see
+[Planned tools](#planned-tools-not-implemented).
 
 | Server | Runtime | Entry point | Dependencies |
 |---|---|---|---|
@@ -19,11 +19,15 @@ set for a `doh_test` that failed with an unexpected transport error.
 
 | Tool | Arguments | Result status values |
 |---|---|---|
-| `dns_check` | `domain` (string, required) | `ok`, `error` |
+| `dns_check` | `domain` (string, required), `record_type` (`MX`\|`NS`\|`SOA`\|`TXT`, optional) | `ok`, `error` |
 | `doh_test` | `url` (HTTP(S) URL, required) | `ok`, `error` |
 | `trace_route` | `destination` (host or IP, required) | `ok`, `error`, `unavailable` |
 | `health_score` | none | `healthy`, `degraded`, `down` |
 | `export_results` | `format` (`json`\|`csv`), `results` (object) | `ok` |
+| `mx_lookup` | `domain` (string, required) | `ok`, `error` |
+| `ns_lookup` | `domain` (string, required) | `ok`, `error` |
+| `soa_lookup` | `domain` (string, required) | `ok`, `error` |
+| `dnssec_check` | `domain` (string, required) | `ok`, `error` |
 
 All results carry `tool` and an ISO-8601 `timestamp` in UTC with milliseconds, for
 example `2026-11-24T23:10:02.578Z`. Both servers emit that same shape;
@@ -34,7 +38,8 @@ ignoring the field.
 
 ## dns_check
 
-Resolves a domain to IPv4 and IPv6 addresses.
+Resolves a domain to IPv4 and IPv6 addresses, or with `record_type` queries one DNS
+record type: `MX`, `NS`, `SOA` or `TXT`.
 
 - **Node:** `dns.promises.lookup` with `all` returns both families in one answer, the
   same `getaddrinfo` call Python makes; addresses are de-duplicated and sorted.
@@ -53,11 +58,33 @@ Resolves a domain to IPv4 and IPv6 addresses.
   resolver rejects it and the labels are malformed (an empty label, one over 63
   characters), both servers report the same `domain is not a valid hostname` result
   instead of the resolver's own wording, which differs between the two runtimes.
-- Resolution is the system resolver's and carries no deadline of its own: a resolver that
-  never answers holds the call for that resolver's timeout. The lever is the same one
-  `doh_test` documents below — glibc's `RES_OPTIONS`, where `RES_OPTIONS=timeout:2
-  attempts:1` caps the wait at about two seconds — and Windows and macOS have no
-  equivalent, so there the resolver's default stands.
+- With `record_type`, the name is converted exactly as above, then queried over DNS
+  only — the hosts file is not consulted. **Node:** a `dns.promises.Resolver`
+  (`resolveMx`, `resolveNs`, `resolveSoa`, `resolveTxt`) with a 5 second timeout and one
+  try; c-ares follows a CNAME chain. **Python:** the same query is built and sent over
+  UDP to the system resolvers (`/etc/resolv.conf` on macOS/Linux, the TCP/IP registry
+  values on Windows), retried over TCP when the answer is truncated, with a 5 second
+  deadline, and a CNAME chain is followed up to eight hops. Both return one normalised
+  shape: names are lower-case without a trailing dot, and records are de-duplicated and
+  sorted.
+- A `record_type` result carries `recordType` and a `records` list, and no `addresses`
+  field. `MX` items are `{"priority": number, "exchange": string}` sorted by priority then
+  exchange — a null MX (RFC 7505) is `{"priority": 0, "exchange": ""}`. `NS` items are
+  names sorted in name order. `SOA` is one object with `nsname`, `hostmaster`, `serial`,
+  `refresh`, `retry`, `expire` and `minttl`. `TXT` items are lists of character-string
+  chunks, one list per record, compared chunk by chunk as UTF-8 bytes. A name with no
+  record of that type, an NXDOMAIN, a resolver failure or a timeout is `status: "error"`
+  with `records: []` and the shared `domain does not resolve`; a malformed name gets
+  `domain is not a valid hostname`. A literal IP address has no record of these types and
+  answers `domain does not resolve` (or `domain is not a valid hostname` where the label
+  rules reject it, such as `::1`). Any other `record_type` value is refused with `-32602`
+  and `record_type must be 'MX', 'NS', 'SOA' or 'TXT'` before any lookup.
+- Resolution without `record_type` is the system resolver's and carries no deadline of
+  its own: a resolver that never answers holds the call for that resolver's timeout. The
+  lever is the same one `doh_test` documents below — glibc's `RES_OPTIONS`, where
+  `RES_OPTIONS=timeout:2 attempts:1` caps the wait at about two seconds — and Windows and
+  macOS have no equivalent, so there the resolver's default stands. A `record_type`
+  query is bounded by the shared five second deadline described above.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -77,7 +104,20 @@ a DNS query — `0.0.0.0`, `127.0.0.1` and `::1` all report `ok`, an IPv6 litera
 canonical form (`2001:DB8::1` is reported as `2001:db8::1`). Both servers consult the hosts
 file before DNS, as the system resolver does, so `localhost` and a hosts-file alias resolve
 on both.
-Only A/AAAA lookups are performed — MX, NS, SOA and TXT records are not queried.
+An MX query and its normalised result:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call",
+ "params":{"name":"dns_check","arguments":{"domain":"example.com","record_type":"MX"}}}
+```
+
+```json
+{"tool":"dns_check","domain":"example.com","recordType":"MX","status":"ok",
+ "records":[{"priority":0,"exchange":""}],"timestamp":"2026-11-24T23:10:02.578Z"}
+```
+
+Without `record_type`, only A/AAAA lookups are performed here; the `mx_lookup`,
+`ns_lookup` and `soa_lookup` tools below also query MX, NS and SOA records.
 
 ## doh_test
 
@@ -116,16 +156,21 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   body — therefore cannot hold the synchronous server open, and a connect that outlives the
   deadline, a handshake that never finishes and a stalled body all come back as the shared
   `DoH request exceeded 5 seconds`. `Tools/check-conformance.py` asserts the handshake case
-  on both servers, since it is the one stage no dripped header or body reaches. The body is
-  parsed as JSON; a non-JSON body is returned as a `raw` string, and both servers keep
+  on both servers, since it is the one stage no dripped header or body reaches. On Windows
+  the Python server also treats another TLS handshake error within half a second of the
+  deadline as that timeout, because the platform can raise it before the timer fires; the
+  same error earlier is `Request failed`, and after the handshake only a passed deadline
+  gives the timeout message. The body is parsed as JSON; a non-JSON body is returned as a
+  `raw` string, and both servers keep
   at most the first 4096 characters of it. A body nesting objects or arrays more than 100
   levels deep is not parsed either: it comes back as that same `raw` text, so a hostile
   endpoint cannot exhaust the parser's stack, and both servers answer such a body
   identically. A body that stops before it is complete — a `Content-Length` it does not
   fill, a chunked stream that ends before its last chunk, or a connection the peer resets
   with the body unfinished — is a failed request rather than a short success: both servers
-  return `DoH response ended before its body was complete`, so a reset cannot surface as
-  the platform's own error on one of them. `Tools/check-conformance.py` serves a
+  return `DoH response ended before its body was complete`, or `DoH request exceeded 5
+  seconds` when the deadline has passed, so a reset cannot surface as the platform's own
+  error on one of them. `Tools/check-conformance.py` serves a
   `Content-Length` body and a chunked one cut short from its loopback fixture, resets both
   from another, resets a third over TLS after a handshake the servers verify, and asserts
   the result on each server.
@@ -239,6 +284,42 @@ The DoH check uses the same code as `doh_test`, so its address check applies.
 Formats a caller-supplied result object. It never writes files — the formatted text
 is returned in `content`. See [Export](./Export.md).
 
+## mx_lookup, ns_lookup and soa_lookup
+
+Look up MX, NS or SOA records for a domain. Each tool takes `domain` (string, required)
+and asks Cloudflare's DoH JSON endpoint (`https://cloudflare-dns.com/dns-query`) for the
+record type, with the same five second deadline and 64 KiB body cap as `doh_test`. A test
+run that names `CNDT_DOH_TEST_ORIGIN` asks that fixture origin instead, as `doh_test` does.
+
+- `mx_lookup` returns `records`: a list of `{"priority": <int>, "exchange": <name>}`,
+  sorted by priority then exchange.
+- `ns_lookup` returns `servers`: a sorted, de-duplicated list of name servers.
+- `soa_lookup` returns `soa`: `nsname`, `hostmaster`, `serial`, `refresh`, `retry`,
+  `expire` and `minimum`.
+- Names are lowercased and have the trailing root dot removed; the root itself stays `.`.
+
+A domain that does not resolve returns `status: "error"` with `domain does not resolve`
+and an empty result (`records: []`, `servers: []`, or `soa: null`). A request that never
+completed or got a non-success HTTP status returns `DNS lookup failed`. An invalid name
+is refused before any request with `domain is not a valid hostname`, and a domain that
+is not a string or is blank is a protocol error, the same as `dns_check`.
+
+## dnssec_check
+
+Checks whether a domain's answer is DNSSEC validated. It asks the same DoH JSON endpoint
+for the domain's A record and reports the resolver's Authenticated Data flag:
+
+```json
+{"tool":"dnssec_check","domain":"cloudflare.com","status":"ok",
+ "validated":true,"timestamp":"…"}
+```
+
+`validated` is `true` when the validating resolver set the AD flag, and `false` when it
+did not. A bogus signature chain answers SERVFAIL and returns `status: "error"` with
+`DNSSEC validation failed`; a name that does not resolve returns `domain does not
+resolve`; a failed request returns `DNS lookup failed`. `validated` is always present and
+is `false` on an error.
+
 ---
 
 ## Behavioural differences between the two servers
@@ -259,7 +340,8 @@ The JSON one is the document `export_results` returns for `format: json`: a floa
 written as `1.0` in Python is `1` in Node. Node also parses every request number as a
 double, so an integer above 2^53 has lost precision before a tool sees it. The CSV form
 matches on both servers cell for cell, nested objects included — see
-[Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check).
+[Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check) and
+applies to a `record_type` query as well, because the name is converted before the query.
 
 Error text a failed call passes through from the resolver or the operating system is
 returned verbatim, so it differs between the runtimes and the parity corpus only compares
@@ -268,7 +350,7 @@ failures it can make deterministic.
 ## Planned tools (not implemented)
 
 The following appeared in earlier versions of this documentation and have **no code
-in the repository**: DNSSEC validation, resolver benchmarking, WARP diagnostics,
-MX/NS/SOA queries, Cloudflare API/WAF/Radar/Zero Trust integration and plugin
-manifests. They are tracked as future work in
+in the repository**: resolver benchmarking, WARP diagnostics, Cloudflare
+API/WAF/Radar/Zero Trust integration and plugin manifests. They are tracked as future
+work in
 [docs/ROADMAP.md](./ROADMAP.md) and are not available from either server.

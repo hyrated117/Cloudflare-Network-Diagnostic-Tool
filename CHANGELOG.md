@@ -13,6 +13,36 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-24
+
+### Changed
+- `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
+  The job has `id-token: write`, runs Node 24 with the package cache off, and installs
+  `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.
+- The package metadata now points at the canonical GitHub repository
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool`: `server/package.json`'s `repository.url`
+  and `homepage`, and `pyproject.toml`'s `Homepage`, `Source` and `Issues`. This lets npm
+  trusted publishing match the repository.
+- `verify-release.yml` now sets the top-level
+  `run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}` so the
+  release audit can bind each verification run to its exact release tag.
+
+### Fixed
+- `Tools/check-verify-release.py` now accepts a verification run when both verification
+  jobs concluded `success`, even when the workflow run itself failed or was cancelled, and
+  refuses a run whose display title names another tag. It fails closed when the runs list
+  reaches the page limit, keeps the verdicts of other releases when one release read fails,
+  and redacts credentials from API error bodies before they reach a log or an issue.
+  `Tools/check-workflows.py` pins the `run-name` and both verification job names, and
+  `Tools/test_check_verify_release.py` and `Tools/test_check_workflows.py` cover the new
+  cases.
+- `Tools/check-verify-release.py` now reports API read problems as `ERROR:` lines instead
+  of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
+  `FAIL: release ` lines as unverified releases while including the `ERROR:` lines in the
+  issue body.
+
+## [1.1.0] - 2026-12-22
+
 ### Security
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
   1024 characters and writes it through a detached helper process that cannot hold the
@@ -47,11 +77,33 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 32.
+  the token until this change. This takes the workflow-check count from 30 to 33.
 - `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
   site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
 ### Added
+- Four new tools on both servers: `mx_lookup`, `ns_lookup`, `soa_lookup` and
+  `dnssec_check`. The record lookups ask Cloudflare's DoH JSON endpoint (or the test
+  fixture origin) and return sorted, lowercased records; `dnssec_check` reports whether the
+  validating resolver set the Authenticated Data flag. `Tools/check-conformance.py` and
+  `Tools/test_parity.py` cover the new tools against loopback fixtures, and the docs and
+  counts now name nine tools.
+- `dns_check` accepts an optional `record_type` of `MX`, `NS`, `SOA` or `TXT` on both
+  servers. A record query goes to DNS only (not the hosts file) with a 5 second deadline:
+  Node uses a `dns.promises.Resolver` and Python sends the DNS wire query to the system
+  resolvers, over TCP when the answer is truncated, and follows a CNAME chain. Both return
+  `recordType` and a `records` list instead of `addresses`, with names lower-case and
+  without a trailing dot: MX objects sorted by priority then exchange (a null MX is
+  `{"priority":0,"exchange":""}`), NS names sorted, TXT chunk lists sorted as UTF-8
+  bytes, and SOA one object, all de-duplicated. Any other `record_type` is refused with
+  `-32602` before a lookup. `Tools/test_parity.py` stubs the answers from one record table
+  in both runtimes and asserts each shape, sort order and the refusal;
+  `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/Architecture.md`,
+  `docs/Privacy.md`, `SECURITY.md` and both roadmaps describe the lookups.
+- The Node.js server is now publishable to npm (`cloudflare-network-diagnostic-tool-server`)
+  and the Python server to PyPI (`cloudflare-network-diagnostic-tool`), both installing
+  the `cloudflare-network-diagnostic-tool` command. The release workflow publishes both
+  packages after the GitHub release, skipping a version already on the registry.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -115,12 +167,87 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
+  and `main-health-audit.yml` now serialize their audit job with a shared group,
+  `cancel-in-progress: false` and `queue: max`, so overlapping runs cannot both read the
+  same older issue body and let the older edit replace a newer finding's marker. Each
+  audit keeps one group for its real and drill titles, and `queue: max` retains up to
+  100 pending runs instead of replacing the single pending slot. `Tools/check-workflows.py`
+  requires the fixed group, the non-cancelling setting and `queue: max` for all five, and
+  validates every `concurrency.queue` key and value; `Tools/test_check_workflows.py`
+  covers missing and single-slot queues for each audit. The lint step tells actionlint
+  1.7.12 to ignore only its unsupported-key message for `queue`, which the repository
+  checker validates.
+- `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
+  `verify` and `verify-windows` jobs when the workflow run itself did not conclude
+  `success`, rather than treating a failed report job as proof the bytes were never
+  checked. It accepts a run only when its `display_title` is `Verify release <tag>` for
+  the exact release tag, so a green run of another tag cannot verify this release; the
+  workflow sets that top-level `run-name`. A jobs read that fails for a newer candidate
+  keeps a known successful workflow run, and fails the audit closed only when no run
+  proves verification; a read error on one release keeps the verdicts of the others. A
+  failed or missing verification job leaves the release unverified only when no run proves
+  verification; an older successful run for the same tag keeps the release verified. A
+  runs list still full at the page limit fails closed instead of reading as no run for
+  the tag, and API error bodies are redacted before they reach the log or the issue.
+  `Tools/check-workflows.py` pins the tag-bound top-level `run-name` and the two
+  verification job names so a rename cannot hide a successful check, and
+  `Tools/test_check_verify_release.py` covers both jobs passing on a failed or cancelled
+  workflow, a failed verification job alone and behind an older successful run, a missing
+  job alone and behind an older successful run, tag mismatch, a jobs read failure with
+  and without known green proof, per-release isolation, a full page limit, credential
+  redaction, and the skipped jobs read for an older failed run behind a newer success.
+- `verify-release.yml` now serializes its report job per tag with a shared concurrency
+  group (`cancel-in-progress: false`, `queue: max`) while the two verification jobs stay
+  parallel, so a failure reporter and passing closer for the same tag cannot race to
+  create or reopen the report. Both verification jobs export `verified_at` (when the
+  check finished) and `verified_assets` (the SHA-256 pair of the downloaded archive and
+  `SHA256SUMS`), and the report job orders failures and passes by those values and by the
+  asset pair they checked, so a delayed pass over old assets cannot clear a failure
+  reported for the served pair. The report keeps one bot-owned journal issue per tag
+  carrying the pass and failure history, records failure and pass markers with `order`,
+  `assets` and `run`, records a `pending-reconcile` marker around a close, re-downloads
+  the served assets after a close and reopens the alert when the pair changed or could not
+  be read, and keeps the newest report when an older verification finishes late. A drill
+  writes a separate opening sentence and does not count as a failed verification. The
+  issue title names the tag. `Tools/check-workflows.py` pins these rules — the per-tag
+  report group and `queue: max`, the `verified_at` and `verified_assets` outputs, the
+  journal and marker formats, the served-asset recheck, the drill separation and the
+  newest-report guard — and `Tools/test_check_workflows.py` covers each of them.
 - `Tools/check-workflows.py` now walks every workflow and fails when a script runs
-  `gh issue close` outside the scheduled audits and `verify-release.yml`. The closer
-  guard itself is checked only in those workflows. A closer added to any other file
+  `gh issue close` outside the scheduled audits and `verify-release.yml`. Only those
+  workflows have a rule that reads their closers, so a closer added to any other file
   would close over a newer report with every check still green. The message names the
   workflow, job and step, and `Tools/test_check_workflows.py` holds an unguarded closer
   as a failure and the covered workflows as quiet.
+- `Tools/check-audit-runs.py` now lets `codeql.yml`'s weekly scan miss one Friday before
+  its line fails: the bound is two slots of the cron plus a day, fifteen days for the
+  shipped `37 21 * * 5`, where one slot plus a day made it eight. GitHub dropped the
+  occurrence due on 2026-12-11 outright — the two Fridays before it had run, about 5.5h
+  late each — and the eighth day turned a working cron red until the next Friday, with
+  `Validate` required on `main`. The bound fails only when no successful scan of the
+  judged ref falls within it: a recent push or dispatch scan keeps the line fresh, and
+  the schedule history is reported separately on a `record` line. `schedule_bound`
+  takes the slots it forgives, and `WEEKLY_MISSED_SLOTS` is the codeql watch's one. The
+  repair press asks for it too, so `dispatch-stale-audits.yml` no longer starts, on every
+  daily press, a scan that `Validate` calls fresh. It prints the bound that watch uses,
+  360h and not 192h, and a `codeql.yml` with no successful scan yet waits fifteen days for
+  its first, not eight.
+  `Tools/test_check_audit_runs.py` pins the 360h bound, one dropped week passing, two
+  failing, a daily cron moving the bound to 72h, and the press forgiving the same week.
+- `main-health-audit.yml`'s dispatcher watch now runs after a failed audit as well, so a
+  red tip cannot hide a stopped timer: the read of the Actions API and the step that files
+  the stopped-timer issue carry `!cancelled()` instead of `success()`, and the
+  `simulate_dispatcher` drill stages its log after a failure too. A red tip and a stopped
+  timer are two faults, and the audit's own issue names only the first, so one run can now
+  file both. `Tools/check-workflows.py` holds the read, the issue step and the drill's
+  staging step to a guard that survives a failure, and `Tools/test_check_workflows.py`
+  gates each of them on `success()` in turn and asks for the failure. A failed checkout
+  leaves no `Tools/dispatcher-issue.sh`, so the issue step warns and exits instead of
+  dying with a shell error that names no fault. `Tools/check-dispatcher.py`'s docstring
+  now names
+  `.github/workflows/main-health-audit.yml`, the workflow that runs it, rather than a
+  `dispatcher-watch.yml` this repository does not have.
 - `verify-release.yml`'s closer now leaves its report issue open when a newer run wrote
   on it, as every audit's closer does: it reads the newest run id the issue's body and
   comments `github-actions[bot]` wrote, paging through the comments, and closes only when
@@ -134,9 +261,6 @@ entries have been removed. The first version in this repository is `1.0.0`.
   keeps other accounts, or a limited-integer comparison fails `Validate`, and
   `Tools/test_check_workflows.py` gives its closer fixture the four lines and drops each
   one in turn.
-- `verify-release.yml` now puts the release tag in `AUDIT_ISSUE`, so each tag has its
-  own issue and a passing verification of one tag cannot close the failure report of
-  another tag.
 - `docs/Architecture.md` now records the hosting decision: the MCP servers run locally
   over stdio and are not hosted. A proposed HTTP endpoint that would expose the same
   tools was not placed on Vercel. The note gives the four reasons — this repository
@@ -228,33 +352,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` pins all five declarations, gives its shared closer
   fixture the same three lines, and drops each of the four main-health steps' three lines
   in turn, which is 6 new cases beside the 4 that cover the rule itself.
-- Every audit closer now reads only issue comments written by `github-actions[bot]`, so a
-  participant with comment access can no longer add a run link that keeps a resolved
-  issue open or hides a genuine newer report. `ISSUE_COMMENTS` and
-  `ISSUE_COMMENTS_KEPT` pin the filtered comment read, and run ids longer than 18 digits
-  are ignored, so an oversized number in a link cannot become the newest report.
-  `Tools/check-workflows.py` now requires the only `/comments` line in a closer to be
-  the filtered pinned line, and `Tools/test_check_workflows.py` covers a second
-  unfiltered read, a commented-out filter beside one, the `issue_comments` variant, the
-  old unbounded read and the 18/19-digit boundary beside a newer run. `CONTRIBUTING.md`
-  describes the trusted comment read and the 18-digit cap.
-- `Tools/check-workflows.py` now holds a `body_compare` reporter's write inside the
-  comparison: `gh issue edit` has to sit in the branch `if [ "$open" != "$findings" ]`
-  opens, not only somewhere in the step, because a step can keep the comparison, leave its
-  branch empty and write beside it, and a matching set would still rewrite the body it just
-  read as current. `Tools/test_check_workflows.py` moves the edit out of that branch to
-  prove the pin fires, and `CONTRIBUTING.md` now names only the pin, ruleset and
-  verify-release reporters as reading the open body, since main-health writes on every
-  failing run.
-- A repeated unchanged audit failure now posts one short comment naming its run, so a
-  later passing run sees a newer report and leaves the issue open instead of closing over
-  it. The pin, ruleset and verify-release audit reporters and main-health's deadline and
-  pull-request steps add an else branch to their findings comparison for that comment,
-  which carries a run link and no finding text; the body still changes only when the
-  findings differ. `Tools/check-workflows.py` allows the pinned run-id comment only inside
-  that else branch and requires it there, and `Tools/test_check_workflows.py` covers the
-  comment outside the branch, inside the rewrite branch, and missing. The tradeoff is one
-  run-id comment per repeated unchanged failure, while the body keeps the current set.
+- `Tools/check-workflows.py` now rejects a report that skips the body update when the
+  findings match: an `if [ "$open" != "$findings" ]` or `if [ "$open" != "$list" ]`
+  comparison wrapping `gh issue edit` fails, because a skipped edit leaves an older run id
+  in the body and lets a delayed passing run close the issue over a newer failure.
+  `Tools/test_check_workflows.py` pins both that failure and the harmless comparison that
+  does not wrap the edit, and `CONTRIBUTING.md` names the pin, ruleset, verify-release and
+  main-health reporters as replacing the body on every newer failure, even when the
+  findings match.
+- The shared issue guard `Tools/issue-newest.py` reads only opening issue body for body
+  edits and only bot-authored comments for closers, and ignores run ids longer than 18
+  digits, so a participant's comment or an oversized link cannot keep a resolved issue
+  open or hide a genuine newer report. `Tools/test_issue_newest.py` covers the bot-only
+  comment read and the 18/19-digit boundary. `CONTRIBUTING.md` describes the trusted
+  comment read and the 18-digit cap.
 - `Tools/check-workflows.py` now holds each `RECHECKS` entry to a workflow that really
   runs the file it names. The two entries that let `ci.yml` and `release.yml` re-run a
   suite file were checked only for a non-empty reason and a file beside the runner, so an
@@ -277,10 +388,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   now replace an open issue's body instead of commenting below it. Each body named the
   pins, the ruleset drift or the releases the first failure found, and every later run
   added its finding as a comment, so a second one was never in the body a reader arrives
-  at. Each step reads the lines its body quotes and the open body's own, and writes only
-  when the two differ, because the opening line names the run and an edit per run would
-  rewrite the same set. `Tools/check-workflows.py` holds those three entries to
-  `refresh: edit` and to that comparison, with 10 new tests in
+  at. Each later failure now replaces the body, even when its findings match, because the
+  opening sentence names the run that wrote it and the closer reads that run id; an older
+  run that finishes late leaves a newer body alone. `Tools/check-workflows.py` holds those
+  three entries to `refresh: edit` and to the newest-report guard, with 10 new tests in
   `Tools/test_check_workflows.py`.
 - `ci.yml`'s `Validate Windows installers` job now runs `Tools/test_pre_push.py` on
   Windows, so the read this repository ships is judged on the platform its `os.fsdecode`
@@ -331,8 +442,28 @@ entries have been removed. The first version in this repository is `1.0.0`.
   checkout puts its code back. A `## Logs` section holds
   the other half: `[observability]` in `wrangler.toml` is what keeps Workers Logs on
   through a deploy, and a good cron writes the `dispatched …` line with no error row.
+- `Tools/check-audit-runs.py` holds the slot `codeql.yml` is forgiven in one helper,
+  `forgiven_slots`, that both the weekly line and the press call, so the bound one prints is
+  the age the other fails past. `Tools/test_check_audit_runs.py` takes that number from the
+  press's own stale line and from its fresh line, and runs the judged line one hour either
+  side of it, so a changed slot cannot leave the press naming a number the judged line does
+  not use. The press's fresh line names that bound as well as the age, so a scan inside it
+  reads as far from the bound as one past it does.
 
 ### Fixed
+- `Tools/check-verify-release.py` now prints API read problems as `ERROR: ` lines instead
+  of `FAIL: `, and `verify-release-audit.yml` counts only `FAIL: release ` lines as
+  unverified releases. A refused or unreadable API response lands in the read-failure
+  branch rather than filing an issue that names it as an unverified release, and an API
+  problem beside a real failure is listed with it.
+- `doh_test` now reports `DoH request exceeded 5 seconds` when a Windows TLS handshake
+  raises another error type, such as `ssl.SSLError` or `OSError`, within half a second of
+  the deadline, before the Python deadline timer fires. The half-second grace covers only
+  the TLS handshake: an error after the handshake is `Request failed` unless the deadline
+  has passed, and a body cut after the deadline reports the timeout rather than the
+  incomplete-body message. `Tools/test_doh_peer_check.py` pins the handshake error inside
+  and outside the grace window, a post-handshake error near the deadline, and the body
+  deadline cases, and the Windows CI job now runs that file.
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending
   before it takes the first match. `gh issue list` returns newest first, so a newer
   duplicate took updates meant for the older issue: #483 was updated while #454 stayed
@@ -344,6 +475,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   its token to another host, and the refusal names only the target scheme and host.
   Each self-test now covers every status in `RETRY_STATUSES` and its refusal statuses,
   and `Tools/test_retry_drift.py` still holds the copies equal, including the guard.
+- `Tools/check-audit-runs.py`, `Tools/check-dispatcher.py` and
+  `Tools/check-workers-builds.py` now refuse a redirect to HTTP or to another host before
+  it is followed, so a fixed HTTPS API URL cannot move the read to cleartext or carry its
+  token to another host, and the refusal names only the target scheme and host. Each
+  self-test covers the downgrade refusal, the cross-host refusal, the same-host follow
+  and the redacted refusal message, and the scripts report a refusal as their own
+  one-line failure instead of a traceback.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
@@ -364,6 +502,37 @@ entries have been removed. The first version in this repository is `1.0.0`.
   Matching only the REST form made every scheduled run miss the open issue and file a new
   copy. The shared `ISSUE_LOOKUP` accepts both and still excludes participant logins;
   `Tools/test_check_workflows.py` pins the two logins.
+- `.github/workflows/verify-release.yml` now clears an untimestamped failure (order `0`)
+  when a later pass on the same served pair has a greater run id, carries each failed
+  platform's asset identity into the comparison and stored markers, and suppresses a
+  failure on a replaced asset pair once the served pair has passed. The closer records the
+  alert as pending reconciliation before closing, resumes it on retry even when closed, and
+  clears the record only after the post-close asset recheck and any required reopen
+  succeed; an inconclusive recheck reopens the alert when no distinct successor is open
+  and leaves it closed when one is, and in both cases the run fails and keeps the pending
+  record for retry. The ruleset and verify-release audits now replace the issue body on
+  every newer failure, and the
+  key-drift audit serialises its issue updates. `Tools/check-workflows.py` and
+  `Tools/test_check_workflows.py` cover each rule, including the missing-identity exit
+  guard, the whole dispatcher log filename, and the fake download directory.
+- `.github/workflows/verify-release.yml` now reports and closes a tag's issue in a
+  serialised `report` job keyed on the release tag, so the failure reporter and passing
+  closer cannot race into a duplicate alert. Each report carries a hidden marker with the
+  tag, the result and the time its verification finished, rather than ordering by run id:
+  a later re-run of an older release can clear a newer failure, and a failure whose
+  verification finished before the latest passing result is suppressed before it comments
+  or creates an issue. Both creation paths and the closer's reopen branch check only
+  bot-authored results, and the closer reopens only when the newest failure is newer than
+  the newest passing result. `.github/workflows/main-health-audit.yml` now reads the writer
+  id from the opening sentence of the issue body instead of every run URL, and reads no
+  comments for its writer guards, so quoted check-run links or a participant comment
+  cannot veto a newer report or closure. `Tools/check-workflows.py` holds each new guard to
+  branch containment, requires every main-health edit inside the newer-report guard, and
+  `Tools/test_check_workflows.py` covers the new markers, ordering and guards.
+- `docs/Workers-Builds.artifact.md`, `docs/Workers-Builds.md`, its outline and its state
+  are re-pinned to live revision 89: the record matches the doc's current blocks and
+  seals, the outline lists 356 blocks, and the one-command check names
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool`.
 - `Tools/check-pr-runs.py` now reads each stalled pull request's merge state and names
   merge conflicts with `main` as the fault to fix first: GitHub does not start
   `pull_request` workflows while a branch has conflicts, so the finding says to merge
@@ -394,15 +563,28 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on
-  it, so the runs alone cannot say who asked. A clear now needs two dispatches inside the
-  bound: the timer asks every fifteen minutes and leaves one run per ask, while a press
-  leaves exactly one. One dispatch inside the bound prints as `unknown` with
-  `state: incomplete`, so the issue step keeps an open finding and files nothing, and the
-  comment that closes an issue names two dispatches. On 2026-12-12 a drill's hand dispatch,
-  two minutes old, closed the real finding #399 that was 44.6h old, with "the timer is
-  starting this workflow again"; that finding is reopened. `Tools/test_check_dispatcher.py`
-  pins the one-dispatch answer, and `Tools/test_dispatcher_issue.py` pins that it closes
-  nothing. `infra/main-health-dispatch/README.md` states the two-dispatch rule.
+  it, so the runs alone cannot say who asked. The Worker now signs a heartbeat with
+  HMAC-SHA256 using a shared `WORKER_HEARTBEAT_SECRET` and sends it as `worker_proof`
+  beside `dispatched_by: main-health-dispatch`; the workflow's `run-name` appends
+  `[main-health-dispatch] <proof>`, and the checker verifies the signature and that the
+  signed time is within five minutes of the run's creation. A hand press or drill leaves
+  no valid signature and never counts, however many times it is pressed, and an old proof
+  cannot be replayed on a newer run; one signed dispatch inside the bound is a clear,
+  because it proves the Worker is asking for runs again. Before any signed run exists, a
+  recent unverified dispatch leaves the timer unknown with `state: incomplete`, so the
+  issue step keeps an open finding and files nothing. That unknown state is bounded:
+  signed dispatches that do not verify report a stop once the oldest is older than the
+  bound, naming `WORKER_HEARTBEAT_SECRET`, and a missing Actions secret prints a
+  `::warning` on every run. When a proof fails to verify, the checker names the cause in
+  the log and step summary (`stale timestamp`, `wrong signature`, or `missing secret`)
+  without printing the secret value. On 2026-12-12 a drill's hand
+  dispatch, two minutes old, closed the real finding #399 that was 44.6h old, with "the
+  timer is starting this workflow again"; that finding is reopened.
+  `Tools/test_check_dispatcher.py` pins the signed, tampered, replayed and unverified
+  answers, and `Tools/test_dispatcher_issue.py` pins that an unknown answer closes nothing.
+  `Tools/check-worker-secret.py` now accepts every binding the Worker reads and still
+  rejects a README name the code does not read. `infra/main-health-dispatch/README.md`
+  states the signed-heartbeat rule and both secrets.
 
 ## [1.0.2] - 2026-12-10
 
@@ -1597,7 +1779,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 33 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

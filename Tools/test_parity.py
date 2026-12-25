@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential test: both servers must answer a randomized corpus identically.
 
-`Tools/check-conformance.py` pins 40 hand-written cases. That catches drift in the
+`Tools/check-conformance.py` pins 49 hand-written cases. That catches drift in the
 behaviour someone thought to list, and nothing else. This drives both servers with a
 seeded random corpus plus a fixed set of edge cases and fails on any difference in the
 JSON-RPC responses, so validation rules, error wording, argument defaults, protocol
@@ -10,18 +10,23 @@ edge handling and export formatting cannot drift apart in ways nobody wrote down
 The corpus is deterministic: the seed defaults to 20261128 and `--seed` explores a
 different one. Nothing here reaches the network, but the success and error paths that
 normally need one are compared too: name resolution is stubbed in both runtimes from one
-table (A, AAAA, both, neither), DoH is served by a loopback fixture (200, 404, 503, a
-redirect that is not followed, empty, non-JSON, over the 64 KiB cap, a body nested
-past the shared parse depth, and two bodies JSON does not define — `NaN`, which both
-refuse as text, and `1e999`, which both read as `null`), `trace_route` runs a shim `traceroute`
-that succeeds for one destination and exits 1 for another, so a completed trace and a
-failed one are compared field by field (`check-conformance.py` keeps the empty-PATH
-"unavailable" case), and `health_score` — which dials 1.1.1.1 — is not generated;
-`check-conformance.py` stubs that probe and asserts both documented scores instead.
+table (A, AAAA, both, neither), MX, NS, SOA and TXT `dns_check` answers are stubbed from
+one record table that the Python wire query and the Node resolver both read — including a
+resolver that never answers, held to the shared 5 second deadline, and a truncated UDP
+answer retried over TCP — DoH and the record and DNSSEC lookups are served by a loopback
+fixture (200, 404, 503, a redirect that is not followed, empty, non-JSON, over the 64 KiB
+cap, a body nested past the shared parse depth, and two bodies JSON does not define —
+`NaN`, which both refuse as text, and `1e999`, which both read as `null`), `trace_route`
+runs a shim `traceroute` that succeeds for one destination and exits 1 for another, so a
+completed trace and a failed one are compared field by field (`check-conformance.py` keeps
+the empty-PATH "unavailable" case), and `health_score` — which dials 1.1.1.1 — is not
+generated; `check-conformance.py` stubs that probe and asserts both documented scores
+instead.
 Timestamps record the instant a call ran, so they are compared by shape —
 `YYYY-MM-DDTHH:MM:SS.mmmZ` on both servers — rather than ignored, the `doh_test` echo is
-compared with the URL that was sent, including one endpoint addressed without a path, and
-every `dns_check` address list is checked against a sorted copy of itself.
+compared with the URL that was sent, including one endpoint addressed without a path,
+every `dns_check` address list is checked against a sorted copy of itself, and every
+record answer is checked for the documented shape, sort order and de-duplication.
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """
@@ -36,6 +41,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -96,6 +103,65 @@ IDN_DIVERGENT = {
     "faß.test": ("fass.test", "xn--fa-hia.test"),
     "ς.test": ("xn--4xa.test", "xn--3xa.test"),
 }
+
+# MX, NS, SOA and TXT answers, in the raw shapes the two resolvers return: Node's
+# `resolveMx` items carry `exchange` and `priority`, `resolveNs` a list of names,
+# `resolveSoa` one object and `resolveTxt` a list of chunk lists. Names are mixed case
+# with a trailing dot, and duplicates are deliberate: both servers must lower-case and
+# strip the final dot, de-duplicate and sort into one shared shape.
+RECORD_TYPES = ["MX", "NS", "SOA", "TXT"]
+BAD_RECORD_TYPES = ["", "mx", "MX ", "A", "AAAA", "CNAME", "ANY", 42, 1.5, None, True, [], {}]
+RECORD_ERROR = "record_type must be 'MX', 'NS', 'SOA' or 'TXT'"
+TIMEOUT_RECORD_HOST = "timeout.records.test"
+TRUNCATED_RECORD_HOST = "truncated.records.test"
+RECORD_TABLE = {
+    "mx.records.test": {
+        "MX": [
+            {"exchange": "MX2.Records.Test.", "priority": 20},
+            {"exchange": "mx1.records.test", "priority": 10},
+            {"exchange": "mx1.records.test.", "priority": 10},
+        ],
+        "NS": ["NS2.Records.Test.", "ns1.records.test", "NS1.RECORDS.TEST"],
+        "SOA": [{
+            "nsname": "NS1.Records.Test.",
+            "hostmaster": "Hostmaster.Records.Test.",
+            "serial": 2026122101,
+            "refresh": 7200,
+            "retry": 3600,
+            "expire": 1209600,
+            "minttl": 300,
+        }],
+        "TXT": [["v=spf1 -all"], ["part one ", "part two"], ["v=spf1 -all"], ["héllo 🙂"]],
+    },
+    # RFC 7505: a null MX is priority 0 with the root name as its exchange.
+    "nullmx.records.test": {"MX": [{"exchange": ".", "priority": 0}]},
+    TRUNCATED_RECORD_HOST: {"MX": [{"exchange": "MX1.Records.Test.", "priority": 10}]},
+    "xn--mnchen-3ya.test": {"MX": [{"exchange": "mx.records.test", "priority": 10}]},
+}
+# The Python wire stub answers a CNAME query for the alias first, so the server must
+# follow it; the Node stub resolves the same chain the way c-ares does.
+CNAME_TABLE = {"alias.records.test": "mx.records.test"}
+RECORD_CASES = [
+    ("mx.records.test", RECORD_TYPES),
+    ("alias.records.test", RECORD_TYPES),
+    ("nullmx.records.test", RECORD_TYPES),
+    ("missing.records.test", RECORD_TYPES),
+    ("a..b", ["MX"]),
+    ("127.0.0.1", ["MX"]),
+    ("münchen.test", ["MX"]),
+    (TRUNCATED_RECORD_HOST, ["MX"]),
+]
+DNS_CHECK_RECORD_REQUESTS = [
+    {"jsonrpc": "2.0", "id": f"rec:{record_type}:{host}", "method": "tools/call",
+     "params": {"name": "dns_check", "arguments": {"domain": host, "record_type": record_type}}}
+    for host, record_types in RECORD_CASES
+    for record_type in record_types
+]
+BAD_RECORD_TYPE_REQUESTS = [
+    {"jsonrpc": "2.0", "id": f"rectype:{index}", "method": "tools/call",
+     "params": {"name": "dns_check", "arguments": {"domain": "localhost", "record_type": value}}}
+    for index, value in enumerate(BAD_RECORD_TYPES)
+]
 
 # DoH is served by the loopback fixture in main(); the port is filled in by main() too.
 DOH_PORT_PLACEHOLDER = "DOH_PORT"
@@ -182,7 +248,33 @@ RESULTS = [
     [1, 2], "text", 42, None, True,
 ]
 
-KNOWN_TOOLS = ["dns_check", "doh_test", "trace_route", "export_results"]
+KNOWN_TOOLS = ["dns_check", "doh_test", "trace_route", "export_results", "mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"]
+RECORD_DOMAIN_VALUES = [
+    "mx.records.test", "insecure.records.test", "bogus.records.test",
+    "missing.records.test", "error.records.test", "a..b", "münchen.test",
+    "", 42, None,
+]
+# DoH JSON answers served by the loopback fixture for record and DNSSEC lookups.
+RECORD_BODIES = {
+    ("mx.records.test", "15"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+    ("mx.records.test", "2"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
+    ("mx.records.test", "6"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
+    ("mx.records.test", "1"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),
+    ("insecure.records.test", "1"): (200, '{"Status":0,"AD":false,"Answer":[{"name":"insecure.records.test.","type":1,"TTL":300,"data":"192.0.2.2"}]}'),
+    ("bogus.records.test", "1"): (200, '{"Status":2,"AD":false}'),
+    ("missing.records.test", "15"): (200, '{"Status":3,"AD":false}'),
+    ("error.records.test", "15"): (500, '{"error":"fixture failed"}'),
+}
+RECORD_REQUESTS = [
+    {"jsonrpc": "2.0", "id": "mx:mx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "ns:mx.records.test", "method": "tools/call", "params": {"name": "ns_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "soa:mx.records.test", "method": "tools/call", "params": {"name": "soa_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:mx.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:insecure.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "insecure.records.test"}}},
+    {"jsonrpc": "2.0", "id": "dnssec:bogus.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "bogus.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:missing.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "missing.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:error.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "error.records.test"}}},
+]
 ODD_NAMES = ["", "nope", "tools/list", "dns_check ", 42, 1.5, None, True, [], {"name": "dns_check"}]
 PROTOCOL_METHODS = [
     "initialize", "ping", "tools/list", "notifications/initialized",
@@ -249,11 +341,15 @@ NETWORK_REQUESTS = [
 # Answer name resolution from DNS_TABLE in both runtimes; an unknown host is an error,
 # never a real lookup, so a typo in a pool cannot reach the network.
 PYTHON_DNS_STUB = '''\
-"""Answer `dns_check` for Tools/test_parity.py from its table; never resolve for real."""
+"""Answer `dns_check` for Tools/test_parity.py from its tables; never resolve for real."""
 import ipaddress
 import socket
+import struct
+import time
 
 TABLE = %s
+RECORD_TABLE = %s
+CNAME_TABLE = %s
 _original = socket.getaddrinfo
 
 
@@ -278,14 +374,154 @@ def getaddrinfo(host, port, *args, **kwargs):
 
 
 socket.getaddrinfo = getaddrinfo
-''' % json.dumps(DNS_TABLE, indent=4)
+
+RECORD_TYPES = {2: "NS", 6: "SOA", 15: "MX", 16: "TXT"}
+DNS_DEADLINE_SECONDS = 5
+_TIMEOUT = object()
+
+
+def encode_wire_name(name):
+    out = bytearray()
+    text = name[:-1] if name.endswith(".") else name
+    labels = [] if text == "" else text.split(".")
+    for label in labels:
+        data = label.encode("ascii")
+        out.append(len(data))
+        out.extend(data)
+    out.append(0)
+    return bytes(out)
+
+
+def record_rdata(record_type, record):
+    if record_type == "NS":
+        return encode_wire_name(record)
+    if record_type == "MX":
+        return struct.pack("!H", record["priority"]) + encode_wire_name(record["exchange"])
+    if record_type == "TXT":
+        chunks = [chunk.encode("utf-8") for chunk in record]
+        return b"".join(bytes([len(chunk)]) + chunk for chunk in chunks)
+    return (
+        encode_wire_name(record["nsname"])
+        + encode_wire_name(record["hostmaster"])
+        + struct.pack("!IIIII", record["serial"], record["refresh"], record["retry"], record["expire"], record["minttl"])
+    )
+
+
+def parse_question(packet):
+    offset = 12
+    labels = []
+    while packet[offset]:
+        length = packet[offset]
+        labels.append(packet[offset + 1:offset + 1 + length].decode("ascii"))
+        offset += 1 + length
+    qtype = struct.unpack("!H", packet[offset + 1:offset + 3])[0]
+    return ".".join(labels).lower(), qtype, packet[12:offset + 5]
+
+
+def answer_dns_query(packet, tcp=False):
+    query_id = packet[:2]
+    name, qtype, question = parse_question(packet)
+    if name == "truncated.records.test" and not tcp:
+        return query_id + struct.pack("!HHHHH", 0x8380, 1, 0, 0, 0) + question
+    answers = []
+    target = CNAME_TABLE.get(name)
+    if target is not None:
+        answers.append((5, encode_wire_name(target)))
+    else:
+        record_type = RECORD_TYPES.get(qtype)
+        for record in RECORD_TABLE.get(name, {}).get(record_type, []):
+            answers.append((qtype, record_rdata(record_type, record)))
+    if not answers and name not in RECORD_TABLE and target is None:
+        return None
+    header = query_id + struct.pack("!HHHHH", 0x8180, 1, len(answers), 0, 0)
+    body = b""
+    for rtype, rdata in answers:
+        body += b"\\xc0\\x0c" + struct.pack("!HHIH", rtype, 1, 60, len(rdata)) + rdata
+    return header + question + body
+
+
+_original_socket = socket.socket
+
+
+class DnsSocketStub:
+    """Answer UDP/TCP port 53 queries from the record tables; every other socket is real."""
+
+    def __init__(self, family=socket.AF_INET, type=socket.SOCK_STREAM, proto=0, fileno=None):
+        self._real = _original_socket(family, type, proto, fileno)
+        self._dns_udp = type == socket.SOCK_DGRAM and fileno is None
+        self._dns_tcp = False
+        self._reply = None
+        self._tcp_bytes = b""
+        self._tcp_offset = 0
+        self._timeout = None
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def settimeout(self, value):
+        if self._dns_udp or self._dns_tcp:
+            self._timeout = value
+        else:
+            self._real.settimeout(value)
+
+    def sendto(self, data, address):
+        if not (self._dns_udp and isinstance(address, tuple) and len(address) > 1 and address[1] == 53):
+            return self._real.sendto(data, address)
+        self._reply = _TIMEOUT if parse_question(data)[0] == "timeout.records.test" else answer_dns_query(data)
+        return len(data)
+
+    def recvfrom(self, size):
+        if not self._dns_udp:
+            return self._real.recvfrom(size)
+        reply, self._reply = self._reply, None
+        if reply is _TIMEOUT:
+            # A real socket would block forever without the timeout the server sets, so
+            # the stub waits for that deadline and fails loudly if none was set.
+            if not isinstance(self._timeout, (int, float)) or not 0 < self._timeout <= DNS_DEADLINE_SECONDS:
+                raise AssertionError(f"parity.test stub: no deadline at or under {DNS_DEADLINE_SECONDS}s: {self._timeout!r}")
+            time.sleep(self._timeout)
+            raise socket.timeout("parity.test stub: timeout")
+        if reply is None:
+            raise socket.gaierror("parity.test stub: no record answer")
+        return reply[:size], ("192.0.2.53", 53)
+
+    def connect(self, address, *args, **kwargs):
+        if isinstance(address, tuple) and len(address) > 1 and address[1] == 53:
+            self._dns_tcp = True
+            return None
+        return self._real.connect(address, *args, **kwargs)
+
+    def sendall(self, data, *args, **kwargs):
+        if not self._dns_tcp:
+            return self._real.sendall(data, *args, **kwargs)
+        length = struct.unpack("!H", data[:2])[0]
+        response = answer_dns_query(data[2:2 + length], tcp=True)
+        if response is None:
+            raise ConnectionResetError("parity.test stub: no record answer")
+        self._tcp_bytes = struct.pack("!H", len(response)) + response
+        return None
+
+    def recv(self, size, *args, **kwargs):
+        if not self._dns_tcp:
+            return self._real.recv(size, *args, **kwargs)
+        chunk = self._tcp_bytes[self._tcp_offset:self._tcp_offset + size]
+        self._tcp_offset += len(chunk)
+        return chunk
+
+    def close(self):
+        self._real.close()
+
+
+socket.socket = DnsSocketStub
+''' % (json.dumps(DNS_TABLE, indent=4), json.dumps(RECORD_TABLE, indent=4, ensure_ascii=False), json.dumps(CNAME_TABLE, indent=4))
 
 NODE_DNS_STUB = """\
 'use strict';
-// Answer `dns_check` for Tools/test_parity.py from its table; never resolve for real.
+// Answer `dns_check` for Tools/test_parity.py from its tables; never resolve for real.
 const dns = require('node:dns');
 const table = %s;
-
+const recordTable = %s;
+const cnameTable = %s;
 // The server asks `lookup`, the same getaddrinfo call the Python stub intercepts.
 dns.promises.lookup = async (host, options) => {
   // getaddrinfo takes an ASCII name; the raw UTF-8 label is not one.
@@ -297,7 +533,54 @@ dns.promises.lookup = async (host, options) => {
   if (!answers.length) throw new Error(`${host} not found`);
   return options && options.all ? answers : answers[0];
 };
-""" % json.dumps(DNS_TABLE)
+
+const followRecords = (name, recordType) => {
+  const seen = new Set();
+  while (Object.hasOwn(cnameTable, name) && !seen.has(name)) {
+    seen.add(name);
+    name = String(cnameTable[name]).toLowerCase();
+  }
+  const entry = recordTable[name] || {};
+  const list = entry[recordType] || [];
+  if (!list.length) throw Object.assign(new Error(`not found: ${name} ${recordType}`), { code: 'ENOTFOUND' });
+  return list;
+};
+
+const DNS_TIMEOUT_MS = 5000;
+const DNS_TRIES = 1;
+
+// The server asks a Resolver of its own, the same class the Python stub answers from
+// the record table above. The options are checked and used, so a changed deadline
+// fails the timed case instead of passing on a sleep the stub chose itself.
+dns.promises.Resolver = class {
+  constructor(options = {}) {
+    if (options.timeout !== DNS_TIMEOUT_MS || options.tries !== DNS_TRIES) {
+      throw new Error(`parity.test stub: expected a ${DNS_TIMEOUT_MS} ms timeout and ${DNS_TRIES} try`);
+    }
+    this.timeout = options.timeout;
+  }
+  async _lookup(host, recordType) {
+    const name = String(host).toLowerCase().replace(/\\.$/, '');
+    if (name === 'timeout.records.test') {
+      await new Promise((resolve) => setTimeout(resolve, this.timeout));
+      throw Object.assign(new Error('parity.test stub: timeout'), { code: 'ETIMEOUT' });
+    }
+    return followRecords(name, recordType);
+  }
+  async resolveMx(host) {
+    return (await this._lookup(host, 'MX')).map((item) => ({ exchange: item.exchange, priority: item.priority }));
+  }
+  async resolveNs(host) {
+    return (await this._lookup(host, 'NS')).slice();
+  }
+  async resolveSoa(host) {
+    return { ...(await this._lookup(host, 'SOA'))[0] };
+  }
+  async resolveTxt(host) {
+    return (await this._lookup(host, 'TXT')).map((chunks) => chunks.slice());
+  }
+};
+""" % (json.dumps(DNS_TABLE), json.dumps(RECORD_TABLE), json.dumps(CNAME_TABLE))
 
 
 def load_conformance():
@@ -313,10 +596,14 @@ def build_arguments(rng, name):
     """Arguments for one known tool: mostly valid shapes, sometimes a hostile one."""
     if name == "dns_check":
         arguments = {"domain": rng.choice(DNS_VALUES)} if rng.random() < 0.9 else {}
+        if rng.random() < 0.25:
+            arguments["record_type"] = rng.choice(RECORD_TYPES + BAD_RECORD_TYPES)
     elif name == "doh_test":
         arguments = {"url": rng.choice(URL_VALUES)} if rng.random() < 0.9 else {}
     elif name == "trace_route":
         arguments = {"destination": rng.choice(DESTINATIONS)} if rng.random() < 0.9 else {}
+    elif name in ("mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"):
+        arguments = {"domain": rng.choice(RECORD_DOMAIN_VALUES)} if rng.random() < 0.9 else {}
     else:
         arguments = {}
         if rng.random() < 0.8:
@@ -353,7 +640,11 @@ def protocol_request(rng):
 def corpus(seed, count):
     """A fixed edge list followed by a seeded mix of tool calls, protocol calls and junk."""
     rng = random.Random(seed)
-    messages = list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS)
+    messages = (
+        list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(DNS_CHECK_RECORD_REQUESTS)
+        + list(BAD_RECORD_TYPE_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS)
+        + list(RECORD_REQUESTS)
+    )
     for index in range(count):
         roll = rng.random()
         if roll < 0.7:
@@ -366,9 +657,22 @@ def corpus(seed, count):
 
 
 class DohFixtureHandler(BaseHTTPRequestHandler):
-    """Serve the DoH outcomes in DOH_BODIES, and one redirect, on loopback."""
+    """Serve the DoH outcomes in DOH_BODIES, one redirect, and record lookups on loopback."""
 
     def do_GET(self):
+        if self.path.startswith("/dns-query?"):
+            query = dict(part.split("=", 1) for part in self.path.split("?", 1)[1].split("&") if "=" in part)
+            entry = RECORD_BODIES.get((query.get("name"), query.get("type")))
+            if entry is None:
+                return self.send_error(404)
+            status, text = entry
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/dns-json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in DOH_REDIRECTS:
             self.send_response(302)
             self.send_header("Location", DOH_REDIRECTS[self.path])
@@ -428,6 +732,38 @@ def run_server(command, stdin, env):
     )
 
 
+def run_timed(command, stdin, env):
+    """Run one server on `stdin` and return how long the whole process took."""
+    started = time.monotonic()
+    completed = run_server(command, stdin, env)
+    return time.monotonic() - started, completed
+
+
+def timeout_problems(check, label, elapsed, completed):
+    """A resolver that never answers must be cut at the 5 second deadline.
+
+    The stub waits for the timeout the server sets, so the measured time is the
+    server's own deadline, and the answer is the shared error.
+    """
+    responses = check.normalize(check.responses(completed))
+    structured = (responses[0].get("result") or {}).get("structuredContent") if responses else None
+    expected = {
+        "status": "error",
+        "domain": TIMEOUT_RECORD_HOST,
+        "recordType": "MX",
+        "records": [],
+        "error": "domain does not resolve",
+    }
+    actual = {key: (structured or {}).get(key) for key in expected}
+    problems = []
+    if actual != expected:
+        detail = structured if structured is not None else (responses[0] if responses else completed.stderr.strip())
+        problems.append(f"{label}: timeout case returned {detail!r}, expected {expected}")
+    if not 4.5 <= elapsed <= 6.5:
+        problems.append(f"{label}: timeout case took {elapsed:.2f}s, expected the 5 second deadline")
+    return problems
+
+
 def check_outcomes(label, normalized):
     """The stubbed outcomes must be the documented ones, not merely equal."""
     results = {response["id"]: (response.get("result") or {}).get("structuredContent") for response in normalized if isinstance(response.get("id"), str)}
@@ -462,6 +798,47 @@ def check_outcomes(label, normalized):
         name = node_name if label == "server/index.js" else python_name
         addresses = DNS_TABLE[name]["v4"]
         expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": addresses})
+    mx_records = [{"priority": 10, "exchange": "mx1.records.test"}, {"priority": 20, "exchange": "mx2.records.test"}]
+    ns_records = ["ns1.records.test", "ns2.records.test"]
+    soa_records = [{
+        "nsname": "ns1.records.test",
+        "hostmaster": "hostmaster.records.test",
+        "serial": 2026122101,
+        "refresh": 7200,
+        "retry": 3600,
+        "expire": 1209600,
+        "minttl": 300,
+    }]
+    txt_records = [["héllo 🙂"], ["part one ", "part two"], ["v=spf1 -all"]]
+    for host in ("mx.records.test", "alias.records.test"):
+        for record_type, records in (("MX", mx_records), ("NS", ns_records), ("SOA", soa_records), ("TXT", txt_records)):
+            expect(f"rec:{record_type}:{host}", {
+                "status": "ok", "domain": host, "recordType": record_type, "records": records,
+            })
+    expect("rec:MX:nullmx.records.test", {
+        "status": "ok", "domain": "nullmx.records.test", "recordType": "MX",
+        "records": [{"priority": 0, "exchange": ""}],
+    })
+    expect(f"rec:MX:{TRUNCATED_RECORD_HOST}", {
+        "status": "ok", "domain": TRUNCATED_RECORD_HOST, "recordType": "MX",
+        "records": [{"priority": 10, "exchange": "mx1.records.test"}],
+    })
+    expect("rec:MX:münchen.test", {
+        "status": "ok", "domain": "xn--mnchen-3ya.test", "recordType": "MX",
+        "records": [{"priority": 10, "exchange": "mx.records.test"}],
+    })
+    for host in ("missing.records.test", "nullmx.records.test"):
+        for record_type in RECORD_TYPES:
+            if host == "nullmx.records.test" and record_type == "MX":
+                continue
+            expect(f"rec:{record_type}:{host}", {
+                "status": "error", "domain": host, "recordType": record_type,
+                "records": [], "error": "domain does not resolve",
+            })
+    for host, error in (("a..b", "domain is not a valid hostname"), ("127.0.0.1", "domain does not resolve")):
+        expect(f"rec:MX:{host}", {
+            "status": "error", "domain": host, "recordType": "MX", "records": [], "error": error,
+        })
     expect("doh:/ok", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "Answer": [{"name": "dual.parity.test.", "type": 1, "TTL": 60, "data": "192.0.2.9"}]}})
     expect("doh:/unicode", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "note": "héllo 🙂"}})
     expect("doh:/text", {"status": "ok", "statusCode": 200, "response": {"raw": "parity fixture: not JSON"}})
@@ -475,6 +852,14 @@ def check_outcomes(label, normalized):
     expect("doh:/nan", {"status": "ok", "statusCode": 200, "response": {"raw": DOH_NAN_BODY}})
     expect("doh:/overflow", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "value": None, "nested": [None]}})
     expect(DOH_NO_PATH_ID, {"status": "ok", "statusCode": 200})
+    expect("mx:mx.records.test", {"status": "ok", "records": [{"priority": 10, "exchange": "a.mx.records.test"}, {"priority": 20, "exchange": "b.mx.records.test"}]})
+    expect("ns:mx.records.test", {"status": "ok", "servers": ["ns1.records.test", "ns2.records.test"]})
+    expect("soa:mx.records.test", {"status": "ok", "soa": {"nsname": "ns1.records.test", "hostmaster": "hostmaster.records.test", "serial": 2026010101, "refresh": 7200, "retry": 3600, "expire": 1209600, "minimum": 300}})
+    expect("dnssec:mx.records.test", {"status": "ok", "validated": True})
+    expect("dnssec:insecure.records.test", {"status": "ok", "validated": False})
+    expect("dnssec:bogus.records.test", {"status": "error", "validated": False, "error": "DNSSEC validation failed"})
+    expect("mx:missing.records.test", {"status": "error", "records": [], "error": "domain does not resolve"})
+    expect("mx:error.records.test", {"status": "error", "records": [], "error": "DNS lookup failed"})
     long_raw = (results.get("doh:/long-text") or {}).get("response", {}).get("raw")
     if long_raw != "x" * 4096:
         problems.append(f"{label}: doh:/long-text kept {len(long_raw) if isinstance(long_raw, str) else 'no'} raw characters, expected 4096")
@@ -511,13 +896,66 @@ def check_address_lists(label, normalized):
     problems = []
     for response in normalized:
         structured = (response.get("result") or {}).get("structuredContent") or {}
-        if structured.get("tool") != "dns_check":
+        if structured.get("tool") != "dns_check" or "recordType" in structured:
             continue
         addresses = structured.get("addresses")
         if not isinstance(addresses, list) or not all(isinstance(address, str) for address in addresses):
             problems.append(f"{label}: {response.get('id')} returned addresses {addresses!r}, expected a list of strings")
         elif addresses != sorted(set(addresses)):
             problems.append(f"{label}: {response.get('id')} returned addresses {addresses!r}, expected them de-duplicated and sorted")
+    return problems
+
+
+def check_record_lists(label, normalized):
+    """Every record-type answer must be shaped as documented, de-duplicated and sorted.
+
+    Comparing the servers with each other would accept both returning resolver order or
+    echoing the raw shape, so each answer is held to the shape the docs promise.
+    """
+    problems = []
+    for response in normalized:
+        structured = (response.get("result") or {}).get("structuredContent") or {}
+        if structured.get("tool") != "dns_check" or "recordType" not in structured:
+            continue
+        record_type = structured.get("recordType")
+        records = structured.get("records")
+        if not isinstance(records, list):
+            problems.append(f"{label}: {response.get('id')} returned records {records!r}, expected a list")
+            continue
+        if structured.get("status") != "ok":
+            if records:
+                problems.append(f"{label}: {response.get('id')} failed but returned records {records!r}")
+            continue
+        if record_type == "MX":
+            keys = [(item.get("priority"), item.get("exchange")) for item in records if isinstance(item, dict)]
+            if len(keys) != len(records) or keys != sorted(set(keys)):
+                problems.append(f"{label}: {response.get('id')} returned MX records {records!r}, expected them de-duplicated and sorted")
+        elif record_type == "NS":
+            if not all(isinstance(name, str) for name in records) or records != sorted(set(records)):
+                problems.append(f"{label}: {response.get('id')} returned NS records {records!r}, expected them de-duplicated and sorted")
+        elif record_type == "TXT":
+            keys = [tuple(chunks) for chunks in records]
+            ordered = sorted(set(keys), key=lambda chunks: tuple(chunk.encode("utf-8") for chunk in chunks))
+            if keys != ordered:
+                problems.append(f"{label}: {response.get('id')} returned TXT records {records!r}, expected them de-duplicated and sorted")
+        elif record_type == "SOA":
+            required = {"nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minttl"}
+            if len(records) != 1 or not isinstance(records[0], dict) or set(records[0]) != required:
+                problems.append(f"{label}: {response.get('id')} returned SOA records {records!r}, expected one complete object")
+    return problems
+
+
+def check_record_type_validation(label, normalized):
+    """An unsupported `record_type` must be refused with -32602 before any lookup."""
+    answered = {response.get("id"): response for response in normalized if isinstance(response.get("id"), str)}
+    problems = []
+    for index, value in enumerate(BAD_RECORD_TYPES):
+        response = answered.get(f"rectype:{index}") or {}
+        error = response.get("error") or {}
+        if error.get("code") != -32602 or error.get("message") != RECORD_ERROR:
+            problems.append(
+                f"{label}: record_type {value!r} answered {json.dumps(response)[:160]}, expected -32602 with {RECORD_ERROR!r}"
+            )
     return problems
 
 
@@ -596,11 +1034,26 @@ def main():
                 + check_url_echo("server/index.js", actual, fixture.server_address[1])
                 + check_address_lists("server/index.py", expected)
                 + check_address_lists("server/index.js", actual)
+                + check_record_lists("server/index.py", expected)
+                + check_record_lists("server/index.js", actual)
+                + check_record_type_validation("server/index.py", expected)
+                + check_record_type_validation("server/index.js", actual)
                 + check_outcomes("server/index.py", expected)
                 + check_outcomes("server/index.js", actual)
                 + check_protocol_versions("server/index.py", expected)
                 + check_protocol_versions("server/index.js", actual)
             )
+            # A resolver that never answers is timed on its own, with both servers in
+            # parallel so the 5 second deadline costs one wait, not two.
+            timeout_request = {
+                "jsonrpc": "2.0", "id": "rec:MX:timeout", "method": "tools/call",
+                "params": {"name": "dns_check", "arguments": {"domain": TIMEOUT_RECORD_HOST, "record_type": "MX"}},
+            }
+            timeout_stdin = json.dumps(timeout_request) + "\n"
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                timed = list(pool.map(lambda command: run_timed(command, timeout_stdin, env), (python_server, node_server)))
+            for label, (elapsed, completed) in zip(("server/index.py", "server/index.js"), timed):
+                problems.extend(timeout_problems(check, label, elapsed, completed))
     finally:
         fixture.shutdown()
         fixture.server_close()

@@ -12,15 +12,27 @@
 ## MCP protocol
 
 - `server/index.js` and `server/index.py` speak JSON-RPC 2.0, one message per line,
-  over stdio, and both speak protocol version `2024-11-05`: `initialize` echoes it when
-  asked for and answers `2024-11-05` for any other requested version.
+  over stdio. They support legacy protocol versions `2024-11-05`, `2025-03-26`,
+  `2025-06-18` and `2025-11-25` through `initialize`: echo a requested legacy version,
+  and answer `2025-11-25` for any other requested version. They also support the
+  modern `2026-07-28` stateless protocol: `server/discover`, per-request `_meta`
+  (`io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
+  `_meta["io.modelcontextprotocol/serverInfo"]`, cache hints `ttlMs` / `cacheScope` on
+  discovery and tool listing, and `-32022` with `data.supported` / `data.requested`
+  for an unsupported modern version. Keep both servers identical on these rules.
+- Every tool in `tools/list` carries MCP `annotations` (`title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, `openWorldHint` true except
+  `export_results`). Keep them identical on both servers.
 - Protocol frames go to stdout and nothing else: never write logs, diagnostics or
   warnings there. The servers make no logging calls, so stderr stays empty except
   for a fatal startup error.
 - Preserve error behaviour: `-32700` parse error, `-32600` invalid request,
-  `-32601` method not found, `-32602` invalid params. Notifications receive no reply.
+  `-32601` method not found, `-32602` invalid params, `-32022` unsupported protocol
+  version. Notifications receive no reply.
 - Keep the result shape: `content[0].text` (the result as a JSON string),
-  `structuredContent`, and `isError` when `status == "error"`.
+  `structuredContent`, and `isError` when `status == "error"`. Legacy results keep it
+  unchanged; modern results add `resultType: "complete"` and the server info `_meta`.
 - Tool names, input schemas and status values are part of the interface — keep them
   backward compatible.
 

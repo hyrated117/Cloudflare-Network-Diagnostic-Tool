@@ -44,8 +44,15 @@ The servers speak JSON-RPC 2.0, one message per line:
 |---|---|---|
 | `-32700` | Parse error | not valid JSON, or a frame split across lines |
 | `-32600` | Invalid Request | missing `"jsonrpc": "2.0"` or a non-string `method` |
-| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` exist |
-| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format` |
+| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` and `server/discover` exist |
+| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format`, or a modern request without `params._meta` `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` |
+| `-32022` | Unsupported protocol version | a modern request whose `params._meta` names a version other than `2026-07-28`; `data.supported` lists all versions and `data.requested` names the value sent |
+
+Legacy clients negotiate with `initialize` and can request `2024-11-05`, `2025-03-26`,
+`2025-06-18` or `2025-11-25`; any other requested version is answered with `2025-11-25`.
+Modern `2026-07-28` clients call `server/discover` and send
+`_meta["io.modelcontextprotocol/protocolVersion"]` and
+`_meta["io.modelcontextprotocol/clientCapabilities"]` with every request.
 
 Notifications (messages without `id`) never get a reply — that is expected, so do
 not wait for one.

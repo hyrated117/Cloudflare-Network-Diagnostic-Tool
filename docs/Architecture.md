@@ -24,15 +24,32 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 ## Transport and protocol
 
 - JSON-RPC 2.0, one message per line, over stdio (stdin/stdout).
-- Methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Protocol version: both servers speak `2024-11-05`. `initialize` echoes that version
-  when the client asks for it and answers with it for any other request — a newer or
-  older MCP version, or a value that is not a string — so a client is never told a
-  version the server does not speak.
+- Legacy methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
+  `notifications/initialized`, `ping`, `tools/list`, `tools/call`. The modern
+  `server/discover` method is also answered.
+- Legacy protocol versions: `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`
+  negotiate with `initialize`, which echoes a requested legacy version and answers
+  `2025-11-25` for any other value — a newer or older version, or a non-string — so a
+  client is never told a legacy version the server does not speak.
+- Modern protocol version: `2026-07-28`. Requests are stateless and carry
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` and
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
+  answers `supportedVersions: ["2026-07-28"]`, `capabilities: {"tools": {}}`,
+  `ttlMs: 3600000`, `cacheScope: "public"`, `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `tools/list` and `tools/call` add
+  `resultType: "complete"` and server info; `tools/list` also carries the same cache
+  hints. A request naming a legacy version in `_meta` stays on the legacy path; a
+  missing `protocolVersion` or `clientCapabilities` is `-32602`; an unsupported version
+  is `-32022` with `data.supported` and `data.requested`. Legacy responses keep their
+  old shape, and notifications are never modern requests.
+- Every tool in `tools/list` carries MCP `annotations`: a `title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint` true for the
+  eight network or process tools and false for `export_results`. See
+  [Modules](./Modules.md#tool-annotations).
 - No MCP resources or prompts are served.
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
-  found, `-32602` invalid parameters. Notifications never receive a response.
+  found, `-32602` invalid parameters, `-32022` unsupported protocol version.
+  Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
   that failed with an unexpected transport error; timeouts, DNS failures and
@@ -40,8 +57,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 
 ## Tool dispatch
 
-Each server keeps a table of tools with a description, an input schema and a
-handler. `tools/call` validates the arguments, runs the handler and returns:
+Each server keeps a table of tools with a description, an input schema, annotations
+and a handler. `tools/list` returns `name`, `description`, `inputSchema` and
+`annotations`. `tools/call` validates the arguments, runs the handler and returns:
 
 - `content[0].text` — the result serialised as JSON
 - `structuredContent` — the same object, structured

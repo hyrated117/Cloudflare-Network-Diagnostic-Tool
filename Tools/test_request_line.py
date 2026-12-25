@@ -31,7 +31,8 @@ SERVER_PY = REPO_ROOT / "server" / "index.py"
 SERVER_JS = REPO_ROOT / "server" / "index.js"
 CAP = 1 << 20
 MESSAGE = "request line exceeded 1 MiB limit"
-PROTOCOL_VERSION = "2024-11-05"
+# The newest legacy version: `initialize` falls back to it for the malformed request.
+PROTOCOL_VERSION = "2025-11-25"
 MULTIBYTE = "\u00e9"
 
 failures = []

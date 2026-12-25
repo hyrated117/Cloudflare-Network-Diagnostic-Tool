@@ -856,10 +856,9 @@ def trim_domain(domain):
     typed = domain.strip()
     name = typed
     if not name.isascii():
-        # CPython's getaddrinfo encodes a Unicode name before resolving, but with
-        # IDNA2003 where Node's domainToASCII uses UTS#46. Case and composition are
-        # normalised here so both start from the same name; the encodings still
-        # differ for a few characters (ß, final sigma) — docs/Modules.md lists them.
+        # Python's idna codec is IDNA2003: it applies the deviation mappings itself
+        # (ß -> ss, final sigma -> sigma, zero-width joiners removed). Node's
+        # domainToASCII (UTS#46) maps them first to reach the same ASCII name.
         name = unicodedata.normalize("NFC", name).lower()
         try:
             name = name.encode("idna").decode("ascii")
@@ -1268,6 +1267,23 @@ def js_json(value):
     if isinstance(value, dict):
         return "{" + ",".join(f'"{js_string(key)}":{js_json(item)}' for key, item in value.items()) + "}"
     raise TypeError(f"cannot render {type(value).__name__} as JSON")
+
+
+def js_json_pretty(value, level=0):
+    """A value as two-space pretty JSON, the way Node's JSON.stringify(value, null, 2) writes it."""
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        pad = "  " * (level + 1)
+        items = ",\n".join(f'{pad}"{js_string(key)}": {js_json_pretty(item, level + 1)}' for key, item in value.items())
+        return "{\n" + items + "\n" + "  " * level + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        pad = "  " * (level + 1)
+        items = ",\n".join(f"{pad}{js_json_pretty(item, level + 1)}" for item in value)
+        return "[\n" + items + "\n" + "  " * level + "]"
+    return js_json(value)
 
 
 REQUEST_LINE_TOO_LONG = object()
@@ -1702,7 +1718,7 @@ class DiagnosticServer:
         if not isinstance(results, dict):
             raise ValueError("results must be an object")
         if format == "json":
-            content = json.dumps(results, indent=2, ensure_ascii=False)
+            content = js_json_pretty(results)
         else:
             rows = ["name,value"]
             for key, value in results.items():

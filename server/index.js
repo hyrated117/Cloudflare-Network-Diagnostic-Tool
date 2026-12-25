@@ -341,10 +341,14 @@ const trimDomain = (domain) => {
   if (typeof domain !== 'string' || !domain.trim()) throw new TypeError('domain must be a non-empty string');
   const typed = domain.trim();
   if (!/[^\x00-\x7F]/.test(typed)) return { typed, name: typed };
-  // domainToASCII is UTS#46 where Python's idna codec is IDNA2003: case and NFC are
-  // normalised here so both start from the same name, but a few characters still
-  // encode differently (ß, final sigma) — docs/Modules.md lists them.
-  const normalized = typed.normalize('NFC').toLowerCase();
+  // Both servers normalise with NFC and lower-case. Node's domainToASCII follows UTS#46,
+  // which keeps the IDNA2003 deviations, so map them here to match Python's idna codec:
+  // ß -> ss, final sigma -> sigma, and zero-width joiners are removed.
+  const normalized = typed.normalize('NFC').toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ')
+    .replaceAll('\u200c', '')
+    .replaceAll('\u200d', '');
   return { typed, name: domainToASCII(normalized) || normalized };
 };
 

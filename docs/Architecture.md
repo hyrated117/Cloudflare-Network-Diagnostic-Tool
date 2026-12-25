@@ -141,11 +141,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/test_parity.py` — the same comparison over a seeded random corpus and a fixed
   edge list: odd argument types, missing and extra keys, nulls, malformed lines, bad DoH
   URLs, a NUL byte in a destination and non-ASCII exports. Name resolution is stubbed in
-  both runtimes from one table, which also holds Unicode names: case and NFC variants that
-  must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
-  which the two IDNA standards encode differently and the test pins as deliberate, plus
-  structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. MX, NS, SOA and TXT answers are stubbed from one record table — the
+  both runtimes from one table, which also holds Unicode names: case and NFC variants, the
+  shared IDNA2003 deviation mappings (`ß`, final sigma and zero-width joiners), and a
+  malformed label both servers refuse, plus structurally invalid ASCII names the resolver
+  rejects and both servers must report with one shared message. The JSON export output is
+  compared byte for byte, including number formatting. MX, NS, SOA and TXT answers are
+  stubbed from one record table — the
   Python stub answers the server's wire query through a socket fake — and every record
   answer is asserted for shape, sort order and de-duplication. DoH is served by a loopback
   fixture, so the success and

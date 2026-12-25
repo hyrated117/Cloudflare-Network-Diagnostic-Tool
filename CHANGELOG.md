@@ -36,6 +36,19 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
 
+### Fixed
+- `export_results` with `format: json` now renders numbers with JavaScript rules on both
+  servers: `1.0` is `1`, `1e16` is `10000000000000000` and `1e21` is `1e+21`, and lone
+  surrogates are escaped as `\ud800`. The Python server uses a small pretty JSON writer
+  that matches Node's `JSON.stringify(results, null, 2)`.
+- Unicode domains now resolve to the same ASCII name on both servers for the IDNA2003
+  deviation characters: `ß` maps to `ss`, final sigma `ς` maps to `σ`, and zero-width
+  joiners U+200C and U+200D are removed. `faß.test` and `ς.test` now report `fass.test`
+  and `xn--4xa.test` on both servers.
+- `Tools/test_parity.py` checks the Unicode deviation names and the exact
+  `export_results` JSON output in the strict diff, and the docs and roadmap drop the
+  remaining-difference notes.
+
 ## [1.1.1] - 2026-12-24
 
 ### Changed

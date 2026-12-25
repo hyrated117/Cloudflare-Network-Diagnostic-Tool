@@ -27,9 +27,12 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
-It also pins each tool's MCP annotations and both protocol eras: legacy `initialize`
-negotiation and the stateless 2026-07-28 requests (`server/discover`, per-request `_meta`,
-`resultType: "complete"`, and `-32022` for an unsupported version).
+Unicode host names, including `ß`, final sigma and zero-width joiners, resolve to one
+ASCII name on both servers, and `export_results` JSON is compared byte for byte,
+including JavaScript number rendering. It also pins each tool's MCP annotations and
+both protocol eras: legacy `initialize` negotiation and the stateless 2026-07-28
+requests (`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022`
+for an unsupported version).
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """
@@ -87,26 +90,20 @@ DNS_TABLE = {
     "xn--mnchen-3ya.test": {"v4": ["198.51.100.7"], "v6": []},
     "xn--xample-9ua.test": {"v4": ["198.51.100.6"], "v6": []},
     "fass.test": {"v4": ["198.51.100.8"], "v6": []},
-    "xn--fa-hia.test": {"v4": ["198.51.100.8"], "v6": []},
     "xn--4xa.test": {"v4": ["198.51.100.9"], "v6": []},
-    "xn--3xa.test": {"v4": ["198.51.100.9"], "v6": []},
+    "ab.test": {"v4": ["198.51.100.10"], "v6": []},
 }
-# Sent as written and converted by the server. Case and composition are normalised before
-# the conversion, so these must all land on the ASCII names above.
-UNICODE_HOSTS = ["münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test"]
+# Sent as written and converted by the server. Case, composition and the IDNA2003
+# deviation mappings are shared, so these must all land on the ASCII names above;
+# `münchen..test` is the refused case.
+UNICODE_HOSTS = [
+    "münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test",
+    "faß.test", "FAẞ.test", "ς.test", "Σ.test", "a\u200db.test", "a\u200cb.test",
+]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
 # UnicodeError here, c-ares answers EBADNAME).
 INVALID_ASCII_HOSTS = ["a..b", "x" * 64 + ".test"]
-# The two runtimes' IDNA standards cannot be reconciled with the standard library:
-# CPython's idna codec is IDNA2003, Node's domainToASCII is UTS#46. These names encode
-# differently; check_outcomes pins each server's exact result and compare() skips them,
-# then asserts below that they really do still differ.
-IDN_DIVERGENT = {
-    "faß.test": ("fass.test", "xn--fa-hia.test"),
-    "ς.test": ("xn--4xa.test", "xn--3xa.test"),
-}
-
 # MX, NS, SOA and TXT answers, in the raw shapes the two resolvers return: Node's
 # `resolveMx` items carry `exchange` and `priority`, `resolveNs` a list of names,
 # `resolveSoa` one object and `resolveTxt` a list of chunk lists. Names are mixed case
@@ -250,6 +247,44 @@ RESULTS = [
     {"nested": {"hosts": ["1.1.1.1", "8.8.8.8"]}}, {"count": 2},
     [1, 2], "text", 42, None, True,
 ]
+# `export_results` with `format: json` must write exactly what Node's
+# `JSON.stringify(results, null, 2)` writes: JavaScript number rendering (no `.0` tail,
+# plain up to 1e21, `e+` exponents), two-space indentation, and escaped lone surrogates.
+JSON_EXPORT_ID = "export:json"
+JSON_EXPORT_RESULTS = {
+    "count": 2, "trailing": 1230.0, "half": 0.5, "tenth": 0.1, "tiny": 1e-7,
+    "e16": 1e16, "e21": 1e21, "negzero": -0.0,
+    "nested": {"a": 1.0, "list": [1.5, 2.0, []]},
+    "empty": {}, "surrogate": "\ud800",
+    "text": "héllo 🙂 \"q\" \\ \n \x01",
+}
+JSON_EXPORT_REQUEST = {
+    "jsonrpc": "2.0", "id": JSON_EXPORT_ID, "method": "tools/call",
+    "params": {"name": "export_results", "arguments": {"format": "json", "results": JSON_EXPORT_RESULTS}},
+}
+JSON_EXPORT_EXPECTED = "\n".join([
+    "{",
+    '  "count": 2,',
+    '  "trailing": 1230,',
+    '  "half": 0.5,',
+    '  "tenth": 0.1,',
+    '  "tiny": 1e-7,',
+    '  "e16": 10000000000000000,',
+    '  "e21": 1e+21,',
+    '  "negzero": 0,',
+    '  "nested": {',
+    '    "a": 1,',
+    '    "list": [',
+    '      1.5,',
+    '      2,',
+    '      []',
+    '    ]',
+    '  },',
+    '  "empty": {},',
+    '  "surrogate": "\\ud800",',
+    '  "text": "héllo 🙂 \\"q\\" \\\\ \\n \\u0001"',
+    "}",
+])
 
 KNOWN_TOOLS = ["dns_check", "doh_test", "trace_route", "export_results", "mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"]
 RECORD_DOMAIN_VALUES = [
@@ -390,7 +425,7 @@ MALFORMED_LINES = [
 # Every stub outcome, so no seed can skip one.
 NETWORK_REQUESTS = [
     {"jsonrpc": "2.0", "id": f"dns:{host}", "method": "tools/call", "params": {"name": "dns_check", "arguments": {"domain": host}}}
-    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(IDN_DIVERGENT) + list(LITERAL_HOSTS)
+    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(LITERAL_HOSTS)
 ] + [
     {"jsonrpc": "2.0", "id": f"doh:{path}", "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": DOH_BASE + path}}}
     for path in DOH_PATHS
@@ -703,7 +738,8 @@ def corpus(seed, count):
     messages = (
         list(EDGE_MESSAGES) + list(NETWORK_REQUESTS) + list(DNS_CHECK_RECORD_REQUESTS)
         + list(BAD_RECORD_TYPE_REQUESTS) + list(TRACE_REQUESTS) + list(PROTOCOL_VERSION_REQUESTS)
-        + list(LEGACY_PROTOCOL_REQUESTS) + list(MODERN_PROTOCOL_REQUESTS) + list(RECORD_REQUESTS)
+        + list(LEGACY_PROTOCOL_REQUESTS) + list(MODERN_PROTOCOL_REQUESTS) + [JSON_EXPORT_REQUEST]
+        + list(RECORD_REQUESTS)
     )
     for index in range(count):
         roll = rng.random()
@@ -848,16 +884,22 @@ def check_outcomes(label, normalized):
         output = (results.get(key) or {}).get("output")
         if output != expected_output:
             problems.append(f"{label}: {key} returned output {output!r}, expected {expected_output!r}")
-    expect("dns:münchen.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:MÜNCHEN.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:e\u0301xample.test", {"status": "ok", "domain": "xn--xample-9ua.test", "addresses": ["198.51.100.6"]})
+    unicode_expected = {
+        "münchen.test": ("xn--mnchen-3ya.test", ["198.51.100.7"]),
+        "MÜNCHEN.test": ("xn--mnchen-3ya.test", ["198.51.100.7"]),
+        "e\u0301xample.test": ("xn--xample-9ua.test", ["198.51.100.6"]),
+        "faß.test": ("fass.test", ["198.51.100.8"]),
+        "FAẞ.test": ("fass.test", ["198.51.100.8"]),
+        "ς.test": ("xn--4xa.test", ["198.51.100.9"]),
+        "Σ.test": ("xn--4xa.test", ["198.51.100.9"]),
+        "a\u200db.test": ("ab.test", ["198.51.100.10"]),
+        "a\u200cb.test": ("ab.test", ["198.51.100.10"]),
+    }
+    for host, (name, addresses) in unicode_expected.items():
+        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": addresses})
     expect("dns:münchen..test", {"status": "error", "domain": "münchen..test", "addresses": [], "error": "domain is not a valid hostname"})
     for host in INVALID_ASCII_HOSTS:
         expect(f"dns:{host}", {"status": "error", "domain": host, "addresses": [], "error": "domain is not a valid hostname"})
-    for host, (python_name, node_name) in IDN_DIVERGENT.items():
-        name = node_name if label == "server/index.js" else python_name
-        addresses = DNS_TABLE[name]["v4"]
-        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": addresses})
     mx_records = [{"priority": 10, "exchange": "mx1.records.test"}, {"priority": 20, "exchange": "mx2.records.test"}]
     ns_records = ["ns1.records.test", "ns2.records.test"]
     soa_records = [{
@@ -923,6 +965,17 @@ def check_outcomes(label, normalized):
     long_raw = (results.get("doh:/long-text") or {}).get("response", {}).get("raw")
     if long_raw != "x" * 4096:
         problems.append(f"{label}: doh:/long-text kept {len(long_raw) if isinstance(long_raw, str) else 'no'} raw characters, expected 4096")
+    return problems
+
+
+def check_export_json(label, normalized):
+    """JSON export must match Node's JSON.stringify layout and number rendering."""
+    response = next((item for item in normalized if item.get("id") == JSON_EXPORT_ID), None)
+    structured = ((response or {}).get("result") or {}).get("structuredContent") or {}
+    content = structured.get("content")
+    problems = []
+    if structured.get("status") != "ok" or structured.get("format") != "json" or content != JSON_EXPORT_EXPECTED:
+        problems.append(f"{label}: export_results json content {content!r}, expected {JSON_EXPORT_EXPECTED!r}")
     return problems
 
 
@@ -1193,6 +1246,8 @@ def main():
                 + check_record_type_validation("server/index.js", actual)
                 + check_outcomes("server/index.py", expected)
                 + check_outcomes("server/index.js", actual)
+                + check_export_json("server/index.py", expected)
+                + check_export_json("server/index.js", actual)
                 + check_protocol_versions("server/index.py", expected)
                 + check_protocol_versions("server/index.js", actual)
                 + check_modern_protocol("server/index.py", expected)
@@ -1213,15 +1268,7 @@ def main():
         fixture.shutdown()
         fixture.server_close()
 
-    divergent = {f"dns:{host}" for host in IDN_DIVERGENT}
-    matched = compare(check, expected, actual, ignore=divergent)
-    # A pinned difference that stops differing means a runtime changed; the case belongs
-    # back in the strict comparison rather than sitting in the ignored list for ever.
-    python_by_id = {r.get("id"): r for r in expected if isinstance(r.get("id"), str)}
-    node_by_id = {r.get("id"): r for r in actual if isinstance(r.get("id"), str)}
-    for key in sorted(divergent):
-        if python_by_id.get(key) == node_by_id.get(key):
-            problems.append(f"{key} no longer differs between the servers; remove it from IDN_DIVERGENT")
+    matched = compare(check, expected, actual)
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if not matched or problems:

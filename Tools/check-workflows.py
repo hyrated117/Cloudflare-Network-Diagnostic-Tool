@@ -329,8 +329,11 @@ required check that is never created stays pending, blocking every merge. The fi
 belongs in the job — one step reads the changed files with `git diff`, the audit step is
 gated on its output, and the job carries no `if:` of its own — and that gate step must
 still name `.github/workflows/**`, since it is now the only thing limiting the audit to a
-workflow change. It must never trigger on `pull_request_target`, which would run against a
-fork's tree with the base repository's writable token; run the script through an
+workflow change. It must also keep `workflow_dispatch` and have the gate step treat a
+dispatch as a workflow change, since a dispatch has no base range to diff, so a maintainer
+can start the required check on an existing head by hand; `ci.yml` takes the same dispatch
+and this is the other gate. It must never trigger on `pull_request_target`, which would run
+against a fork's tree with the base repository's writable token; run the script through an
 interpreter rather than name it in an `echo`; set `GITHUB_TOKEN` to
 `${{ secrets.GITHUB_TOKEN }}` in the step's own env or the job's, since the unauthenticated
 quota fails every lookup with `HTTP 403`; and hold only `contents: read`, because the
@@ -830,6 +833,9 @@ REVIEW_FILTERS = ("paths", "paths-ignore")
 # `steps.<id>.outputs.<name>` in the audit step's `if:`, which is the gate the paths
 # filter became once it moved out of the trigger.
 REVIEW_GATE = re.compile(r"steps\.([\w-]+)\.outputs\.")
+# The gate step's marker for a hand dispatch: a dispatch has no base range to diff, so
+# the step must audit every pin the head carries instead of failing on empty refs.
+REVIEW_DISPATCH = "changed='workflow_dispatch'"
 # The alert register's pull-request comparison: `security-scan.yml` diffs a pull request
 # against its base branch in a guard step, because a `paths:` filter on the trigger scopes
 # the whole workflow and would stop the dependency audit running on a pull request that
@@ -7843,7 +7849,7 @@ def workflow_paths(directory=WORKFLOW_DIR):
 
 
 def check_pin_review(label, data):
-    """The pin review must always report, and judge only a pull request's workflow change.
+    """The pin review must always report, judge a workflow change, and audit a dispatch.
 
     Its check is required on `main`, so its quiet failure is the opposite of the others':
     a `paths` filter on the trigger means GitHub creates no run at all for a pull request
@@ -7852,8 +7858,11 @@ def check_pin_review(label, data):
     one step reads the changed files with `git diff` and the audit is gated on its output
     — and the job keeps the exact name that is required, because a renamed job reports a
     check nothing requires. A job-level `if:` can skip the check outright, and a gate step
-    that no longer names `.github/workflows/**` leaves no filter at all. The script, its
-    token and the read-only scope are held for the reasons they always were.
+    that no longer names `.github/workflows/**` leaves no filter at all. A hand dispatch
+    must also start the required check on an existing head, so the trigger carries
+    `workflow_dispatch` and the gate step marks it as a workflow change — a dispatch has
+    no base range to diff — and audits every pin on the head. The script, its token and
+    the read-only scope are held for the reasons they always were.
     """
     if data is None:
         return fail(
@@ -7888,6 +7897,11 @@ def check_pin_review(label, data):
                 f"anything else — and {REVIEW_CHECK!r} is a required check on main, so "
                 "it would stay pending and block every merge; filter inside the job "
                 "instead"
+            )
+        if "workflow_dispatch" not in mapping:
+            fail(
+                f"{label} has no workflow_dispatch, so a hand dispatch cannot start the "
+                "required check on a head that never ran it"
             )
 
     permissions = data.get("permissions")
@@ -7986,13 +8000,21 @@ def check_pin_review(label, data):
                     "job does not define, so its output is empty and the audit never "
                     "runs"
                 )
-            elif REVIEW_PATHS not in str(source.get("run") or ""):
-                fail(
-                    f"{label}: the step gating the audit on {gate_id!r} never names "
-                    f"{REVIEW_PATHS!r}, so nothing limits the audit to a pull request "
-                    "that changes a workflow: the filter that moved out of the trigger "
-                    "is gone"
-                )
+            else:
+                script = str(source.get("run") or "")
+                if REVIEW_PATHS not in script:
+                    fail(
+                        f"{label}: the step gating the audit on {gate_id!r} never names "
+                        f"{REVIEW_PATHS!r}, so nothing limits the audit to a pull request "
+                        "that changes a workflow: the filter that moved out of the "
+                        "trigger is gone"
+                    )
+                elif REVIEW_DISPATCH not in script:
+                    fail(
+                        f"{label}: the step gating the audit on {gate_id!r} does not "
+                        "mark a hand dispatch as a workflow change, so a dispatch run "
+                        "cannot audit every pin on the existing head"
+                    )
     if not auditing:
         fail(
             f"{label} has no step running {AUDIT_SCRIPT}, so nothing judges the pins a "
@@ -8000,8 +8022,8 @@ def check_pin_review(label, data):
         )
     if len(problems) == before:
         print(
-            f"ok {label}: always reports, and audits only a pull request that changes a "
-            "workflow"
+            f"ok {label}: always reports, audits every pin on a hand dispatch, and "
+            "audits only a pull request that changes a workflow"
         )
 
 

@@ -29,6 +29,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `export_results`.
 
 ### Changed
+- `.github/workflows/pin-review.yml` now takes `workflow_dispatch`, so a hand dispatch of
+  it and `ci.yml` on a branch starts both gate workflows on an existing head; a dispatch
+  has no base range to diff, so the gate step audits every pin the head carries.
+  `Tools/check-workflows.py` fails a missing trigger or a gate step that does not mark a
+  dispatch, with both halves in `Tools/test_check_workflows.py`. `Tools/check-pr-runs.py`,
+  the pull-request issue body in `.github/workflows/main-health-audit.yml`, and the docs
+  now name dispatching both workflows as a repair, and `CONTRIBUTING.md` no longer says a
+  dispatch cannot repair a pull request's required checks.
 - `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
   `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
   version, instead of always answering `2024-11-05`. Legacy result shapes are

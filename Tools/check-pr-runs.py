@@ -12,13 +12,13 @@ either was a reader scrolling the list.
 So this lists the open pull requests and asks each head which workflow runs it carries,
 through the Actions runs API filtered by that head's SHA. A run of `ci.yml` and a run of
 `pin-review.yml` are the gate working. A head that started only one of the two is reported
-too: the checks in the other wait for a status nothing sends, and the repair the first
-wording gave - a dispatch of `ci.yml` - starts that half only, since `pin-review.yml` has no
-`workflow_dispatch`. A run of any other workflow is not the gate either: a head whose runs
-are all from `codeql.yml`, `security-scan.yml` or an audit still has no required context,
-so it is reported like a head with no run at all. Judging the check runs alone could not
-see that, because every workflow run posts check runs from the same `github-actions` app,
-and the app says nothing about which workflow started the run.
+too: the checks in the other wait for a status nothing sends. Both workflows take
+`workflow_dispatch`, so a maintainer can start both gate checks on an existing head by
+dispatching each on its branch. A run of any other workflow is not the gate either: a head
+whose runs are all from `codeql.yml`, `security-scan.yml` or an audit still has no
+required context, so it is reported like a head with no run at all. Judging the check runs
+alone could not see that, because every workflow run posts check runs from the same
+`github-actions` app, and the app says nothing about which workflow started the run.
 
 A run can also exist and never start. GitHub holds every workflow on a pull request from a
 fork until a maintainer approves it, and records the run as completed with the conclusion
@@ -47,10 +47,10 @@ workflows while the branch conflicts with `main`, so the finding says to merge `
 into the branch or rebase it, not to push an empty commit. Once the branch merges
 cleanly, a new pull request event starts both workflows, which an empty commit makes
 because `ci.yml` and `pin-review.yml` both trigger on `pull_request` with no path filter.
-A dispatch of `ci.yml` on the branch is named too, but it creates that half only:
-`pin-review.yml` has no `workflow_dispatch`, so no hand start can create its run on an
-existing head. A run held for approval is repaired by approving it instead: a
-maintainer's approval starts it, and later runs on that branch start without one.
+Dispatching both workflows on the branch starts both gate checks on an existing head too,
+though a dispatch cannot clear a merge conflict. A run held for approval is repaired by
+approving it instead: a maintainer's approval starts it, and later runs on that branch
+start without one.
 
 Usage:
     python Tools/check-pr-runs.py [--repo owner/name] [--grace-minutes 30]
@@ -472,11 +472,10 @@ def stalled_line(finding):
     A conflicting pull request is repaired by resolving its conflicts with `main`: GitHub
     does not start `pull_request` workflows while the branch conflicts, so an empty commit
     cannot start them. A mergeable branch is repaired by a new pull request event, which
-    an empty commit makes, and by a dispatch of `ci.yml` on it, which starts one of the
-    two gate workflows only: `pin-review.yml` carries no `workflow_dispatch`, so nothing
-    but a new commit can create its run on a head that already exists. A held run needs
-    neither: a maintainer approves it from the pull request's Checks page, and later runs
-    start on their own.
+    an empty commit makes, or by dispatching both gate workflows on the branch, which
+    starts them on the existing head; a dispatch cannot clear a conflict either. A held run
+    needs neither: a maintainer approves it from the pull request's Checks page, and later
+    runs start on their own.
     """
     missing = finding["missing"]
     waiting = finding["waiting"]
@@ -510,8 +509,8 @@ def stalled_line(finding):
         repair = (
             "Resolve the merge conflicts with `main` (merge `main` into that branch or "
             "rebase it) and push: an empty commit does not start the workflows while the "
-            "branch has conflicts, and a dispatch of `.github/workflows/ci.yml` starts "
-            "that half only and cannot clear the conflict"
+            "branch has conflicts; a dispatch starts both gate workflows on the branch "
+            "but does not clear them"
         )
     else:
         if started:
@@ -531,9 +530,9 @@ def stalled_line(finding):
                 "nothing sends"
             )
         repair = (
-            "Push a commit to that branch (an empty one is enough), which starts both "
-            "workflows; a dispatch of `.github/workflows/ci.yml` on it starts that half "
-            "only, since `pin-review.yml` has no `workflow_dispatch`"
+            "Push a commit to that branch (an empty one is enough), or dispatch "
+            "`.github/workflows/ci.yml` and `.github/workflows/pin-review.yml` on it; "
+            "either starts both gate workflows on the existing head"
         )
     return (
         f"pull request #{finding['number']} ({finding['branch'] or 'no branch'}) at "

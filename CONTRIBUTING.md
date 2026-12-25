@@ -358,11 +358,15 @@ that could skip it. It also triggers on `push` to `main`, because a pin can land
 pull request (an administrator or exempt push) and the daily run would not judge it until the
 next morning; a push is not a status check on anything, so that trigger can carry the
 `branches: [main]` filter the `pull_request` one cannot, and the gate step diffs the push's
-own range. The filter lives in the job instead: one step reads the changed files with
-`git diff`, the audit step is gated on that step's output, and the job reports either way. A
-trigger-level `paths` filter is the one shape that must not come back, because GitHub then
-creates no run at all for a pull request that changes something else and the required check
-stays pending, blocking the merge. The job must also hand `Tools/check-pins.py` to an
+own range. It must also keep `workflow_dispatch`: `ci.yml` and this workflow are the two gate
+workflows, and dispatching both on a branch starts both required checks on an existing
+head, auditing every pin (a dispatch has no range to diff). The filter lives in the job
+instead: one step reads the changed files with
+`git diff`, the audit step is gated on that step's output, and
+the job reports either way. A trigger-level `paths` filter is the one shape that must not
+come back, because GitHub then creates no run at all for a pull request that changes
+something else and the required check stays pending, blocking the merge. The job must also
+hand `Tools/check-pins.py` to an
 interpreter with `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}`, and the workflow keeps only
 `contents: read`, so a pin changed in a pull request is judged at review instead of at the
 next daily run. The remaining rules are pinned the same way by
@@ -1011,9 +1015,11 @@ rather than at the next scheduled run. Its job is named `Audit the pins a pull r
 changes`, and that name is a required status check on `main`, so the workflow runs on
 every pull request and the changed-file filter sits in the job: a trigger-level `paths`
 filter makes GitHub create no run at all for a pull request that changes anything else,
-which would leave the required check pending and the pull request unmergeable. It must
-not use `pull_request_target`, which would run a fork's tree with the base repository's
-writable token.
+which would leave the required check pending and the pull request unmergeable. It also
+takes `workflow_dispatch`: dispatching it and `ci.yml` on a branch starts both gate
+workflows on an existing head, auditing every pin (a dispatch has no base range to
+diff). It must not use `pull_request_target`, which would run a fork's tree with the
+base repository's writable token.
 
 `ci.yml`'s checks are required on `main` as well: `Validate (Node 20, Python 3.12)`,
 `Validate (Node 18, Python 3.8)`, `Core checks (Node 20, Python 3.12) / Core checks
@@ -1036,10 +1042,11 @@ Requiring a name by hand is how a repository ends up with a check no run ever cr
 pending on every pull request with no merge button that goes around it.
 A required name can also go unanswered on one commit: a push whose event GitHub never
 delivers starts no run at all, and the contexts it should have reported stay pending on
-that commit for good. A dispatch does not repair it. `workflow_dispatch` starts a run on
-the same commit, but its check runs are not the pull request's checks, so a required check
-on that pull request is still waiting. Only a new commit repairs it, because the commit is
-a fresh push and the same unfiltered workflows answer it.
+that commit. A new commit repairs it, because the commit is a fresh push and the same
+unfiltered workflows answer it. A hand dispatch repairs it too: both gate workflows,
+`ci.yml` and `pin-review.yml`, take `workflow_dispatch`, so dispatching each on the
+branch starts them on that head and posts every required check there; one alone leaves
+the other gate's checks pending.
 
 `lint` closes the other half of that gap without a container: it downloads `actionlint`
 from its release and checks the tarball against the sha256 written beside its version in

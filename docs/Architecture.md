@@ -238,7 +238,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   `body_compare` to reading the lines its body quotes and the open body's own and writing
   only when the two differ. That write has to sit inside the branch the comparison opens,
   not beside it, since an edit made after the comparison runs on a run whose findings
-  already match the open body.
+  already match the open body. The comparison's else branch posts one short comment naming
+  the run, so an unchanged failure still names the newer run the closer reads; the comment
+  is allowed there and nowhere else.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

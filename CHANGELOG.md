@@ -246,6 +246,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   prove the pin fires, and `CONTRIBUTING.md` now names only the pin, ruleset and
   verify-release reporters as reading the open body, since main-health writes on every
   failing run.
+- A repeated unchanged audit failure now posts one short comment naming its run, so a
+  later passing run sees a newer report and leaves the issue open instead of closing over
+  it. The pin, ruleset and verify-release audit reporters and main-health's deadline and
+  pull-request steps add an else branch to their findings comparison for that comment,
+  which carries a run link and no finding text; the body still changes only when the
+  findings differ. `Tools/check-workflows.py` allows the pinned run-id comment only inside
+  that else branch and requires it there, and `Tools/test_check_workflows.py` covers the
+  comment outside the branch, inside the rewrite branch, and missing. The tradeoff is one
+  run-id comment per repeated unchanged failure, while the body keeps the current set.
 - `Tools/check-workflows.py` now holds each `RECHECKS` entry to a workflow that really
   runs the file it names. The two entries that let `ci.yml` and `release.yml` re-run a
   suite file were checked only for a non-empty reason and a file beside the runner, so an

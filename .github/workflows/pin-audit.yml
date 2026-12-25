@@ -183,9 +183,10 @@ jobs:
           # The body quotes what this run read, and a later run never rewrote it: the
           # pin the first failure named stayed the only one in the body, while the next
           # run's finding was appended as a comment the reader had to find. The quoted
-          # lines are the findings, so the body is replaced when they differ and left
-          # alone when they do not — one issue that names the current set, and no comment
-          # per run.
+          # lines are the findings, so the body is replaced when they differ; a set that
+          # did not change posts one short comment naming this run, so the closer can see
+          # that a newer run reported and the body that already names the set stays as it
+          # is.
           findings=$(sed -n 's/^    //p' pin-audit-issue.md)
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           if [ -z "$number" ]; then
@@ -194,6 +195,8 @@ jobs:
             open=$(gh issue view "$number" --json body --jq '.body' | sed -n 's/^    //p')
             if [ "$open" != "$findings" ]; then
               gh issue edit "$number" --body-file pin-audit-issue.md
+            else
+              gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
             fi
           fi
 

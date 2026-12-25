@@ -986,12 +986,16 @@ a passing run's close as a comment. The three that run daily used to keep their 
 the record of how long a fault lasted, and that record is now the edit history of one body
 plus the drill issues, because a second finding filed as a comment sat below a body that
 named only the first. The pin, ruleset and verify-release reporters each read the lines
-their body quotes and the open body's own, and rewrite the body only when the two differ,
-so a set that did not change writes nothing at all; main-health edits on every failing run
-instead. `Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS`
-entry, holds each reporter to it and fails the other one, and holds an audit whose entry
-sets `body_compare` to that comparison, with its write inside it rather than beside it, so
-none drifts into the other's way of writing without a test saying so.
+their body quotes and the open body's own, and rewrite the body only when the two differ;
+a set that did not change posts one short comment naming its run, so a later pass can see
+a newer report and leaves the issue open. Main-health's failure reporter edits on every
+failing run instead, while its deadline and pull-request steps compare the bullets they
+compose and post the same run-id comment on an unchanged set. `Tools/check-workflows.py`
+names the form in each audit's `SCHEDULED_AUDITS` entry, holds each reporter to it and
+fails the other one, holds an audit whose entry sets `body_compare` to that comparison
+with its write inside it and the pinned run-id comment in its else branch only, and holds
+both main-health steps to the same else-branch comment. None drifts into the other's way
+of writing without a test saying so.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
 `.github/workflows/pin-review.yml` runs the same audit on a pull request that changes a

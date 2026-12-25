@@ -588,13 +588,11 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
-            # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition the deadline exists to stop. The set can still grow:
-            # a second check can reach the deadline while the issue is open, and a body
-            # written for the first one then names one of two. So the body is rewritten
-            # when the bullets it carries differ, and left alone when they do not, which
-            # keeps one issue per set rather than one comment per run. A closed issue is a
-            # streak that cleared, so the next one files a fresh issue.
+            # One issue, not one per run, and no body rewrite when the set did not change:
+            # the body is rewritten when the bullets it carries differ, and an unchanged
+            # set posts one short comment naming this run, so the closer can see that a
+            # newer run reported. A closed issue is a streak that cleared, so the next one
+            # files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
             body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.' "$run_url" "$list" "$run_url")
             if [ -z "$number" ]; then
@@ -606,6 +604,8 @@ jobs:
               open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
               if [ "$open" != "$list" ]; then
                 gh issue edit "$number" --body "$body"
+              else
+                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
               fi
             fi
           elif [ -n "$number" ]; then
@@ -713,11 +713,11 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
-            # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition this issue exists to stop. The set can still grow: a
-            # second head can stall while the issue is open, so the body is rewritten when
-            # the bullets it carries differ and left alone when they do not. A closed issue
-            # is a set that cleared, so the next one files a fresh issue.
+            # One issue, not one per run, and no body rewrite when the set did not change:
+            # the body is rewritten when the bullets it carries differ, and an unchanged
+            # set posts one short comment naming this run, so the closer can see that a
+            # newer run reported. A closed issue is a set that cleared, so the next one
+            # files a fresh issue.
             list=$(printf '%s\n' "$stalled" | sed 's/^stalled: /- /')
             # A staged finding judged nothing, so the sentence saying so goes first; the
             # body is otherwise the one a real finding files, which is what the drill is
@@ -741,6 +741,8 @@ jobs:
               open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
               if [ "$open" != "$list" ]; then
                 gh issue edit "$number" --body "$body"
+              else
+                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
               fi
             fi
           elif [ -n "$number" ]; then

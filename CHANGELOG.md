@@ -27,6 +27,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
   `openWorldHint` true for the eight network or process tools and false for
   `export_results`.
+- `Tools/test_mcp_sdk.py` drives both servers with the official
+  `@modelcontextprotocol/client` `2.6.0` SDK in its legacy (`2025-11-25`) and modern
+  (`2026-07-28`) modes. Each must list all nine annotated tools and call
+  `export_results` with the shared result shape. The SDK is test-only; its direct and
+  transitive versions are pinned in `Tools/mcp-sdk` and installed offline into
+  `.venv/mcp-sdk` with `npm --offline`. It needs Node 20 or newer; the Node 18 floor
+  leg reports a skip, and neither server gains a dependency.
 
 ### Changed
 - `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,

@@ -41,9 +41,9 @@ name: Pin review
 # pull request that merges it.
 #
 # A required check can also be missing on a head that already exists: a head whose push
-# started neither gate workflow waits for a status nothing sends, and no red row says so.
+# started neither gate workflow waits for a status nothing sends, with no red row to say so.
 # Both `ci.yml` and this workflow take `workflow_dispatch`, so a maintainer can start both
-# checks on that head's branch by hand. A dispatch has no base range to diff, so the gate
+# checks on that head's branch by hand; a dispatch has no base range to diff, so the gate
 # step below audits every pin the head carries.
 on:
   pull_request:
@@ -72,7 +72,7 @@ jobs:
 
       # The paths filter the trigger cannot carry, over the range the event supplies: a
       # pull request is judged from its merge base, a push from the tip it replaces, and a
-      # hand dispatch judges every pin because it has no range to diff. It only reads the
+      # hand dispatch audits every pin because it has no range to diff. It only reads the
       # diff, so the job reports a result either way: when nothing under
       # `.github/workflows/` changed, the audit steps are skipped and the check passes over
       # pins that are already what the tree has.

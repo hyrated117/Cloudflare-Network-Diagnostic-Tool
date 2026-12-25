@@ -491,6 +491,6 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   next daily run. It triggers on `pull_request`, not `pull_request_target`, which would run
   a fork's tree with the base repository's writable token, and on `push` to `main`, so a
   workflow pushed straight past review is judged within seconds rather than at the next
-  scheduled run. It also takes `workflow_dispatch`, so a hand dispatch of it and `ci.yml`
-  on a branch starts both gate workflows on an existing head; with no base range to diff,
-  a dispatch audits every pin on the head.
+  scheduled run. It also takes `workflow_dispatch`, so dispatching it and `ci.yml` on a
+  branch starts both gate workflows on an existing head, auditing every pin (no base
+  range to diff).

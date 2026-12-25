@@ -19,16 +19,21 @@ The repository ships two MCP stdio servers, their installers and documentation â
 
 ## 2. Servers
 
-- [x] Both servers expose the same five tools (`dns_check`, `doh_test`, `trace_route`,
-      `health_score`, `export_results`)
-- [x] `initialize` echoes `protocolVersion` `2024-11-05` when it is requested and answers
-  the same version for a newer, older or malformed request **(automated:
+- [x] Both servers expose the same nine tools (`dns_check`, `doh_test`, `trace_route`,
+      `health_score`, `export_results`, `mx_lookup`, `ns_lookup`, `soa_lookup`,
+      `dnssec_check`)
+- [x] Legacy protocol versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`
+  negotiate with `initialize` (echo a requested legacy version, fall back to `2025-11-25`
+  for any other value), and modern `2026-07-28` requests use `server/discover` and
+  per-request `_meta` with `-32022` for an unsupported version **(automated:
   `Tools/test_parity.py`, plus `Tools/check-installers.py` for the echoed case)**
+- [x] Every tool in `tools/list` carries the same MCP `annotations` on both servers
+  **(automated: `Tools/test_parity.py`)**
 - [x] Node/Python differences documented and intentional (the "Behavioural differences
   between the two servers" section of [docs/Modules.md](./docs/Modules.md))
 - [x] Protocol frames on stdout only; no logging calls, stderr silent except startup errors
-- [x] DoH (5 s), trace (20 s) and TCP probe (3 s) timeouts in place; DNS uses resolver
-      defaults
+- [x] DoH (5 s), trace (20 s), TCP probe (3 s) and `record_type` DNS (5 s) timeouts in
+      place; A/AAAA DNS uses resolver defaults
 - [x] No runtime dependencies in `server/package.json`
 
 ## 3. Installers

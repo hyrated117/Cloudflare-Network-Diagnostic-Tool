@@ -2,15 +2,16 @@
 """Pin the two lines the main-health Worker writes: one for a refused dispatch, one accepted.
 
 `infra/main-health-dispatch/src/index.js` has two outcomes. A 204 answer returns, and the
-Worker writes its `dispatched main-health-audit.yml on main at …` line, which the README
-names and Workers Logs holds. Any other status throws one `Error`, and that message is the
-row. GitHub answers with pretty-printed JSON and CR line endings, so the reply has to be
-collapsed and trimmed before it is cut: a consumer of the row reads one line, and the 300
-characters are text rather than indentation. This runs the Worker's own `scheduled` handler
-under node with a stubbed `fetch`, so the lines are the ones the Worker writes, not copies:
+Worker writes its `dispatched …` line naming the repository, workflow, ref and time, which
+the README names and Workers Logs holds. Any other status throws one `Error`, and that
+message is the row. GitHub answers with pretty-printed JSON and CR line endings, so the
+reply has to be collapsed and trimmed before it is cut: a consumer of the row reads one
+line, and the 300 characters are text rather than indentation. This runs the Worker's own
+`scheduled` handler under node with a stubbed `fetch` and stub `GITHUB_DISPATCH_TOKEN` and
+`WORKER_HEARTBEAT_SECRET` secrets, so the lines are the ones the Worker writes, not copies:
 
-- a 204 answer throws nothing and writes exactly one line, with the workflow, the ref and
-  the time of the cron in it;
+- a 204 answer throws nothing and writes exactly one line, with the repository, workflow,
+  ref and time of the cron in it;
 - the runs of whitespace in a refused reply, spaces, tabs and CRLF, become single spaces;
 - the leading and trailing whitespace is trimmed, so the message ends on the reply's own
   last character;
@@ -38,8 +39,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = ROOT / "infra" / "main-health-dispatch" / "src" / "index.js"
 README = ROOT / "infra" / "main-health-dispatch" / "README.md"
-HANDLER = "could not dispatch main-health-audit.yml on main: GitHub answered 401: "
-DISPATCH_WORKFLOW = "dispatched main-health-audit.yml on main at "
+HANDLER = (
+    "could not dispatch hyrated117/Cloudflare-Network-Diagnostic-Tool "
+    "main-health-audit.yml on main: GitHub answered 401: "
+)
+DISPATCH_WORKFLOW = (
+    "dispatched hyrated117/Cloudflare-Network-Diagnostic-Tool "
+    "main-health-audit.yml on main at "
+)
 CUT = 300
 # 2026-12-13T00:00:00.000Z, so the time the Worker prints is known here.
 SCHEDULED_TIME = 1797120000000
@@ -84,7 +91,7 @@ def run(directory, number, status, reply):
         "try {\n"
         "  await worker.scheduled(\n"
         f"    {{ scheduledTime: {SCHEDULED_TIME} }},\n"
-        "    { GITHUB_DISPATCH_TOKEN: 'stub' }\n"
+        "    { GITHUB_DISPATCH_TOKEN: 'stub', WORKER_HEARTBEAT_SECRET: 'heartbeat-stub' }\n"
         "  );\n"
         "} catch (error) {\n"
         "  threw = true;\n"
@@ -136,7 +143,7 @@ def main():
     expect(len(lines) == 1, "a 204 answer writes one line", repr(lines))
     expect(
         lines and lines[0] == DISPATCHED,
-        "the line names the workflow, the ref and the time",
+        "the line names the repository, workflow, ref and time",
         repr(lines),
     )
     expect(
@@ -151,7 +158,7 @@ def main():
     )
 
     # 2. Runs of whitespace become single spaces, and the row is one line.
-    expect(pretty.startswith(HANDLER), "the message names the workflow and the status", pretty)
+    expect(pretty.startswith(HANDLER), "the message names the repository, workflow and status", pretty)
     expect(
         pretty == HANDLER + collapsed(PRETTY),
         "the reply's whitespace collapses to single spaces",

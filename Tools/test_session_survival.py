@@ -34,9 +34,11 @@ as `Test session survival after a failed tool call`.
 Usage: python3 Tools/test_session_survival.py
 """
 
+import importlib.util
 import json
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -50,6 +52,9 @@ SERVER_PY = REPO_ROOT / "server" / "index.py"
 SERVER_JS = REPO_ROOT / "server" / "index.js"
 DOH_ORIGIN_PLACEHOLDER = "DOH_ORIGIN"
 DOH_ENCODING_CASE = "a DoH path the stdlib cannot encode"
+# The listener accepts the connection and closes it without a response, so the request
+# never completes and both servers must answer the shared message.
+DOH_CLOSED_CASE = "a DoH connection the peer closes"
 
 # (label, call params, outcome) for requests that fail. "result" means the handler itself
 # must answer with a tool result — a -32602 there would mean an exception escaped it, which
@@ -59,6 +64,7 @@ HOSTILE_CALLS = [
     ("a space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa mple.com/"}}, "answer"),
     ("a percent-encoded space in the DoH host", {"name": "doh_test", "arguments": {"url": "http://exa%20mple.com/"}}, "invalid_url"),
     (DOH_ENCODING_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/\u00e9"}}, "result"),
+    (DOH_CLOSED_CASE, {"name": "doh_test", "arguments": {"url": f"{DOH_ORIGIN_PLACEHOLDER}/closed"}}, "result"),
     ("a NUL byte in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0000b"}}, "result"),
     ("a control character in the domain", {"name": "dns_check", "arguments": {"domain": "a\u0001b"}}, "result"),
     ("a lone surrogate destination", {"name": "trace_route", "arguments": {"destination": "\ud800"}}, "result"),
@@ -386,7 +392,7 @@ def input_decoding(env):
 
 
 def trace_tool_runs(env):
-    """`trace_route` runs the tool it finds, with `--` before the destination.
+    """`trace_route` runs the tool it finds, with its fixed flags and `--`.
 
     The conformance runs empty PATH so both servers answer `unavailable`, which leaves the
     branch that runs a tool to the macOS job alone. A script that echoes its argv stands
@@ -400,9 +406,9 @@ def trace_tool_runs(env):
     # PATH holds only the scratch directory, so the script sticks to shell builtins.
     script = '#!/bin/sh\nprintf "%s argv:" "${0##*/}"\nfor a in "$@"; do printf " [%s]" "$a"; done\nprintf "\\n"\nexit '
     cases = (
-        ("traceroute", {"traceroute": 0}, {"status": "ok", "returnCode": 0, "output": "traceroute argv: [--] [example.com]"}),
-        ("a failing traceroute", {"traceroute": 3}, {"status": "error", "returnCode": 3, "output": "traceroute argv: [--] [example.com]"}),
-        ("tracepath when traceroute is absent", {"tracepath": 0}, {"status": "ok", "returnCode": 0, "output": "tracepath argv: [--] [example.com]"}),
+        ("traceroute", {"traceroute": 0}, {"status": "ok", "returnCode": 0, "output": "traceroute argv: [-n] [-m] [15] [-w] [1] [-q] [1] [--] [example.com]"}),
+        ("a failing traceroute", {"traceroute": 3}, {"status": "error", "returnCode": 3, "output": "traceroute argv: [-n] [-m] [15] [-w] [1] [-q] [1] [--] [example.com]"}),
+        ("tracepath when traceroute is absent", {"tracepath": 0}, {"status": "ok", "returnCode": 0, "output": "tracepath argv: [-n] [-m] [15] [--] [example.com]"}),
     )
     for description, tools, expected in cases:
         with tempfile.TemporaryDirectory() as scratch:
@@ -417,7 +423,309 @@ def trace_tool_runs(env):
                 except (IndexError, KeyError, ValueError):
                     result = {"unparsed": stdout[:200]}
                 got = {key: result.get(key) for key in expected}
-                expect(got == expected, f"{label} runs {description} as `-- <destination>`", json.dumps(result)[:300])
+                expect(got == expected, f"{label} runs {description} with the fixed flags and `-- <destination>`", json.dumps(result)[:300])
+
+
+def debug_stderr(env):
+    """`CNDT_DEBUG` diagnostics stay one line and cannot change or stall a reply.
+
+    The Python `doh_test` diagnostic carries the transport's own exception text, which
+    quotes a malformed status line a remote endpoint sent. Both servers are driven
+    through three paths: the line is one escaped ASCII record, a closed stderr pipe
+    cannot turn the tool result into -32602, and a full stderr pipe nobody drains cannot
+    hold the reply or the exit; Node's detached helper must not hold shutdown when its
+    write is blocked, and each of two failed requests with a healthy stderr gets a
+    line. A fifth, Python-only probe makes `select` report a full pipe writable, as
+    macOS can, and requires the immediate write to return.
+    """
+    def doh(message_id, origin):
+        message = {
+            "jsonrpc": "2.0",
+            "id": message_id,
+            "method": "tools/call",
+            "params": {"name": "doh_test", "arguments": {"url": f"{origin}/"}},
+        }
+        return (json.dumps(message) + "\n").encode("utf-8")
+
+    ping = (json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}) + "\n").encode("utf-8")
+    servers = (
+        ("python", [sys.executable, str(SERVER_PY)]),
+        ("node", [shutil.which("node") or "node", str(SERVER_JS)]),
+    )
+
+    def shared_reply(stdout, description):
+        """Assert the shared failure reply and the ping answer that follows it."""
+        messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        result = ((messages[0] if messages else {}).get("result") or {}).get("structuredContent") or {}
+        expect(
+            result.get("status") == "error" and result.get("error") == "Request failed",
+            f"{description} answers the shared message",
+            stdout[:300],
+        )
+        expect(
+            messages[1:] == [{"jsonrpc": "2.0", "id": 2, "result": {}}],
+            f"{description} answers the next request",
+            stdout[:300],
+        )
+
+    # 1. A malformed status line with control characters reaches stderr through the
+    # exception text, and must stay one escaped ASCII line.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.settimeout(10)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(len(servers))
+    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    def serve():
+        for _ in servers:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                connection.recv(4096)
+                connection.sendall(b"NOT-HTTP \x1b[31m\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        for label, command in servers:
+            stdout, stderr = stdin_session(command, dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=origin), [doh(1, origin) + ping])
+            shared_reply(stdout, f"{label} with a malformed status line")
+            expect(
+                stderr.startswith("doh_test: ") and stderr.count("\n") == 1,
+                f"{label} writes one debug line",
+                repr(stderr[:300]),
+            )
+            expect(
+                "\x1b" not in stderr and all(ord(ch) < 128 for ch in stderr),
+                f"{label} writes the debug line as escaped ASCII",
+                repr(stderr[:300]),
+            )
+            if label == "python":
+                expect("\\x1b" in stderr, "python escapes remote text on the debug line", repr(stderr[:300]))
+    finally:
+        listener.close()
+        thread.join(timeout=1)
+
+    # 2. With the stderr reader closed, the write raises BrokenPipeError; the call still
+    # gets its tool result, not -32602, and ping is answered.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+    closed_env = dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=closed)
+    for label, command in servers:
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
+        process.stderr.close()
+        process.stdin.write(doh(1, closed) + ping)
+        process.stdin.close()
+        stdout = process.stdout.read().decode("utf-8")
+        process.stdout.close()
+        code = process.wait(timeout=20)
+        shared_reply(stdout, f"{label} with a closed stderr pipe")
+        expect(code == 0, f"{label} exits cleanly with a closed stderr pipe", str(code))
+
+    # 2b. Two failed requests in one session with a healthy stderr both get a debug
+    # line: a line arriving while Node's first helper is still starting is held for the
+    # next helper, not dropped.
+    for label, command in servers:
+        stdout, stderr = stdin_session(command, closed_env, [doh(1, closed) + doh(3, closed)])
+        messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+        results = [
+            ((message.get("result") or {}).get("structuredContent") or {})
+            for message in messages
+        ]
+        expect(
+            len(results) == 2
+            and all(result.get("status") == "error" and result.get("error") == "Request failed" for result in results),
+            f"{label} answers two failed requests in one session",
+            stdout[:300],
+        )
+        lines = stderr.splitlines()
+        expect(
+            len(lines) == 2 and all(line.startswith("doh_test: ") for line in lines),
+            f"{label} writes a debug line for each failed request",
+            repr(stderr[:300]),
+        )
+
+    # 3. A filled stderr pipe nobody reads must not block the reply or the session.
+    if not hasattr(os, "set_blocking"):
+        print("skip full stderr pipe probes: os.set_blocking is unavailable")
+        return
+
+    def full_stderr_pipe():
+        read_end, write_end = os.pipe()
+        os.set_blocking(write_end, False)
+        try:
+            while True:
+                try:
+                    os.write(write_end, b"x" * 4096)
+                except BlockingIOError:
+                    break
+        finally:
+            os.set_blocking(write_end, True)
+        return read_end, write_end
+
+    for label, command in servers:
+        read_end, write_end = full_stderr_pipe()
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
+        os.close(write_end)
+        try:
+            stdout, _ = process.communicate(input=doh(1, closed) + ping, timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            expect(False, f"{label} answers with a full stderr pipe", "timed out")
+            continue
+        finally:
+            os.close(read_end)
+            if process.poll() is None:
+                process.kill()
+        shared_reply(stdout.decode("utf-8"), f"{label} with a full stderr pipe")
+        expect(process.returncode == 0, f"{label} exits cleanly with a full stderr pipe", str(process.returncode))
+
+    # 4. Node's debug helper is detached, so a write that never finishes must not hold
+    # the reply or the exit. Make the helper's stderr write block in a preload, and send
+    # two failed requests: both must be answered, the second debug line must be dropped,
+    # and the process must exit while the helper is still blocked.
+    block_helper = """
+const fs = require('node:fs');
+const marker = process.env.CNDT_TEST_DEBUG_BLOCK;
+const release = process.env.CNDT_TEST_DEBUG_RELEASE;
+if (marker && release) {
+  const writeSync = fs.writeSync;
+  fs.writeSync = (fd, ...args) => {
+    if (fd !== 2) return writeSync.call(fs, fd, ...args);
+    fs.appendFileSync(marker, 'blocked\\n');
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(release)) Atomics.wait(wait, 0, 0, 25);
+    return 0;
+  };
+}
+"""
+    with tempfile.TemporaryDirectory() as scratch:
+        preload = Path(scratch) / "block-debug-helper.cjs"
+        preload.write_text(block_helper, encoding="utf-8")
+        marker = Path(scratch) / "blocked"
+        release = Path(scratch) / "release"
+        blocked_env = dict(
+            closed_env,
+            CNDT_TEST_DEBUG_BLOCK=str(marker),
+            CNDT_TEST_DEBUG_RELEASE=str(release),
+            NODE_OPTIONS=f'--require "{preload.as_posix()}"',
+        )
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+        process = subprocess.Popen(
+            dict(servers)["node"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=blocked_env,
+        )
+        process.stdin.write(doh(1, closed))
+        process.stdin.flush()
+        try:
+            deadline = time.monotonic() + 10
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            expect(marker.exists(), "node debug helper starts and blocks its write", "marker missing")
+            # Stdin stays open until the helper is blocked, so the server cannot exit at
+            # EOF while the helper is still starting. Then send the second failure, ping
+            # and EOF: the second debug line must be dropped while the first is pending.
+            if process.poll() is None:
+                process.stdin.write(doh(3, closed) + ping)
+                process.stdin.flush()
+            process.stdin.close()
+            try:
+                code = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                expect(False, "node exits while the debug helper is blocked", "timed out")
+                process.kill()
+                process.wait(timeout=5)
+            else:
+                expect(code == 0, "node exits while the debug helper is blocked", str(code))
+            stdout = process.stdout.read().decode("utf-8")
+            messages = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+            failed = [
+                ((message.get("result") or {}).get("structuredContent") or {})
+                for message in messages
+                if message.get("id") in (1, 3)
+            ]
+            expect(
+                len(failed) == 2
+                and all(result.get("status") == "error" and result.get("error") == "Request failed" for result in failed),
+                "node answers both requests while the debug helper is blocked",
+                stdout[:300],
+            )
+            expect(
+                any(message.get("id") == 2 and message.get("result") == {} for message in messages),
+                "node answers ping while the debug helper is blocked",
+                stdout[:300],
+            )
+        finally:
+            release.touch()
+            stderr = process.stderr.read().decode("utf-8")
+            expect(stderr == "", "blocked node debug helper writes nothing", repr(stderr[:200]))
+            process.stderr.close()
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        marker_lines = marker.read_text(encoding="utf-8").splitlines() if marker.exists() else []
+        expect(
+            marker_lines == ["blocked"],
+            "node drops a debug line while the previous write is pending",
+            str(marker_lines)[:100],
+        )
+
+    # 5. On macOS `select` can report a full pipe writable while a write would still
+    # block. Make it say so here and require the immediate write to return, with the
+    # descriptor flags it found restored. Windows has no `fcntl`, so skip this probe.
+    if importlib.util.find_spec("fcntl") is None:
+        print("skip python writable-pipe probe: fcntl is unavailable")
+        return
+    read_end, write_end = full_stderr_pipe()
+    probe = """
+import fcntl
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("debug_probe", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.select.select = lambda readable, writable, exceptional, timeout=None: ([], list(writable), [])
+before = fcntl.fcntl(2, fcntl.F_GETFL)
+module.write_debug("writable pipe probe")
+after = fcntl.fcntl(2, fcntl.F_GETFL)
+print("ok" if before == after else "flags changed")
+"""
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
+    process = subprocess.Popen(
+        [sys.executable, "-c", probe, str(SERVER_PY)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=write_end,
+        env=closed_env,
+    )
+    os.close(write_end)
+    try:
+        stdout = process.communicate(timeout=10)[0].decode("utf-8")
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+        expect(False, "python debug write does not block when select misreports", "timed out")
+    else:
+        expect(
+            stdout.strip() == "ok" and process.returncode == 0,
+            "python debug write returns and restores descriptor flags on a full pipe",
+            f"{stdout.strip()!r} exit {process.returncode}",
+        )
+    finally:
+        os.close(read_end)
+        if process.poll() is None:
+            process.kill()
 
 
 def main():
@@ -434,7 +742,11 @@ def main():
             os.environ,
             PATH=str(scratch) + os.pathsep + os.environ.get("PATH", ""),
             CNDT_DOH_TEST_ORIGIN=f"http://127.0.0.1:{listener.server_address[1]}",
+            # The origin switch is test-only, so this session names itself a test run.
+            CNDT_ENV="test",
         )
+        # A developer's CNDT_DEBUG would put a line on stderr, which this session pins empty.
+        env.pop("CNDT_DEBUG", None)
         thread = threading.Thread(target=listener.serve_forever)
         thread.start()
         try:
@@ -444,12 +756,16 @@ def main():
             listener.shutdown()
             thread.join()
 
-    encoding_result = python.get(DOH_ENCODING_CASE, {})
-    expect(
-        encoding_result.get("status") == "error" and "can't encode character" in encoding_result.get("error", ""),
-        "python reports the DoH request encoding failure",
-        json.dumps(encoding_result)[:300],
-    )
+    # Both servers answer a request that never completed with the one shared message, and
+    # neither returns the transport's own text to the caller.
+    for label, answers in (("python", python), ("node", node)):
+        for case in (DOH_ENCODING_CASE, DOH_CLOSED_CASE):
+            result = answers.get(case) or {}
+            expect(
+                result.get("status") == "error" and result.get("error") == "Request failed",
+                f"{label} answers {case} with the shared message",
+                json.dumps(result)[:300],
+            )
 
     def status(answers, name):
         return (answers.get(name) or {}).get("status", "protocol error")
@@ -460,9 +776,10 @@ def main():
         "both servers report the same status for every failed call",
         json.dumps(differing)[:400],
     )
-    # A generic transport message differs by runtime (Node's `fetch failed` against the
-    # stdlib's own wording), but the resolver and argv answers above are the same result
-    # with the same fields, so they are compared whole rather than by status.
+    # A transport failure used to differ by runtime (Node's `fetch failed` against the
+    # stdlib's own wording); both now answer `Request failed`. The resolver and argv
+    # answers above are the same result with the same fields, so they are compared whole
+    # rather than by status.
     mismatched = {name: (python.get(name), node.get(name)) for name in MUST_MATCH if node.get(name) != python.get(name)}
     expect(
         not mismatched,
@@ -478,6 +795,7 @@ def main():
     # Only the shim is needed here, not the loopback origin; the env is the same.
     input_decoding(env)
     trace_tool_runs(env)
+    debug_stderr(env)
 
     python_dispatcher()
     node_dispatcher()

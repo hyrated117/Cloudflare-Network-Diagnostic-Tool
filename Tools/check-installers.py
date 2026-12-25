@@ -47,7 +47,7 @@ CLIENT_ENTRY = ("servers", "cloudflare-diagnostics")
 # under %APPDATA%, which the CLI and the Python installer read from that variable.
 INSTALL_DIR = Path("Cloudflare-MCP") if os.name == "nt" else Path(".local") / "cloudflare-mcp"
 PROTOCOL = "2024-11-05"
-EXPECTED_TOOLS = ["dns_check", "doh_test", "trace_route", "health_score", "export_results"]
+EXPECTED_TOOLS = ["dns_check", "doh_test", "trace_route", "health_score", "export_results", "mx_lookup", "ns_lookup", "soa_lookup", "dnssec_check"]
 # The lowest version of each runtime the server runs on. Both unified installers print
 # these two floors in one error, and both must test the Node.js one before they use Node.
 PYTHON_FLOOR = "3.8"

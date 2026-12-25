@@ -255,8 +255,12 @@ RECORD_DOMAIN_VALUES = [
     "", 42, None,
 ]
 # DoH JSON answers served by the loopback fixture for record and DNSSEC lookups.
+# The MX answer repeats one record in another case and with a trailing dot, so
+# `mx_lookup` must de-duplicate after normalising, as `dns_check` already does.
 RECORD_BODIES = {
-    ("mx.records.test", "15"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+    ("mx.records.test", "15"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 A.MX.RECORDS.TEST."}]}'),
+    # RFC 7505: a null MX is priority 0 with the root name as its exchange, as in dns_check.
+    ("nullmx.records.test", "15"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"nullmx.records.test.","type":15,"TTL":300,"data":"0 ."}]}'),
     ("mx.records.test", "2"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
     ("mx.records.test", "6"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
     ("mx.records.test", "1"): (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),
@@ -267,6 +271,7 @@ RECORD_BODIES = {
 }
 RECORD_REQUESTS = [
     {"jsonrpc": "2.0", "id": "mx:mx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "mx.records.test"}}},
+    {"jsonrpc": "2.0", "id": "mx:nullmx.records.test", "method": "tools/call", "params": {"name": "mx_lookup", "arguments": {"domain": "nullmx.records.test"}}},
     {"jsonrpc": "2.0", "id": "ns:mx.records.test", "method": "tools/call", "params": {"name": "ns_lookup", "arguments": {"domain": "mx.records.test"}}},
     {"jsonrpc": "2.0", "id": "soa:mx.records.test", "method": "tools/call", "params": {"name": "soa_lookup", "arguments": {"domain": "mx.records.test"}}},
     {"jsonrpc": "2.0", "id": "dnssec:mx.records.test", "method": "tools/call", "params": {"name": "dnssec_check", "arguments": {"domain": "mx.records.test"}}},
@@ -807,7 +812,7 @@ def check_outcomes(label, normalized):
         "refresh": 7200,
         "retry": 3600,
         "expire": 1209600,
-        "minttl": 300,
+        "minimum": 300,
     }]
     txt_records = [["héllo 🙂"], ["part one ", "part two"], ["v=spf1 -all"]]
     for host in ("mx.records.test", "alias.records.test"):
@@ -853,6 +858,8 @@ def check_outcomes(label, normalized):
     expect("doh:/overflow", {"status": "ok", "statusCode": 200, "response": {"Status": 0, "value": None, "nested": [None]}})
     expect(DOH_NO_PATH_ID, {"status": "ok", "statusCode": 200})
     expect("mx:mx.records.test", {"status": "ok", "records": [{"priority": 10, "exchange": "a.mx.records.test"}, {"priority": 20, "exchange": "b.mx.records.test"}]})
+    # mx_lookup reports the same root name for a null MX as dns_check: the empty string.
+    expect("mx:nullmx.records.test", {"status": "ok", "records": [{"priority": 0, "exchange": ""}]})
     expect("ns:mx.records.test", {"status": "ok", "servers": ["ns1.records.test", "ns2.records.test"]})
     expect("soa:mx.records.test", {"status": "ok", "soa": {"nsname": "ns1.records.test", "hostmaster": "hostmaster.records.test", "serial": 2026010101, "refresh": 7200, "retry": 3600, "expire": 1209600, "minimum": 300}})
     expect("dnssec:mx.records.test", {"status": "ok", "validated": True})
@@ -939,7 +946,7 @@ def check_record_lists(label, normalized):
             if keys != ordered:
                 problems.append(f"{label}: {response.get('id')} returned TXT records {records!r}, expected them de-duplicated and sorted")
         elif record_type == "SOA":
-            required = {"nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minttl"}
+            required = {"nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minimum"}
             if len(records) != 1 or not isinstance(records[0], dict) or set(records[0]) != required:
                 problems.append(f"{label}: {response.get('id')} returned SOA records {records!r}, expected one complete object")
     return problems

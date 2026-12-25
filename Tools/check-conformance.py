@@ -859,9 +859,11 @@ def check_probe_stub(label, stderr):
 
 
 # DoH JSON answers for the record and DNSSEC fixtures, keyed by name and query type.
+# The MX answer repeats one record in another case and with a trailing dot, so
+# `mx_lookup` must de-duplicate after normalising.
 DNS_FIXTURE = {
     "mx.records.test": {
-        "15": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."}]}'),
+        "15": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":15,"TTL":300,"data":"20 b.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 a.mx.records.test."},{"name":"mx.records.test.","type":15,"TTL":300,"data":"10 A.MX.RECORDS.TEST."}]}'),
         "2": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns2.records.test."},{"name":"mx.records.test.","type":2,"TTL":300,"data":"ns1.records.test."}]}'),
         "6": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":6,"TTL":300,"data":"ns1.records.test. hostmaster.records.test. 2026010101 7200 3600 1209600 300"}]}'),
         "1": (200, '{"Status":0,"AD":true,"Answer":[{"name":"mx.records.test.","type":1,"TTL":300,"data":"192.0.2.1"}]}'),

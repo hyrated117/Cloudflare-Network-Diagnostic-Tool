@@ -347,7 +347,49 @@ const dnsAnswerError = (answer, servfailError = DNS_LOOKUP_FAILED) => {
   return DNS_LOOKUP_FAILED;
 };
 
-const stripRoot = (name) => name.toLowerCase().replace(/\.+$/, '') || '.';
+// The name both servers report for a DNS owner or target: lower case, no trailing dot.
+// The root name ("") is the null MX exchange RFC 7505 defines. The `record_type` query
+// and the DoH record lookups both use this helper.
+const dnsName = (name) => String(name ?? '').toLowerCase().replace(/\.+$/, '');
+const sameText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+// Compare TXT records chunk by chunk as UTF-8 bytes, the same order the Python server
+// sorts them in: a chunk list's length breaks a tie between otherwise equal prefixes.
+const compareChunks = (left, right) => {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const order = Buffer.compare(Buffer.from(left[index], 'utf8'), Buffer.from(right[index], 'utf8'));
+    if (order) return order;
+  }
+  return left.length - right.length;
+};
+
+// De-duplicated, sorted records in the shape both servers return. The `record_type`
+// query and the DoH record lookups both pass their decoded records here, so one
+// function decides the order and the field names.
+const formatDnsRecords = (recordType, records) => {
+  if (!records.length) return [];
+  if (recordType === 'MX') {
+    const seen = new Map();
+    for (const record of records) {
+      seen.set(`${record.priority}\u0000${record.exchange}`, record);
+    }
+    return [...seen.values()].sort((left, right) => left.priority - right.priority || sameText(left.exchange, right.exchange));
+  }
+  if (recordType === 'NS') return [...new Set(records)].sort(sameText);
+  if (recordType === 'TXT') {
+    const seen = new Set();
+    const unique = [];
+    for (const chunks of records) {
+      const key = JSON.stringify(chunks);
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(chunks);
+      }
+    }
+    return unique.sort(compareChunks);
+  }
+  return [records[0]];
+};
 
 const parseMxAnswer = (answer) => {
   const records = [];
@@ -355,22 +397,21 @@ const parseMxAnswer = (answer) => {
     if (!entry || entry.type !== 15 || typeof entry.data !== 'string') continue;
     const parts = entry.data.trim().split(/\s+/);
     if (parts.length !== 2 || !/^\d+$/.test(parts[0])) continue;
-    records.push({ priority: Number(parts[0]), exchange: stripRoot(parts[1]) });
+    records.push({ priority: Number(parts[0]), exchange: dnsName(parts[1]) });
   }
-  if (!records.length) return null;
-  records.sort((left, right) => left.priority - right.priority || (left.exchange < right.exchange ? -1 : left.exchange > right.exchange ? 1 : 0));
-  return { records };
+  const formatted = formatDnsRecords('MX', records);
+  return formatted.length ? { records: formatted } : null;
 };
 
 const parseNsAnswer = (answer) => {
-  const servers = new Set();
+  const servers = [];
   for (const entry of dnsAnswers(answer)) {
     if (!entry || entry.type !== 2 || typeof entry.data !== 'string') continue;
     const data = entry.data.trim();
-    if (data) servers.add(stripRoot(data));
+    if (data) servers.push(dnsName(data));
   }
-  if (!servers.size) return null;
-  return { servers: [...servers].sort() };
+  const formatted = formatDnsRecords('NS', servers);
+  return formatted.length ? { servers: formatted } : null;
 };
 
 const parseSoaAnswer = (answer) => {
@@ -379,7 +420,8 @@ const parseSoaAnswer = (answer) => {
     const parts = entry.data.trim().split(/\s+/);
     if (parts.length !== 7 || !parts.slice(2).every((part) => /^\d+$/.test(part))) continue;
     const [serial, refresh, retry, expire, minimum] = parts.slice(2).map(Number);
-    return { soa: { nsname: stripRoot(parts[0]), hostmaster: stripRoot(parts[1]), serial, refresh, retry, expire, minimum } };
+    const [soa] = formatDnsRecords('SOA', [{ nsname: dnsName(parts[0]), hostmaster: dnsName(parts[1]), serial, refresh, retry, expire, minimum }]);
+    return { soa };
   }
   return null;
 };
@@ -487,24 +529,6 @@ const traceCandidates = (platform = process.platform) => (platform === 'win32'
   ? [['tracert', ['-d', '-h', '15', '-w', '300']]]
   : [['traceroute', ['-n', '-m', '15', '-w', '1', '-q', '1', '--']], ['tracepath', ['-n', '-m', '15', '--']]]);
 
-// The name both servers report for a DNS owner or target: lower case, no trailing dot.
-// The root name ("") is the null MX exchange RFC 7505 defines.
-const dnsName = (name) => {
-  const text = String(name ?? '').toLowerCase();
-  return text.endsWith('.') ? text.slice(0, -1) : text;
-};
-const sameText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
-// Compare TXT records chunk by chunk as UTF-8 bytes, the same order the Python server
-// sorts them in: a chunk list's length breaks a tie between otherwise equal prefixes.
-const compareChunks = (left, right) => {
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    const order = Buffer.compare(Buffer.from(left[index], 'utf8'), Buffer.from(right[index], 'utf8'));
-    if (order) return order;
-  }
-  return left.length - right.length;
-};
-
 // One MX, NS, SOA or TXT query, returned in the shared shape: lower-case names without
 // a trailing dot, de-duplicated and sorted. A resolver of our own bounds the attempt at
 // 5 seconds, the same deadline the Python wire query runs.
@@ -513,38 +537,23 @@ const resolveDnsRecords = async (host, recordType) => {
   const method = `resolve${recordType.charAt(0)}${recordType.slice(1).toLowerCase()}`;
   const raw = await resolver[method](host);
   if (recordType === 'MX') {
-    const seen = new Map();
-    for (const item of raw) {
-      const record = { priority: Number(item.priority), exchange: dnsName(item.exchange) };
-      seen.set(`${record.priority}\u0000${record.exchange}`, record);
-    }
-    return [...seen.values()].sort((left, right) => left.priority - right.priority || sameText(left.exchange, right.exchange));
+    return formatDnsRecords('MX', raw.map((item) => ({ priority: Number(item.priority), exchange: dnsName(item.exchange) })));
   }
   if (recordType === 'NS') {
-    return [...new Set(raw.map(dnsName))].sort(sameText);
+    return formatDnsRecords('NS', raw.map(dnsName));
   }
   if (recordType === 'TXT') {
-    const seen = new Set();
-    const records = [];
-    for (const entry of raw) {
-      const chunks = entry.map((chunk) => String(chunk));
-      const key = JSON.stringify(chunks);
-      if (!seen.has(key)) {
-        seen.add(key);
-        records.push(chunks);
-      }
-    }
-    return records.sort(compareChunks);
+    return formatDnsRecords('TXT', raw.map((entry) => entry.map((chunk) => String(chunk))));
   }
-  return [{
+  return formatDnsRecords('SOA', [{
     nsname: dnsName(raw.nsname),
     hostmaster: dnsName(raw.hostmaster),
     serial: Number(raw.serial),
     refresh: Number(raw.refresh),
     retry: Number(raw.retry),
     expire: Number(raw.expire),
-    minttl: Number(raw.minttl),
-  }];
+    minimum: Number(raw.minttl),
+  }]);
 };
 
 const isDirectExecution = () => {

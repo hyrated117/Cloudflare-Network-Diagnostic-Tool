@@ -13,6 +13,24 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Changed
+- `dns_check` with `record_type: "SOA"` now calls the last SOA field `minimum` on both
+  servers instead of `minttl`, so it matches `soa_lookup` and RFC 1035. Both servers
+  still read the raw `minttl` field that Node's resolver and the wire format use; only
+  the returned name changes. `Tools/test_parity.py` and `docs/Modules.md` now name
+  `minimum`.
+- `mx_lookup` now de-duplicates MX records, as `dns_check` does. Both servers use one
+  record normaliser (Node's `formatDnsRecords`, Python's `format_dns_records`) for the
+  `record_type` query and the DoH record lookups, so the shape, de-duplication and sort
+  order have one definition. Transports, tool names and output shapes are unchanged;
+  `Tools/test_parity.py` and `Tools/check-conformance.py` now serve a repeated MX answer
+  to pin the de-duplication.
+- `mx_lookup`, `ns_lookup` and `soa_lookup` now report the root name as `""` instead of
+  `.`, the same value `dns_check` reports for a null MX. Both servers use one name helper
+  (Node's `dnsName`, Python's `dns_name`) for the `record_type` query and the DoH record
+  lookups, so a null MX has `{"priority": 0, "exchange": ""}` on both paths and both
+  servers. `Tools/test_parity.py` serves a null MX DoH answer and pins both paths.
+
 ## [1.1.1] - 2026-12-24
 
 ### Changed

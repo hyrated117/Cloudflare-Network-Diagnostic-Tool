@@ -471,9 +471,12 @@ def system_dns_servers():
 
 
 def dns_name(text):
-    """A DNS owner or target name as both servers report it: lower case, no final dot."""
-    name = str(text or "").lower()
-    return name[:-1] if name.endswith(".") else name
+    """A DNS owner or target name as both servers report it: lower case, no final dot.
+
+    The root name ("") is the null MX exchange RFC 7505 defines. The `record_type`
+    query and the DoH record lookups both use this helper.
+    """
+    return str(text or "").lower().rstrip(".")
 
 
 def dns_encode_name(name):
@@ -544,7 +547,7 @@ def dns_decode_rdata(packet, rtype, start, end):
         hostmaster, offset = dns_read_name(packet, offset)
         if offset + 20 > end:
             raise DnsQueryError("truncated SOA record")
-        serial, refresh, retry, expire, minttl = struct.unpack("!IIIII", packet[offset:offset + 20])
+        serial, refresh, retry, expire, minimum = struct.unpack("!IIIII", packet[offset:offset + 20])
         return {
             "nsname": dns_name(nsname),
             "hostmaster": dns_name(hostmaster),
@@ -552,7 +555,7 @@ def dns_decode_rdata(packet, rtype, start, end):
             "refresh": refresh,
             "retry": retry,
             "expire": expire,
-            "minttl": minttl,
+            "minimum": minimum,
         }
     if rtype == 16:
         chunks = []
@@ -718,7 +721,11 @@ def lookup_dns_records(name, qtype):
 
 
 def format_dns_records(record_type, records):
-    """De-duplicated, sorted records in the shape both servers return."""
+    """De-duplicated, sorted records in the shape both servers return.
+
+    The `record_type` query and the DoH record lookups both pass their decoded records
+    here, so one function decides the order and the field names.
+    """
     if not records:
         return []
     if record_type == "MX":
@@ -921,11 +928,6 @@ def dns_digits(text):
     return text.isascii() and text.isdigit()
 
 
-def strip_root(name):
-    """A DNS name without its trailing root dot, lowercased; the root stays `.`."""
-    return name.lower().rstrip(".") or "."
-
-
 def parse_mx_answer(answer):
     records = []
     for entry in dns_answers(answer):
@@ -933,24 +935,21 @@ def parse_mx_answer(answer):
             continue
         parts = entry["data"].split()
         if len(parts) == 2 and dns_digits(parts[0]):
-            records.append({"priority": int(parts[0]), "exchange": strip_root(parts[1])})
-    if not records:
-        return None
-    records.sort(key=lambda item: (item["priority"], item["exchange"]))
-    return {"records": records}
+            records.append({"priority": int(parts[0]), "exchange": dns_name(parts[1])})
+    records = format_dns_records("MX", records)
+    return {"records": records} if records else None
 
 
 def parse_ns_answer(answer):
-    servers = set()
+    servers = []
     for entry in dns_answers(answer):
         if not isinstance(entry, dict) or entry.get("type") != 2 or not isinstance(entry.get("data"), str):
             continue
         data = entry["data"].strip()
         if data:
-            servers.add(strip_root(data))
-    if not servers:
-        return None
-    return {"servers": sorted(servers)}
+            servers.append(dns_name(data))
+    servers = format_dns_records("NS", servers)
+    return {"servers": servers} if servers else None
 
 
 def parse_soa_answer(answer):
@@ -961,17 +960,16 @@ def parse_soa_answer(answer):
         if len(parts) != 7 or not all(dns_digits(part) for part in parts[2:]):
             continue
         serial, refresh, retry, expire, minimum = (int(part) for part in parts[2:])
-        return {
-            "soa": {
-                "nsname": strip_root(parts[0]),
-                "hostmaster": strip_root(parts[1]),
-                "serial": serial,
-                "refresh": refresh,
-                "retry": retry,
-                "expire": expire,
-                "minimum": minimum,
-            }
-        }
+        soa = format_dns_records("SOA", [{
+            "nsname": dns_name(parts[0]),
+            "hostmaster": dns_name(parts[1]),
+            "serial": serial,
+            "refresh": refresh,
+            "retry": retry,
+            "expire": expire,
+            "minimum": minimum,
+        }])[0]
+        return {"soa": soa}
     return None
 
 

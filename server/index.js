@@ -839,9 +839,19 @@ class DiagnosticServer {
       if (child.error) {
         if (child.error.code === 'ENOENT') continue;
         // The utility exists but could not run (timeout, permissions): no exit code.
-        // A timeout keeps the hops printed before it.
-        const partial = (child.stdout || '').trim() || (child.stderr || '').trim();
-        return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, ...(partial ? { output: partial } : {}), timestamp: timestamp() };
+        if (child.error.code === 'ETIMEDOUT') {
+          // A timeout keeps the hops printed before it.
+          const partial = (child.stdout || '').trim() || (child.stderr || '').trim();
+          return { tool: 'trace_route', destination: target, status: 'error', error: child.error.message, ...(partial ? { output: partial } : {}), timestamp: timestamp() };
+        }
+        // Keep the detail out of the caller's answer; CNDT_DEBUG puts it on stderr.
+        if ((process.env.CNDT_DEBUG || '').trim()) {
+          const detail = `trace_route failed: ${child.error.message ?? child.error}`
+            .replace(/[^\x20-\x7E]/g, (char) => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+            .slice(0, MAX_DEBUG_CHARS);
+          writeDebug(detail);
+        }
+        return { tool: 'trace_route', destination: target, status: 'error', error: DOH_REQUEST_FAILED_MESSAGE, timestamp: timestamp() };
       }
       const output = (child.stdout || '').trim() || (child.stderr || '').trim() || 'No output captured';
       return { tool: 'trace_route', destination: target, status: child.status === 0 ? 'ok' : 'error', returnCode: child.status, output, timestamp: timestamp() };

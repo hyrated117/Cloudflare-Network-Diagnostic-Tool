@@ -54,8 +54,8 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
   Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
-  that failed with an unexpected transport error; timeouts, DNS failures and
-  incomplete bodies print nothing.
+  that failed with an unexpected transport error or a `trace_route` utility that
+  cannot start; a DoH timeout, DNS failure or incomplete body prints nothing.
 
 ## Tool dispatch
 

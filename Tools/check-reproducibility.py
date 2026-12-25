@@ -125,7 +125,6 @@ def main():
             return 1
 
     print(f"ok reproducibility: published archive matches a fresh build of v{version}")
-    return 0
 
 
 if __name__ == "__main__":

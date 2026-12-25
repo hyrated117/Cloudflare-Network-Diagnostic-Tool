@@ -84,10 +84,10 @@ A tool that completes but fails returns a normal result with
   (`record_type`) are sorted and de-duplicated the same way.
 - There is no configurable timeout for resolution — it follows the system resolver.
 - A Unicode domain is converted to ASCII and reported in that form
-  (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case and
-  composition do not change the result, but the two servers use different IDNA standards
-  for a few characters, so `faß.test` is `fass.test` in Python and `xn--fa-hia.test` in
-  Node — see the differences table below.
+  (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case,
+  composition and the shared deviation mappings do not change the result between servers:
+  `ß` becomes `ss`, final sigma `ς` becomes `σ`, and zero-width joiners are removed, so
+  `faß.test` is `fass.test` and `ς.test` is `xn--4xa.test` on both.
 - `domain is not a valid hostname` means a name that needed IDNA conversion has an empty
   label, a label over 63 characters or a leading/trailing hyphen. It is refused before the
   resolver is asked, and the result echoes the name as typed. A plain ASCII name is still
@@ -140,6 +140,8 @@ A tool that completes but fails returns a normal result with
 
 - `results` must be a JSON object — arrays produce `-32602`.
 - `format` must be `json` or `csv`.
+- Numbers follow JavaScript JSON rules in both formats (`1.0` becomes `1`), and JSON
+  output escapes lone surrogates.
 - Very large inputs produce a very large single response frame; there is no output
   size limit.
 
@@ -171,10 +173,10 @@ A tool that completes but fails returns a normal result with
 
 ## Node and Python differences
 
-| Behaviour | Node | Python |
-|---|---|---|
-| `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` | `json.dumps`, so `1.0` renders as `1.0` |
-| `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
+No documented result field differs between the servers: both write `export_results`
+JSON with JavaScript number rules (`1.0` renders as `1`, `1e21` as `1e+21`), and both
+convert Unicode domains to one ASCII name with the same deviation mappings (`ß` to
+`ss`, final sigma `ς` to `σ`, zero-width joiners removed).
 
 Timestamps are not a difference: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as

@@ -1068,13 +1068,13 @@ de-duplicated copy of itself. The paths that normally need a network are compare
 resolution is stubbed in both runtimes from one table (A, AAAA, both, neither, and Unicode
 names) and DoH is served by a loopback fixture (200, 404, 503, a redirect, empty, non-JSON,
 over the 64 KiB cap), with each outcome asserted rather than merely diffed. The Unicode cases
-cover what the standard library lets the servers share — case and NFC normalisation land on
-one punycode name, and a malformed label is refused by both — and the two characters the
-standards cannot agree on: `faß.test` and `ς.test` encode differently under Python's IDNA2003
-and Node's UTS#46, so `IDN_DIVERGENT` pins each server's exact answer, keeps them out of the
-strict diff, and fails if they ever stop differing. Two structurally invalid ASCII names
-(`a..b`, an over-long label) are compared too: the resolver is asked and rejects them, and
-both servers must report the same `domain is not a valid hostname` result instead of
+cover case and NFC normalisation, the shared IDNA2003 deviation mappings (`ß` to `ss`, final
+sigma `ς` to `σ`, zero-width joiners removed), and a malformed label refused by both; every
+name lands on the same ASCII name on both servers and stays in the strict diff. The JSON
+export case pins Node's `JSON.stringify` layout and number rendering byte for byte. Two
+structurally invalid ASCII names (`a..b`, an over-long label) are compared too: the
+resolver is asked and rejects them, and both servers must report the same `domain is not
+a valid hostname` result instead of
 CPython's `UnicodeError` or c-ares's `EBADNAME`. MX, NS, SOA and TXT record lookups are
 stubbed from one record table as well: the Python stub answers the server's UDP DNS query
 through a socket fake, the Node stub answers the `Resolver` call, and each answer is

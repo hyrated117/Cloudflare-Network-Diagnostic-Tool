@@ -20,10 +20,6 @@ for the design.
 
 # 🚀 Near term
 
-### Servers
-- Close the remaining differences the runtimes still impose: IDNA2003 vs UTS#46 for a few
-  characters, and JSON float rendering in `format: json` output
-
 ### Installers
 - One config shape across all six installers, verified by the existing
   `Tools/check-installers.py` / `.ps1` checks

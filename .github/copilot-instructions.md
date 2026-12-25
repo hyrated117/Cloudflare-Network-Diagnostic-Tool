@@ -72,10 +72,11 @@
   the string that was sent. Both servers de-duplicate and sort `dns_check` addresses; keep
   the order identical, because the parity diff checks every list against a sorted copy of
   itself rather than only against the other server.
-- `dns_check` lowercases and NFC-normalises a Unicode domain, then converts it with each
-  runtime's IDNA (Python: IDNA2003, Node: UTS#46) and reports the resolved ASCII name.
-  Keep the shared steps identical; `faß.test` and `ς.test` still encode differently by
-  standard, and `Tools/test_parity.py`'s `IDN_DIVERGENT` pins both answers. Only a name
+- `dns_check` lowercases and NFC-normalises a Unicode domain, applies the shared IDNA2003
+  deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, remove U+200C and U+200D),
+  then converts it with each runtime's IDNA (Python: IDNA2003, Node: UTS#46) and reports
+  the resolved ASCII name. Keep those steps identical: `faß.test` resolves to `fass.test`
+  and `ς.test` to `xn--4xa.test` on both servers. Only a name
   that needed conversion is label-checked: one that is not a valid hostname is refused
   with `domain is not a valid hostname` on both servers. Plain ASCII input still goes to
   the resolver, but a malformed ASCII name the resolver rejects gets that same shared
@@ -96,6 +97,9 @@
   chunk by chunk as UTF-8 bytes, SOA one object, all de-duplicated. Keep both
   normalisers identical; `Tools/test_parity.py` stubs the answers from one record table
   and asserts the shape, order and the `-32602` refusal.
+- `export_results` with `format: json` renders numbers with JavaScript rules on both
+  servers (`1.0` as `1`, `1e21` as `1e+21`) and escapes lone surrogates. Keep the Python
+  writer's output equal to Node's `JSON.stringify(results, null, 2)`.
 - `ci.yml` runs `validate` on Linux, `core-checks`, `package`, `lint` and `windows`. The
   six checks `core-checks` runs come from `.github/workflows/core-checks.yml`, the one
   copy the daily `.github/workflows/macos.yml` calls too; macOS is not part of the

@@ -9,6 +9,9 @@ Two formats are supported: `json` and `csv`.
 ## JSON
 
 `format: "json"` (the default) pretty-prints the object with two-space indentation.
+Both servers render numbers as Node's `JSON.stringify` does: `1.0` is `1`, `1e16` is
+`10000000000000000` and `1e21` is `1e+21`. Empty objects and arrays stay inline as `{}`
+and `[]`, and a lone surrogate is escaped as `\ud800`.
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call",

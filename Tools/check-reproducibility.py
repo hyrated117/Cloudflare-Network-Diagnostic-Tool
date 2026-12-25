@@ -11,7 +11,6 @@ Usage: Tools/check-reproducibility.py <version> <assets-dir>
 
 import argparse
 import hashlib
-import os
 import subprocess
 import sys
 import tarfile
@@ -29,10 +28,39 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def refusal(member, root):
+    """Why a member may not be extracted without tarfile's `data` filter, or None."""
+    if member.issym() or member.islnk():
+        return "is a link"
+    if not (member.isfile() or member.isdir()):
+        return "is not a regular file or directory"
+    try:
+        (root / member.name).resolve().relative_to(root)
+    except ValueError:
+        return "would be written outside the destination"
+    return None
+
+
 def extract(archive, destination):
+    """Extract `archive` into `destination`, refusing unsafe members."""
     destination.mkdir(parents=True, exist_ok=True)
+    root = destination.resolve()
     with tarfile.open(archive, "r:gz") as handle:
-        handle.extractall(destination)
+        try:
+            handle.extractall(destination, filter="data")
+        except TypeError:
+            # A Python without the `filter` argument (before 3.8.17, 3.9.17, 3.10.12, 3.11.4
+            # and 3.12): apply the same refusals by hand rather than extract unfiltered.
+            members = handle.getmembers()
+            refused = [(member.name, refusal(member, root)) for member in members]
+            refused = [(name, why) for name, why in refused if why]
+            for name, why in refused:
+                print(f"FAIL: {name} {why}", file=sys.stderr)
+            if refused:
+                return False
+            for member in members:
+                handle.extract(member, destination)
+    return True
 
 
 def file_digests(root):
@@ -76,8 +104,10 @@ def main():
 
         published_tree = tmp_path / "published"
         built_tree = tmp_path / "fresh"
-        extract(published, published_tree)
-        extract(built_archive, built_tree)
+        if not extract(published, published_tree):
+            return 1
+        if not extract(built_archive, built_tree):
+            return 1
 
         left = file_digests(published_tree)
         right = file_digests(built_tree)

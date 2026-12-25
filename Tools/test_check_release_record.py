@@ -107,7 +107,6 @@ def good_release(record=None):
 
 class Reader:
     def __init__(self, overrides=None):
-        record = good_record()
         release = good_release()
         self.answers = {
             f"/releases/tags/{TAG}": release,

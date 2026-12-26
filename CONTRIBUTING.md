@@ -1378,6 +1378,10 @@ into all of them. To bump:
 drifts from `VERSION`, when the changelog's newest dated section names another
 version, or when that version's release notes are missing or mis-titled.
 
+The full release checklist — trusted-publishing setup, the first npm publish, the PyPI
+bootstrap, audit watching and yank/rollback — is in
+[docs/Release-Checklist.md](docs/Release-Checklist.md).
+
 ## Conventions
 
 - Keep the Node (`server/index.js`) and Python (`server/index.py`) servers

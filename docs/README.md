@@ -36,6 +36,9 @@ Runbook for the two failing Workers Builds checks, and the state of the two Work
 ### [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)
 Common issues, error codes, and debugging tips.
 
+### [Release-Checklist.md](./Release-Checklist.md)
+Release, trusted-publishing, audit-watch and yank/rollback checklist.
+
 ### [PERFORMANCE-GUIDE.md](../PERFORMANCE-GUIDE.md)
 Timeouts, payload bounds, sequential dispatch, and how to measure locally.
 

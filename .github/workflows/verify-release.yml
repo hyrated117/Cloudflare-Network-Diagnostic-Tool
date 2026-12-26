@@ -247,6 +247,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
+          package-manager-cache: false
 
       - name: Set up Python
         uses: *setup-python
@@ -1415,6 +1416,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
+          VERIFIED_AT: ${{ needs.verify.outputs.verified_at }}
         run: |
           python3 Tools/publish-verification-record.py \
             --phase prepare \
@@ -1422,7 +1424,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --result success \
             --assets "$VERIFY_ASSETS" \
-            --verified-at "${{ needs.verify.outputs.verified_at }}" \
+            --verified-at "$VERIFIED_AT" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --run-id "${{ github.run_id }}"
 

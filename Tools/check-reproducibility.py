@@ -60,6 +60,10 @@ def extract(archive, destination):
                 return False
             for member in members:
                 handle.extract(member, destination)
+        except tarfile.TarError as error:
+            # A Python with the `filter` argument refuses unsafe members by raising.
+            print(f"FAIL: {error}", file=sys.stderr)
+            return False
     return True
 
 
@@ -98,13 +102,13 @@ def main():
             cwd=str(REPO_ROOT),
         )
         built_archive = built_dir / f"v{version}" / "mcp-installer-pack.tar.gz"
-        if not built_archive.is_file():
-            print(f"FAIL: build produced no archive at {built_archive}", file=sys.stderr)
-            return 1
-
         published_tree = tmp_path / "published"
         built_tree = tmp_path / "fresh"
-        if not extract(published, published_tree) or not extract(built_archive, built_tree):
+        if not built_archive.is_file() or not extract(published, published_tree) or not extract(
+            built_archive, built_tree
+        ):
+            if not built_archive.is_file():
+                print(f"FAIL: build produced no archive at {built_archive}", file=sys.stderr)
             return 1
 
         left = file_digests(published_tree)
@@ -125,6 +129,7 @@ def main():
             return 1
 
     print(f"ok reproducibility: published archive matches a fresh build of v{version}")
+    return 0
 
 
 if __name__ == "__main__":

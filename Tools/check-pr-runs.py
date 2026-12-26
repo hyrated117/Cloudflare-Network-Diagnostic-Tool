@@ -327,78 +327,10 @@ def head_date(repo, sha, token=None):
         ) from error
 
 
-def audit_settings(options):
-    """The readers and timing for one audit, with the live API and clock as defaults."""
-    options = options or {}
-    return {
-        "at": options.get("at") or now(),
-        "read_pulls": options.get("read_pulls") or open_pulls,
-        "read_runs": options.get("read_runs") or runs_on,
-        "read_head": options.get("read_head") or head_date,
-        "read_pull": options.get("read_pull") or pull_details,
-        "grace": options.get("grace", GRACE_MINUTES),
-    }
-
-
-def pull_identity(pull):
-    """(kind, value): skip a draft, report an unreadable head, or name one open pull."""
-    if not isinstance(pull, dict) or pull.get("draft"):
-        return "skip", None
-    head = pull.get("head")
-    if not isinstance(head, dict):
-        return "unknown", (
-            "the API answered with a pull request and no head, so one open pull "
-            "request was not judged"
-        )
-    sha = str(head.get("sha") or "")
-    number = pull.get("number")
-    branch = str(head.get("ref") or "")
-    if not sha or not isinstance(number, int):
-        return "unknown", (
-            f"the API answered with a pull request {number!r} and no readable head, "
-            "so it was not judged"
-        )
-    return "open", (number, branch, sha)
-
-
 def other_workflows(runs):
     """The workflows other than the gate that ran on one head."""
-    paths = {
-        run_path(run)
-        for run in runs
-        if run_path(run) and run_path(run) not in GATE_WORKFLOWS
-    }
+    paths = {run_path(run) for run in runs} - {*GATE_WORKFLOWS, ""}
     return tuple(sorted(paths))
-
-
-def judge_pull(repo, token, identity, settings):
-    """(outcome, value) for one open pull request, or (None, None) when both gates ran."""
-    number, branch, sha = identity
-    try:
-        runs = settings["read_runs"](repo, sha, token)
-        started, waiting = gate_state(runs)
-        missing = tuple(path for path in GATE_WORKFLOWS if path not in started)
-        if not missing:
-            return None, None
-        landed = settings["read_head"](repo, sha, token)
-        age = max((settings["at"] - landed).total_seconds(), 0.0) / 60.0
-        if age < settings["grace"]:
-            return "early", (number, branch, sha, age)
-        other = other_workflows(runs)
-        detail = settings["read_pull"](repo, number, token)
-    except ReadError as error:
-        return "unknown", str(error)
-    return "finding", {
-        "number": number,
-        "branch": branch,
-        "sha": sha,
-        "age": age,
-        "landed": landed,
-        "missing": missing,
-        "waiting": tuple(path for path in missing if path in waiting),
-        "other": other,
-        "conflict": has_conflicts(detail),
-    }
 
 
 def audit(repo, token=None, options=None):
@@ -416,27 +348,70 @@ def audit(repo, token=None, options=None):
     that fails for one pull request leaves that one `unknown` and the rest judged, since
     a fault is not less real for a second read that could not answer.
     """
-    settings = audit_settings(options)
+    options = options or {}
+    read_pulls = options.get("read_pulls") or open_pulls
+    read_runs = options.get("read_runs") or runs_on
+    read_head = options.get("read_head") or head_date
+    read_pull = options.get("read_pull") or pull_details
+    at = options.get("at") or now()
+    grace = options.get("grace", GRACE_MINUTES)
     findings = []
     early = []
     unknown = []
     try:
-        pulls = settings["read_pulls"](repo, token)
+        pulls = read_pulls(repo, token)
     except ReadError as error:
         return 0, [], [], [str(error)]
     open_count = 0
-    buckets = {"finding": findings, "early": early, "unknown": unknown}
     for pull in pulls:
-        kind, value = pull_identity(pull)
-        if kind == "skip":
+        if not isinstance(pull, dict) or pull.get("draft"):
             continue
-        if kind == "unknown":
-            unknown.append(value)
+        head = pull.get("head")
+        if not isinstance(head, dict):
+            unknown.append(
+                "the API answered with a pull request and no head, so one open pull "
+                "request was not judged"
+            )
+            continue
+        sha = str(head.get("sha") or "")
+        number = pull.get("number")
+        branch = str(head.get("ref") or "")
+        if not sha or not isinstance(number, int):
+            unknown.append(
+                f"the API answered with a pull request {number!r} and no readable head, "
+                "so it was not judged"
+            )
             continue
         open_count += 1
-        outcome, result = judge_pull(repo, token, value, settings)
-        if outcome:
-            buckets[outcome].append(result)
+        try:
+            runs = read_runs(repo, sha, token)
+            started, waiting = gate_state(runs)
+            missing = tuple(path for path in GATE_WORKFLOWS if path not in started)
+            if not missing:
+                continue
+            landed = read_head(repo, sha, token)
+            age = max((at - landed).total_seconds(), 0.0) / 60.0
+            if age < grace:
+                early.append((number, branch, sha, age))
+                continue
+            other = other_workflows(runs)
+            detail = read_pull(repo, number, token)
+        except ReadError as error:
+            unknown.append(str(error))
+            continue
+        findings.append(
+            {
+                "number": number,
+                "branch": branch,
+                "sha": sha,
+                "age": age,
+                "landed": landed,
+                "missing": missing,
+                "waiting": tuple(path for path in missing if path in waiting),
+                "other": other,
+                "conflict": has_conflicts(detail),
+            }
+        )
     return open_count, findings, early, unknown
 
 

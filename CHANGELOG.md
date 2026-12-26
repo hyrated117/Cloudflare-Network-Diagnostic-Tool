@@ -27,6 +27,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
   `openWorldHint` true for the eight network or process tools and false for
   `export_results`.
+- `Tools/check-package-repository.py` fails `Validate` when `server/package.json`
+  `repository.url` does not name this GitHub repository, so an npm trusted-publishing
+  mismatch stops a pull request before a release. `Tools/test_check_package_repository.py`
+  covers accepted GitHub URL forms and mismatches, and
+  [docs/Release-Checklist.md](docs/Release-Checklist.md) records the release,
+  trusted-publishing, bootstrap, audit-watch and yank/rollback steps.
 
 ### Changed
 - `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,

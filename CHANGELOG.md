@@ -39,6 +39,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   alone; any other change makes it checked. A `Changelog: none` line in the commit
   message opts out as internal release work that needs no entry.
   `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+- `Tools/check-package-repository.py` fails `Validate` when `server/package.json`
+  `repository.url` does not name this GitHub repository, so an npm trusted-publishing
+  mismatch stops a pull request before a release. `Tools/test_check_package_repository.py`
+  covers accepted GitHub URL forms and mismatches, and
+  [docs/Release-Checklist.md](docs/Release-Checklist.md) records the release,
+  trusted-publishing, bootstrap, audit-watch and yank/rollback steps.
 
 ### Changed
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.

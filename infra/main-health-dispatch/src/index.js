@@ -75,7 +75,13 @@ async function dispatch(env, at) {
     );
     return;
   }
-  const text = (await response.text()).slice(0, 300);
+  // GitHub answers with pretty-printed JSON and CR line endings, so a cron's error row
+  // would carry several lines of one object. Collapse the runs of whitespace first, then
+  // cut, so the row is one line and the cut lands on the text a reader reads.
+  const text = (await response.text())
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
   throw new Error(
     `could not dispatch ${OWNER}/${REPO} ${WORKFLOW} on ${REF}: GitHub answered ${response.status}${text ? `: ${text}` : ""}`
   );

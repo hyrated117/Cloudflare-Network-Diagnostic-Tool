@@ -36,6 +36,29 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
 
+### Fixed
+- A failed dispatch in `infra/main-health-dispatch/` now prints GitHub's answer as one line.
+  `src/index.js` collapses the whitespace in the reply before it cuts the text to 300
+  characters, because GitHub answers with pretty-printed JSON and CR line endings: the
+  exception row in Workers Logs carried several lines of one object, and the cut landed on
+  indentation. The change sits on the signed Worker that passes `dispatched_by` and
+  `worker_proof`, and the error row starts with the repository as `could not dispatch
+  hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main: GitHub
+  answered 401: ...`. `infra/main-health-dispatch/README.md` names that 401 shape, the
+  collapse and the cut in its `## Logs` section. `Tools/test_main_health_dispatch.py` runs
+  the Worker's own `scheduled` handler under node with a stubbed `fetch` and both Worker
+  secrets on every `Tools/run-tests.py` run, and pins each part: the reply's runs of
+  whitespace become single spaces, the whitespace either side is trimmed, and the cut is
+  300 characters of the collapsed text rather than of the raw reply. The same test answers
+  a dispatch with 204 too, and pins the other outcome: nothing is thrown and `console.log`
+  holds exactly the `dispatched
+  hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main at …` line,
+  with the repository, workflow, ref and time of a fixed `scheduledTime` in it. That is
+  the line the README names, so a rename of the repository, workflow, ref or wording fails
+  here rather than in a log nobody reads. `infra/main-health-dispatch/package.json` sets
+  `"type": "module"`, so Node 18 reads `src/index.js` as an ES module; without it the
+  Node 18 leg of `Validate` failed with `SyntaxError: Unexpected token 'export'`.
+
 ## [1.1.1] - 2026-12-24
 
 ### Changed

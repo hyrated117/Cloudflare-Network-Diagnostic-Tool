@@ -156,6 +156,13 @@ A failed token check shows `outcome: exception` with `GITHUB_DISPATCH_TOKEN is n
 A failed heartbeat check shows `outcome: exception` with a line naming
 `WORKER_HEARTBEAT_SECRET`.
 
+A token that is wrong or expired gets past that check, so GitHub answers the request
+itself: the row shows `outcome: exception` with `could not dispatch
+hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main: GitHub
+answered 401: {"message": "Bad credentials", …}`. The answer is printed as one line,
+because the whitespace in GitHub's reply is collapsed, and it is cut to 300 characters, so
+a long answer stops in the middle.
+
 ## Watch
 
 Nothing in this repository sees a cron that stops: the Worker is outside GitHub, and the

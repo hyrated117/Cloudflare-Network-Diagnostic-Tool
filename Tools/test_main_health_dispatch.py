@@ -81,6 +81,10 @@ def run(directory, number, status, reply):
     harness = directory / f"harness-{number}.mjs"
     body = "null" if reply is None else json.dumps(reply)
     harness.write_text(
+        'import { webcrypto } from "node:crypto";\n'
+        "if (!globalThis.crypto || !globalThis.crypto.subtle) {\n"
+        "  globalThis.crypto = webcrypto;\n"
+        "}\n"
         "globalThis.fetch = async () =>\n"
         f"  new Response({body}, {{ status: {status} }});\n"
         "const lines = [];\n"

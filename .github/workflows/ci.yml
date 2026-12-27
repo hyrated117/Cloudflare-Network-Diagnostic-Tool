@@ -302,8 +302,8 @@ jobs:
       - name: Run the MCP SDK self-test on Windows
         run: python Tools/test_mcp_sdk_selftest.py
 
-      # The real SDK test uses Windows `npm`, which PATH resolves as a `.cmd` shim, and
-      # starts both servers through that transport, which the Linux Validate legs do not.
+      # The real SDK test resolves Windows `npm` as a `.cmd` shim while it starts both
+      # servers directly, a path the Linux Validate legs do not exercise.
       - name: Run the MCP SDK test on Windows
         run: python Tools/test_mcp_sdk.py
 

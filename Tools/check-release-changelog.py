@@ -8,7 +8,7 @@ section title together, but it does not read the commits the section must cover.
 This check reads the release tag the same way `release.yml` does: the highest version
 tag reachable from HEAD, except the tag named by the newest `CHANGELOG.md` section. It
 then lists every non-merge commit since that tag. Merge commits are skipped because
-their branch commits are checked. Empty commits, commits that change only docs or only
+their branch commits are checked. Empty commits, commits that change only docs or
 tests, and commits with a line `Changelog: none` in the message need no entry. A commit
 whose subject says `release bump` is skipped only when its non-doc files are version
 sites and their diff changes version strings alone. Every other commit must share a
@@ -116,12 +116,12 @@ def is_test_path(path):
     return (name.startswith("test_") and name.endswith(".py")) or path == "server/smoke_test.py"
 
 
-def diff_changes(sha, cwd):
+def diff_changes(sha, cwd, paths):
     """Changed (removed, added) lines per path for one commit, without context."""
     raw = git_output(
         cwd,
         "diff-tree", "--no-commit-id", "--no-color", "--unified=0", "-p", "-r",
-        "--no-renames", sha,
+        "--no-renames", sha, "--", *paths,
     )
     changes = {}
     current = None
@@ -165,7 +165,7 @@ def release_bump_only(sha, cwd, paths):
     ]
     if not version_paths or other_paths:
         return False
-    changes = diff_changes(sha, cwd)
+    changes = diff_changes(sha, cwd, version_paths)
     return all(
         path in changes and version_strings_only(*changes[path]) for path in version_paths
     )
@@ -177,10 +177,8 @@ def skip_reason(sha, cwd, subject, message, paths):
         return "empty commit"
     if OPT_OUT.search(message):
         return "changelog: none"
-    if all(is_docs_path(path) for path in paths):
-        return "docs only"
-    if all(is_test_path(path) for path in paths):
-        return "tests only"
+    if all(is_docs_path(path) or is_test_path(path) for path in paths):
+        return "docs or tests only"
     if RELEASE_BUMP.search(subject) and release_bump_only(sha, cwd, paths):
         return "release bump"
     return None
@@ -274,7 +272,7 @@ def main(argv=None, root=ROOT):
         if skipped:
             note = (
                 f"; {skipped} commit(s) skipped "
-                "(docs only, tests only, empty, opt-out or release bump)"
+                "(docs or tests only, empty, opt-out or release bump)"
             )
         print(
             f"ok {covered} commit(s) since {previous} are covered by "

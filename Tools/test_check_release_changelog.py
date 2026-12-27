@@ -133,6 +133,14 @@ class Check(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("skipped", out)
 
+    def test_docs_and_test_commit_is_skipped(self):
+        self.repo.commit(
+            "Add guide and its test", "README.md", "Tools/test_guide.py"
+        )
+        code, out, err = self.repo.check()
+        self.assertEqual(code, 0, err)
+        self.assertIn("skipped", out)
+
     def test_changelog_none_opt_out_skips_a_code_commit(self):
         self.repo.commit(
             "Add quantum telemetry\n\nChangelog: none", "server/telemetry.py"
@@ -168,6 +176,15 @@ class Check(unittest.TestCase):
         )
         sha = self.repo.commit(
             "Prepare v1.1.1 release bump", "VERSION", "server/index.js"
+        )
+        code, _, err = self.repo.check()
+        self.assertEqual(code, 1)
+        self.assertIn(f'commit {sha} "Prepare v1.1.1 release bump"', err)
+
+    def test_release_bump_with_a_code_file_is_checked(self):
+        self.repo.write("VERSION", "1.1.1\n")
+        sha = self.repo.commit(
+            "Prepare v1.1.1 release bump", "VERSION", "server/telemetry.py"
         )
         code, _, err = self.repo.check()
         self.assertEqual(code, 1)

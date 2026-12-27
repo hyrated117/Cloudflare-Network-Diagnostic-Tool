@@ -31,13 +31,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `export_results`.
 - `Tools/check-release-changelog.py` compares non-merge commits since the previous
   release tag with the newest `CHANGELOG.md` section and fails before a tag is cut
-  when a commit subject shares no distinctive word with that section. Merge commits
-  are skipped because the commits on their branches are checked. Commits that touch
-  only versions, docs or tests, and empty commits, need no entry. A commit is skipped
-  as a release bump only when its subject says `release bump`, it touches only version
-  files and docs, and its version-file diff replaces version strings alone; any other
-  change makes it checked. A `Changelog: none` line in the commit message opts out as
-  internal release work that needs no entry.
+  when a commit subject shares no word of four or more letters with that section.
+  Merge commits are skipped because the commits on their branches are checked.
+  Commits that touch only docs or tests, and empty commits, need no entry. A commit
+  is skipped as a release bump only when its subject says `release bump`, it touches
+  only version files and docs, and its version-file diff replaces version strings
+  alone; any other change makes it checked. A `Changelog: none` line in the commit
+  message opts out as internal release work that needs no entry.
   `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
 
 ### Changed

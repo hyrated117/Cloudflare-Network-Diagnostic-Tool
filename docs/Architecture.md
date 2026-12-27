@@ -360,7 +360,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   created. Each required context must also carry app `15368` (GitHub Actions): an entry
   without that pin is satisfied by a run any app posts under the name, so a stranger's run
   could stand in for the gate. The rule's approval settings are policy and only add gates,
-  so they are not compared.
+  so they are not compared. The same run audits the tag ruleset that restricts
+  `refs/tags/v*` creation: it must be active, target `tag`, cover version tags with a
+  `creation` rule, and let only repository admins bypass it; a response that leaves out
+  `bypass_actors` skips only the bypass check with a note naming `RULESET_TOKEN` (GitHub
+  returns the list only with write access to the ruleset) instead of failing the scheduled
+  run or reading the list as empty, while a readable list that is wrong still fails.
   The read is retried a bounded five times with a doubling pause from five seconds on a
   failure another attempt can survive — a connection that does not open, a timeout
   (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,

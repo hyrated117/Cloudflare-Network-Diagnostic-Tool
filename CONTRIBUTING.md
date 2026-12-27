@@ -460,7 +460,14 @@ direct pushes, where a commit never becomes a pull request and the review and ch
 run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch` (it
 then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
-`ref_name` condition that no longer covers the default branch or excludes it. The read is
+`ref_name` condition that no longer covers the default branch or excludes it. It also
+audits the tag ruleset that restricts `refs/tags/v*` creation: it must be `active`, target
+`tag`, cover version tags with a `creation` rule, and let only `RepositoryRole 5` (Admin)
+bypass it with `bypass_mode` `always`. GitHub returns `bypass_actors` only with write
+access to the ruleset, so a missing list skips only that bypass check and prints a note
+naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
+scheduled run or reading the list as empty. A readable list that is wrong still fails.
+The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
 one another attempt can survive — a connection that does not open, a timeout (including
 Python 3.8 `socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503
@@ -471,15 +478,19 @@ whole answer, and the message would only be delayed. A 403 is read before it is 
 permissions, since GitHub answers an exhausted quota with 403 too:
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" makes it a rate
 limit that judged nothing, with the reset time, rather than a missing `RULESET_TOKEN`.
-`Tools/test_check_ruleset.py` pins those both ways without the network. The read needs no
-secret while this repository is public: the endpoint answers an unauthenticated request, and
-`GITHUB_TOKEN` is passed only to lift the unauthenticated quota. A private repository would
+`Tools/test_check_ruleset.py` pins those both ways without the network. The branch read
+needs no secret while this repository is public: the endpoint answers an unauthenticated
+request, and `GITHUB_TOKEN` is passed only to lift the unauthenticated quota. The tag
+audit's `bypass_actors` check needs a token with `Administration: write` stored as
+`RULESET_TOKEN`; the workflow passes that secret when it exists, and without it the bypass
+check is skipped with a note and the run stays green. A private repository would also
 need `Administration: read`, which a workflow cannot request — `administration` is not a
-`permissions:` key — so it would have to come from a fine-grained token stored as
-`RULESET_TOKEN`; the refused-read message says exactly that. A failed run files an issue the
-way the pin audit does — one issue, opened by the first failure, commented on by each later
-one and closed when the audit passes, with the `FAIL` lines in the body — so a drift is read
-instead of sitting as a red scheduled row; that is why the workflow asks for `issues: write`,
+`permissions:` key — so the refused-read
+message says a fine-grained token stored as `RULESET_TOKEN` is the fix. A failed run files
+an issue the way the pin audit does — one issue, opened by the first failure, commented on
+by each later one and closed when the audit passes, with the `FAIL` lines in the body — so
+a drift is read instead of sitting as a red scheduled row; that is why the workflow asks
+for `issues: write`,
 and `Tools/check-workflows.py` holds its issue steps in place beside the pin audit's. Those
 steps are also the half a passing run never reaches, and the fault they report is not
 something to stage — un-requiring a check reopens merges to `main`, and a pin is only
@@ -1398,9 +1409,10 @@ PyPI do not already hold the target version, and that `git status --porcelain` i
 It is read-only, needs network access to both registries, and neither tags nor publishes.
 
 A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
-repository admins to create tags matching `refs/tags/v*`. `release.yml` also verifies
-that the tagged commit is on `main` before it builds or publishes, so tag a commit that
-is on `main`.
+repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it
+stays active, keeps its `creation` rule for `refs/tags/v*`, and lets only repository
+admins bypass it. `release.yml` also verifies that the tagged commit is on `main` before
+it builds or publishes, so tag a commit that is on `main`.
 
 ## Conventions
 

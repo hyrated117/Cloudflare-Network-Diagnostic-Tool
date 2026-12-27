@@ -36,6 +36,16 @@ an `include` of `~ALL` still covers the default branch, so nothing here fails wh
 checks enforce on tags and a merge into `main` is blocked by nothing. A `target` other
 than `branch` — including one the API omits — is reported for that reason.
 
+The same run audits the tag ruleset that restricts `refs/tags/v*` creation. It must be
+`active`, target `tag`, cover version tags, carry a `creation` rule, and let only
+repository admins bypass it: `bypass_actors` must name only RepositoryRole 5 (Admin) with
+`bypass_mode` `always`. GitHub returns `bypass_actors` only to a caller with write access
+to the ruleset, so a response without it skips only the bypass check and prints a `note`
+line naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
+run: the scheduled run has no such secret and must stay green. An unauthenticated read and
+`GITHUB_TOKEN` do not include the list, so the hidden list is never read as empty; a
+readable list is still compared, and any wrong entry fails.
+
 Two more changes unblock a merge without touching a context, so they are reported as
 well: an entry in `bypass_actors` can merge past the ruleset, and a `conditions.ref_name`
 that no longer covers `~DEFAULT_BRANCH` leaves the checks applying to some other branch.
@@ -44,14 +54,17 @@ this audit is what confirms the checks still apply to `main`. Both globs and the
 `refs/heads/...` spelling are read as GitHub reads them, so `refs/heads/*` still covers
 the default branch and is not a fault.
 
-The read needs no secret while this repository is public: the endpoint answers an
+The branch read needs no secret while this repository is public: the endpoint answers an
 unauthenticated request, which is how the daily run works, and `GITHUB_TOKEN` is only
-passed to lift the unauthenticated quota. A private repository is different: reading a
-ruleset needs `Administration: read`, and a workflow cannot request it, because
-`administration` is not one of the keys a `permissions:` block accepts. `GITHUB_TOKEN`
-would then be refused (a 404, not a 403), and the fix is a fine-grained token with that
-permission stored as `RULESET_TOKEN`; the message this script prints for a refused read
-says so instead of blaming the ruleset for not existing.
+passed to lift the unauthenticated quota. The tag audit's `bypass_actors` check needs a
+list GitHub returns only with write access to the ruleset: store a token with
+`Administration: write` as `RULESET_TOKEN` to turn it on, and the audit prints a note
+saying so when the field is absent. A private repository is different: reading a ruleset needs `Administration: read`,
+and a workflow cannot request it, because `administration` is not one of the keys a
+`permissions:` block accepts. `GITHUB_TOKEN` would then be refused (a 404, not a 403), and
+the fix is a fine-grained token with that permission stored as `RULESET_TOKEN`; the
+message this script prints for a refused read says so instead of blaming the ruleset for
+not existing.
 
 A 403 has a second meaning, and the status alone does not separate them: GitHub answers an
 exhausted request quota with 403 too — the unauthenticated 60-an-hour limit, and a
@@ -99,7 +112,7 @@ A redirect away from the same HTTPS host is refused before it is followed, so a 
 HTTPS ruleset URL cannot move the read to cleartext or carry its token to another host.
 
 Usage:
-    python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID]
+    python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID] [--tag-ruleset ID]
 """
 
 import argparse
@@ -120,6 +133,12 @@ WORKFLOW_RULE = HERE / "check-workflows.py"
 # The ruleset this repository keeps `main` behind. The API has no notion of "the one that
 # matters", so the id is named here and the workflow passes nothing.
 DEFAULT_RULESET = 27486599
+# The tag ruleset that restricts `refs/tags/v*` creation. Audited beside the branch one
+# because nothing in the tree can see who GitHub lets create a release tag.
+TAG_RULESET = 30606961
+# RepositoryRole id 5 is GitHub's built-in repository Admin role: the one actor the tag
+# ruleset must let bypass its creation rule.
+ADMIN_ROLE_ID = 5
 # The app every required context is pinned to: GitHub Actions' own id. A context without
 # it is satisfied by a run any app posts under that name, which is the hole the pin closes.
 # The numeric id rather than the slug because that is what the ruleset stores.
@@ -156,7 +175,7 @@ def bypasses(data):
     ]
 
 
-def branch_conditions(data):
+def ref_conditions(data):
     """(include, exclude) from the ruleset's `ref_name` condition, or (None, None)."""
     conditions = data.get("conditions")
     ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
@@ -179,6 +198,24 @@ def has_pull_request_rule(data):
     """Whether the ruleset requires every change to arrive through a pull request."""
     return any(
         isinstance(rule, dict) and rule.get("type") == "pull_request"
+        for rule in data.get("rules") or []
+    )
+
+
+def covers_version_tags(patterns):
+    """Whether any `ref_name` pattern applies to a version tag such as refs/tags/v1.2.3."""
+    for pattern in patterns:
+        if pattern == "~ALL":
+            return True
+        if fnmatch.fnmatchcase("refs/tags/v1.2.3", str(pattern)):
+            return True
+    return False
+
+
+def has_creation_rule(data):
+    """Whether the ruleset restricts creating matching refs to bypass actors."""
+    return any(
+        isinstance(rule, dict) and rule.get("type") == "creation"
         for rule in data.get("rules") or []
     )
 
@@ -231,7 +268,7 @@ def compare(data, required):
             f"the ruleset lets {who} bypass it ({actor.get('bypass_mode') or 'always'}), "
             "so a merge can land without the required checks; bypass_actors must be empty"
         )
-    include, exclude = branch_conditions(data)
+    include, exclude = ref_conditions(data)
     if include is None:
         messages.append(
             "the ruleset has no ref_name condition, so nothing shows it applies to the "
@@ -292,6 +329,104 @@ def compare(data, required):
             "name can stand in for the app's own and decide the merge; set "
             f"integration_id to {REQUIRED_APP_ID} on that context"
         )
+    return messages
+
+
+def hidden_bypass_actors(data):
+    """Whether the API left out `bypass_actors`, which hides it from this caller."""
+    return data.get("bypass_actors") is None
+
+
+def tag_bypass_notice(data):
+    """The note printed when `bypass_actors` is hidden and the check is skipped, or ''."""
+    if not hidden_bypass_actors(data):
+        return ""
+    return (
+        "the answer leaves out bypass_actors, so the admin-only bypass check was "
+        "skipped; GitHub returns that list only with write access to the ruleset "
+        "(Administration: write) — store a token with that access as RULESET_TOKEN to "
+        "enable the check"
+    )
+
+
+def tag_bypass_problems(data):
+    """Every way the tag ruleset stops only repository admins from creating v* tags.
+
+    A hidden `bypass_actors` is skipped rather than failed: a caller without write access
+    to the ruleset cannot read it, so the scheduled run without `RULESET_TOKEN` would
+    always fail. A readable list that is wrong still fails.
+    """
+    if hidden_bypass_actors(data):
+        return []
+    actors = bypasses(data)
+    if not actors:
+        return [
+            "the tag ruleset lists no bypass actor, so no repository admin can create v* "
+            f"tags; add RepositoryRole {ADMIN_ROLE_ID} (Admin) with bypass_mode 'always'"
+        ]
+    problems = []
+    for actor in actors:
+        if (
+            actor.get("actor_type") == "RepositoryRole"
+            and actor.get("actor_id") == ADMIN_ROLE_ID
+        ):
+            mode = actor.get("bypass_mode") or "always"
+            if mode == "always":
+                continue
+            problems.append(
+                f"the tag ruleset lets RepositoryRole {ADMIN_ROLE_ID} bypass it with mode "
+                f"{mode!r}, not 'always'; set bypass_mode to 'always'"
+            )
+            continue
+        who = str(actor.get("actor_type") or "unknown actor")
+        if actor.get("actor_id") is not None:
+            who = f"{who} {actor['actor_id']}"
+        problems.append(
+            f"the tag ruleset lets {who} bypass v* tag creation, not only repository "
+            f"admins; bypass_actors must name only RepositoryRole {ADMIN_ROLE_ID} "
+            "(Admin) with bypass_mode 'always'"
+        )
+    return problems
+
+
+def compare_tag(data):
+    """Every way the tag ruleset stops restricting v* tag creation to admins, as messages."""
+    messages = []
+    target = data.get("target")
+    if target != "tag":
+        messages.append(
+            f"the tag ruleset targets {target!r}, not 'tag', so it does not restrict tag "
+            "creation; target must be 'tag'"
+        )
+    enforcement = data.get("enforcement")
+    if enforcement != "active":
+        messages.append(
+            f"the tag ruleset is {enforcement!r}, not 'active', so it is not enforced and "
+            "v* tag creation is unrestricted"
+        )
+    include, exclude = ref_conditions(data)
+    if include is None:
+        messages.append(
+            "the tag ruleset has no ref_name condition, so nothing shows it applies to v* "
+            "tags; include 'refs/tags/v*'"
+        )
+    else:
+        if not covers_version_tags(include):
+            messages.append(
+                f"the tag ruleset includes {include!r}, which does not cover v* tags such "
+                "as refs/tags/v1.2.3; include 'refs/tags/v*'"
+            )
+        if covers_version_tags(exclude):
+            messages.append(
+                f"the tag ruleset excludes v* tags ({exclude!r}), so they are not "
+                "restricted"
+            )
+    if not has_creation_rule(data):
+        messages.append(
+            "the tag ruleset has no creation rule, so anyone with write access can create "
+            "v* tags"
+        )
+    messages.extend(tag_bypass_problems(data))
     return messages
 
 
@@ -446,11 +581,19 @@ def main(argv=None):
         "--ruleset",
         type=int,
         default=DEFAULT_RULESET,
-        help=f"ruleset id (default: {DEFAULT_RULESET})",
+        help=f"branch ruleset id (default: {DEFAULT_RULESET})",
+    )
+    parser.add_argument(
+        "--tag-ruleset",
+        type=int,
+        default=TAG_RULESET,
+        help=f"tag ruleset id (default: {TAG_RULESET})",
     )
     args = parser.parse_args(argv)
 
     problems = []
+    notes = []
+    skipped_bypass = False
     if not args.repo:
         problems.append(
             "no repository: pass --repo owner/name, or set GITHUB_REPOSITORY, which a "
@@ -463,7 +606,18 @@ def main(argv=None):
             problems.append(problem)
         else:
             problems.extend(compare(data, expected_contexts()))
+        tag_data, problem = read_ruleset(args.repo, args.tag_ruleset, token)
+        if problem:
+            problems.append(f"tag ruleset {args.tag_ruleset}: {problem}")
+        else:
+            problems.extend(compare_tag(tag_data))
+            notice = tag_bypass_notice(tag_data)
+            if notice:
+                skipped_bypass = True
+                notes.append(f"tag ruleset {args.tag_ruleset}: {notice}")
 
+    for note in notes:
+        print(f"note: {note}")
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
@@ -476,6 +630,18 @@ def main(argv=None):
         "Actions) and a pull request before merging, is enforced, covers the default "
         "branch and has no bypass actor"
     )
+    if skipped_bypass:
+        print(
+            f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags and "
+            "covers v* tags with a creation rule; the admin-only bypass check was skipped "
+            "because bypass_actors was not readable"
+        )
+    else:
+        print(
+            f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags, covers "
+            "v* tags with a creation rule and lets only "
+            f"RepositoryRole {ADMIN_ROLE_ID} (Admin) bypass it"
+        )
     return 0
 
 

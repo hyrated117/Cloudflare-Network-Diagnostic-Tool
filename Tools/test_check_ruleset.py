@@ -26,6 +26,14 @@ failing) without a `Validate` run saying so:
   `refs/heads/main` and `~DEFAULT_BRANCH` itself still pass, so the rule is about coverage
   and not about one spelling, and a missing condition fails because nothing else confirms
   the ruleset applies to `main`;
+- the tag ruleset that restricts `refs/tags/v*` creation passes when it is active, targets
+  `tag`, covers version tags with a `creation` rule and lets only RepositoryRole 5 (Admin)
+  bypass it; a wrong target, an inactive enforcement, a missing condition or creation
+  rule, a narrowed include, an exclude of version tags, a missing admin bypass, a
+  non-admin bypass actor or a different `bypass_mode` each fail; a response without
+  `bypass_actors` does not fail the run, because GitHub hid the list and the scheduled run
+  has no `RULESET_TOKEN`, and it prints a note naming that token instead of reading the
+  hidden list as empty; a readable bypass list that is wrong still fails the run;
 - the required list really comes from `Tools/check-workflows.py`, so the comparison cannot
   drift onto a copy of the names;
 - a refused read names `Administration: read` and `RULESET_TOKEN`, because a workflow's
@@ -150,6 +158,33 @@ def ruleset(
     if target is not None:
         data["target"] = target
     data["bypass_actors"] = list(bypass_actors)
+    if conditions is not None:
+        data["conditions"] = copy.deepcopy(conditions)  # not the shared default
+    return data
+
+
+ADMIN_ACTOR = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+
+
+def tag_ruleset(
+    enforcement="active",
+    target="tag",
+    creation=True,
+    extra_rules=(),
+    bypass_actors=(ADMIN_ACTOR,),
+    conditions={"ref_name": {"exclude": [], "include": ["refs/tags/v*"]}},  # noqa: B006
+    omit_bypass=False,
+):
+    """A tag ruleset shaped like the API's, defaulting to a sound one."""
+    rules = []
+    if creation:
+        rules.append({"type": "creation"})
+    rules.extend(extra_rules)
+    data = {"id": check_ruleset.TAG_RULESET, "enforcement": enforcement, "rules": rules}
+    if target is not None:
+        data["target"] = target
+    if not omit_bypass:
+        data["bypass_actors"] = copy.deepcopy(list(bypass_actors))
     if conditions is not None:
         data["conditions"] = copy.deepcopy(conditions)  # not the shared default
     return data
@@ -582,6 +617,193 @@ class Compare(unittest.TestCase):
             code = check_ruleset.main(["--repo", ""])
         self.assertEqual(code, 1)
         self.assertIn("GITHUB_REPOSITORY", output.getvalue())
+
+
+class TagRuleset(unittest.TestCase):
+    def test_the_shipped_tag_ruleset_passes(self):
+        self.assertEqual(check_ruleset.compare_tag(tag_ruleset()), [])
+        self.assertEqual(check_ruleset.compare_tag(tag_ruleset(bypass_actors=[ADMIN_ACTOR])), [])
+
+    def test_an_unenforced_tag_ruleset_fails(self):
+        for enforcement in ("evaluate", "disabled", None):
+            with self.subTest(enforcement=enforcement):
+                problems = check_ruleset.compare_tag(tag_ruleset(enforcement=enforcement))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("not 'active'", problems[0])
+                self.assertIn("v* tag creation is unrestricted", problems[0])
+
+    def test_a_tag_ruleset_that_targets_branches_fails(self):
+        for target in ("branch", None):
+            with self.subTest(target=target):
+                problems = check_ruleset.compare_tag(tag_ruleset(target=target))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"targets {target!r}, not 'tag'", problems[0])
+
+    def test_a_missing_creation_rule_fails(self):
+        problems = check_ruleset.compare_tag(tag_ruleset(creation=False))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no creation rule", problems[0])
+
+    def test_other_tag_rules_may_still_be_present(self):
+        extra = [{"type": "deletion"}]
+        self.assertEqual(check_ruleset.compare_tag(tag_ruleset(extra_rules=extra)), [])
+
+    def test_a_wider_include_still_covers_version_tags(self):
+        for pattern in ("refs/tags/v*", "refs/tags/*", "~ALL"):
+            with self.subTest(pattern=pattern):
+                conditions = {"ref_name": {"exclude": [], "include": [pattern]}}
+                self.assertEqual(
+                    check_ruleset.compare_tag(tag_ruleset(conditions=conditions)), []
+                )
+
+    def test_a_narrowed_include_fails(self):
+        conditions = {"ref_name": {"exclude": [], "include": ["refs/tags/release-*"]}}
+        problems = check_ruleset.compare_tag(tag_ruleset(conditions=conditions))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("does not cover v* tags", problems[0])
+
+    def test_a_missing_tag_condition_fails(self):
+        problems = check_ruleset.compare_tag(tag_ruleset(conditions=None))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no ref_name condition", problems[0])
+
+    def test_excluding_version_tags_fails(self):
+        conditions = {"ref_name": {"exclude": ["refs/tags/v1.*"], "include": ["refs/tags/v*"]}}
+        problems = check_ruleset.compare_tag(tag_ruleset(conditions=conditions))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("excludes v* tags", problems[0])
+
+    def test_an_unrelated_exclude_still_passes(self):
+        conditions = {
+            "ref_name": {
+                "exclude": ["refs/tags/nightly-*"],
+                "include": ["refs/tags/v*"],
+            }
+        }
+        self.assertEqual(check_ruleset.compare_tag(tag_ruleset(conditions=conditions)), [])
+
+    def test_a_missing_admin_bypass_fails(self):
+        problems = check_ruleset.compare_tag(tag_ruleset(bypass_actors=()))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("lists no bypass actor", problems[0])
+        self.assertIn("RepositoryRole 5", problems[0])
+
+    def test_a_hidden_bypass_list_is_skipped_and_names_the_token(self):
+        data = tag_ruleset(omit_bypass=True)
+        self.assertTrue(check_ruleset.hidden_bypass_actors(data))
+        self.assertEqual(check_ruleset.compare_tag(data), [])
+        notice = check_ruleset.tag_bypass_notice(data)
+        self.assertIn("leaves out bypass_actors", notice)
+        self.assertIn("skipped", notice)
+        self.assertIn("Administration: write", notice)
+        self.assertIn("RULESET_TOKEN", notice)
+        self.assertEqual(check_ruleset.tag_bypass_notice(tag_ruleset()), "")
+
+    def test_another_bypass_actor_fails(self):
+        actors = [
+            {"actor_id": 42, "actor_type": "Team", "bypass_mode": "always"},
+            {"actor_id": 15368, "actor_type": "Integration", "bypass_mode": "always"},
+            {"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"},
+            {"actor_id": 4, "actor_type": "RepositoryRole", "bypass_mode": "always"},
+        ]
+        for actor in actors:
+            with self.subTest(actor=actor):
+                problems = check_ruleset.compare_tag(
+                    tag_ruleset(bypass_actors=[ADMIN_ACTOR, actor])
+                )
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(str(actor["actor_type"]), problems[0])
+                self.assertIn("not only repository admins", problems[0])
+
+    def test_an_admin_with_another_bypass_mode_fails(self):
+        actor = {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "exempt"}
+        problems = check_ruleset.compare_tag(tag_ruleset(bypass_actors=[actor]))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("RepositoryRole 5", problems[0])
+        self.assertIn("not 'always'", problems[0])
+
+
+class Main(unittest.TestCase):
+    def run_main(self, fake, argv=None):
+        output = io.StringIO()
+        with mock.patch.object(check_ruleset, "read_ruleset", side_effect=fake):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                code = check_ruleset.main(["--repo", "owner/name"] + (argv or []))
+        return code, output.getvalue()
+
+    def test_the_audit_checks_both_rulesets(self):
+        calls = []
+
+        def fake(repo, ruleset_id, token=None):
+            calls.append(ruleset_id)
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(), None
+            return ruleset(), None
+
+        code, output = self.run_main(fake)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(calls, [check_ruleset.DEFAULT_RULESET, check_ruleset.TAG_RULESET])
+        self.assertIn(f"ok tag ruleset {check_ruleset.TAG_RULESET}", output)
+        self.assertIn("RepositoryRole 5 (Admin)", output)
+
+    def test_a_tag_ruleset_failure_fails_the_run(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(enforcement="disabled"), None
+            return ruleset(), None
+
+        code, output = self.run_main(fake)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: the tag ruleset is 'disabled'", output)
+
+    def test_the_tag_ruleset_id_can_be_overridden(self):
+        calls = []
+
+        def fake(repo, ruleset_id, token=None):
+            calls.append(ruleset_id)
+            if ruleset_id == 42:
+                return tag_ruleset(), None
+            return ruleset(), None
+
+        code, _ = self.run_main(fake, ["--tag-ruleset", "42"])
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [check_ruleset.DEFAULT_RULESET, 42])
+
+    def test_a_tag_ruleset_read_error_names_the_tag_ruleset(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return None, "HTTP 404 reading the ruleset: Not Found"
+            return ruleset(), None
+
+        code, output = self.run_main(fake)
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"tag ruleset {check_ruleset.TAG_RULESET}: HTTP 404", output)
+
+    def test_a_hidden_bypass_list_does_not_fail_the_run(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(omit_bypass=True), None
+            return ruleset(), None
+
+        code, output = self.run_main(fake)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"note: tag ruleset {check_ruleset.TAG_RULESET}:", output)
+        self.assertIn("leaves out bypass_actors", output)
+        self.assertIn("RULESET_TOKEN", output)
+        self.assertIn("admin-only bypass check was skipped", output)
+        self.assertNotIn("lets only RepositoryRole 5 (Admin) bypass it", output)
+        self.assertNotIn("FAIL:", output)
+
+    def test_a_readable_wrong_bypass_list_still_fails_the_run(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(bypass_actors=()), None
+            return ruleset(), None
+
+        code, output = self.run_main(fake)
+        self.assertEqual(code, 1, output)
+        self.assertIn("FAIL: the tag ruleset lists no bypass actor", output)
+        self.assertNotIn("note:", output)
 
 
 if __name__ == "__main__":

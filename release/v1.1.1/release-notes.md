@@ -51,8 +51,9 @@ require a macOS verification run.
 ### Changed
 
 - **Version tags are restricted and must be on `main`.** A GitHub tag ruleset allows only
-  repository admins to create tags matching `refs/tags/v*`. `release.yml` verifies that
-  the tagged commit is on `main` before it builds or publishes a release.
+  repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that
+  the tag ruleset stays active and lets only repository admins bypass it. `release.yml`
+  verifies that the tagged commit is on `main` before it builds or publishes a release.
 - **npm and PyPI publishing use trusted publishing.** The `publish` job in
   `.github/workflows/release.yml` now uses the job's GitHub OIDC token instead of the
   `NPM_TOKEN` and `PYPI_API_TOKEN` secrets. The job requests `id-token: write`, uses Node

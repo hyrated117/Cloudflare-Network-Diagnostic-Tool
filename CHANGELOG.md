@@ -51,6 +51,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - A GitHub tag ruleset now allows only repository admins to create tags matching
   `refs/tags/v*`. `release.yml` now verifies that the tagged commit is on `main` before
   it builds or publishes, so a tag on another branch cannot publish.
+- The ruleset audit now also checks the tag ruleset that restricts `refs/tags/v*`
+  creation: it must stay active, keep its `creation` rule for version tags, and let only
+  repository admins bypass it. When GitHub hides `bypass_actors` because no token with
+  ruleset write access is stored as `RULESET_TOKEN`, the audit skips only that bypass
+  check with a note, so the scheduled run stays green; a readable list that is wrong still
+  fails. `Tools/test_check_ruleset.py` pins each case offline.
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
   The job has `id-token: write`, runs Node 24 with the package cache off, and installs
   `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.

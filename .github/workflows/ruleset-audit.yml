@@ -5,18 +5,25 @@ name: Ruleset audit
 # — or replaced by a name no workflow reports — leaves every check in this repository
 # green and the merge button back. Nothing in the tree can notice that, so this run asks
 # the API and compares the answer with the checks `main` pins in Tools/check-workflows.py:
-# REQUIRED_CONTEXTS, plus the pin review, whose name REVIEW_CHECK holds there.
+# REQUIRED_CONTEXTS, plus the pin review, whose name REVIEW_CHECK holds there. The same run
+# checks tag ruleset 30606961, which restricts `refs/tags/v*` creation to repository admins:
+# it must stay active, carry a creation rule for version tags and name only the admin role
+# as a bypass actor.
 #
 # Scheduled rather than a job in ci.yml for the same reason as the pin audit: the question
 # is about GitHub's stored state, not about the commit under test, and asking it on every
 # pull request would put a network call inside required checks, where one failed lookup
 # would block a merge. Off the hour because GitHub starts scheduled runs late under load.
 #
-# No secret is needed while this repository is public: the ruleset endpoint answers an
-# unauthenticated request, and `GITHUB_TOKEN` is passed only to lift the 60-an-hour
-# unauthenticated quota. A private repository would need Administration: read, which a
-# workflow's `permissions:` cannot grant — `administration` is not one of its keys — so it
-# would have to come from a fine-grained token stored as `RULESET_TOKEN`.
+# The branch ruleset endpoint answers an unauthenticated request for this public
+# repository, and `GITHUB_TOKEN` is passed only to lift the 60-an-hour quota. The tag
+# audit's `bypass_actors` list is returned only with write access to the ruleset, so
+# `RULESET_TOKEN` is passed when the repository stores one; without it the audit skips the
+# admin-only bypass check with a note naming that token, so the scheduled run stays green.
+# A readable bypass list that is wrong still fails. A private repository would also need
+# Administration: read,
+# which a workflow's `permissions:` cannot grant — `administration` is not one of its keys
+# — so it would have to come from a fine-grained token stored as `RULESET_TOKEN`.
 # Tools/check-ruleset.py prints that in the message for a refused read instead of blaming
 # the ruleset for not existing.
 #
@@ -179,6 +186,7 @@ jobs:
       - name: Compare the ruleset with REQUIRED_CONTEXTS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RULESET_TOKEN: ${{ secrets.RULESET_TOKEN }}
         run: |
           set -o pipefail
           python3 Tools/check-ruleset.py 2>&1 | tee ruleset-audit.log

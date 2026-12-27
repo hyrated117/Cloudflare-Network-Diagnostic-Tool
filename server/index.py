@@ -87,9 +87,9 @@ DNSSEC_BOGUS = "DNSSEC validation failed"
 # The connect, status line, headers and body, after the name is resolved; see
 # read_with_deadline() and docs/Modules.md.
 DOH_TIMEOUT_SECONDS = 5
-# On Windows a socket timeout during the TLS handshake can raise another error type before
-# the guard timer fires. While the handshake runs, anything within this many seconds of the
-# deadline counts as the timeout; once it is done, only a passed deadline does.
+# A socket timeout during the TLS handshake can raise another error type before the guard
+# timer fires. While the handshake runs, anything within this many seconds of the deadline
+# counts as the timeout; once it is done, only a passed deadline does.
 DOH_DEADLINE_GRACE_SECONDS = 0.5
 # A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
 # `http.client` error quotes) stays one short line.
@@ -1568,10 +1568,10 @@ class DiagnosticServer:
             # off mid-read, a read that outlived the deadline — on a 200 or on an error
             # status, which used to escape the handler and end the session — or a URL the
             # stdlib cannot encode. Node reports each as a tool result, so this must too.
-            # A socket timeout during the TLS handshake on Windows can raise ssl.SSLError
-            # or OSError rather than socket.timeout, and the guard timer may not have
-            # fired yet. Only the handshake gets the grace window; after it, only a passed
-            # deadline turns another error into the timeout message.
+            # A socket timeout during the TLS handshake can raise ssl.SSLError or OSError
+            # rather than socket.timeout, and the guard timer may not have fired yet. Only
+            # the handshake gets the grace window; after it, only a passed deadline turns
+            # another error into the timeout message.
             grace = DOH_DEADLINE_GRACE_SECONDS if getattr(connection, "tls_handshake", False) else 0
             timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or guard.remaining() <= grace
             if timed_out:

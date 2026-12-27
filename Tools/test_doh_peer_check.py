@@ -24,10 +24,12 @@ before the request is written. What this file pins:
 - the fixture origin switch grants nothing unless `CNDT_ENV=test` is also set, on both
   servers;
 - the deadline still bounds the header phase and an error status's body, and keeps the
-  shared timeout message rather than the generic one; a Windows TLS handshake error inside
-  the half-second grace window keeps that message too, while the same error earlier or
-  after the handshake is not called a timeout, and a body cut short or finished before the
+  shared timeout message rather than the generic one; a TLS handshake error inside the
+  half-second grace window keeps that message too, while the same error earlier or after
+  the handshake is not called a timeout, and a body cut short or finished before the
   deadline is not called a timeout;
+- a real handshake clears `tls_handshake`, so a later error near the deadline is
+  `Request failed`, not the timeout message;
 - a real loopback TLS listener that accepts TCP and stays silent is cut at the deadline
   with the same timeout message, so the handshake timeout path itself is exercised and
   not only a fake connection raising `ssl.SSLError`.
@@ -772,6 +774,70 @@ def check_post_handshake_error_deadline(module, port):
     )
 
 
+def check_post_handshake_reset(module, port):
+    """A real successful handshake clears tls_handshake, so a later error is not a timeout.
+
+    The fake connection in `check_post_handshake_error_deadline` has no `tls_handshake`
+    attribute, so it cannot catch a missing reset. This check runs the real
+    `CheckedHTTPSConnection.connect` with only `wrap_socket` stubbed, then raises `OSError`
+    0.4 seconds before the deadline and expects the generic message.
+    """
+    seen = {}
+
+    class FakeContext:
+        verify_mode = ssl.CERT_NONE
+        check_hostname = False
+
+        def wrap_socket(self, sock, server_hostname=None):
+            seen["handshake_flag"] = seen["connection"].tls_handshake
+            sock.close()
+            return FakeSock()
+
+    class StubConnection(module.CheckedHTTPSConnection):
+        def __init__(self, host, port, timeout=None):
+            super().__init__(host, port, timeout=timeout, context=FakeContext())
+            seen["connection"] = self
+
+        def request(self, method, target, headers=None):
+            # Simulate the race: the timer has not fired, but the clock has moved.
+            self.guard.expires = time.monotonic() + 0.4
+            raise OSError("connection reset by peer")
+
+    original = module.CheckedHTTPSConnection
+    module.CheckedHTTPSConnection = StubConnection
+    try:
+        with with_origin(f"https://127.0.0.1:{port}"):
+            _elapsed, error, result = timed(module, f"https://127.0.0.1:{port}/host")
+    finally:
+        module.CheckedHTTPSConnection = original
+    expect(
+        error is None,
+        "a real handshake then a post-handshake error is a tool result, not an exception",
+        repr(error),
+    )
+    result = result or {}
+    expect(
+        result.get("status") == "error",
+        "a real handshake then a post-handshake error is an error result",
+        json.dumps(result)[:200],
+    )
+    expect(
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "a post-handshake error after a real handshake is not called a timeout",
+        repr(result.get("error")),
+    )
+    expect(
+        seen.get("handshake_flag") is True,
+        "the real connect sets tls_handshake before wrap_socket",
+        repr(seen.get("handshake_flag")),
+    )
+    expect(
+        getattr(seen.get("connection"), "tls_handshake", None) is False,
+        "a successful handshake resets tls_handshake to False",
+        repr(getattr(seen.get("connection"), "tls_handshake", None)),
+    )
+
+
 def check_doh_test_origin_requires_test_env(module, port, fixture):
     """The origin switch grants nothing unless CNDT_ENV=test is also set."""
     before = len(fixture.hits)
@@ -942,6 +1008,7 @@ def main():
         check_incomplete_body_deadline(module, port)
         check_complete_body_deadline(module, port)
         check_post_handshake_error_deadline(module, port)
+        check_post_handshake_reset(module, port)
         check_doh_test_origin_requires_test_env(module, port, fixture)
         check_doh_test_origin_allowed_in_test_env(module, port, fixture)
         check_node_test_origin_gate(module, port, fixture)

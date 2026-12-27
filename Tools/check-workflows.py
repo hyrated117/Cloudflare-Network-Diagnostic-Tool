@@ -8197,8 +8197,7 @@ RECHECKS = {
             "re-runs the read on Windows, where the fault was, since the suite runs on Linux"
         ),
         "test_doh_peer_check.py": (
-            "re-runs the TLS handshake timeout path on Windows, where the race "
-            "occurs, since the suite runs on Linux"
+            "runs the DoH peer check on Windows too, since the suite runs on Linux"
         ),
     },
 }

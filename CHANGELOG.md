@@ -35,6 +35,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `Tools/check-pr-runs.py` now judges each open pull request head's `github-actions` check
+  runs against the checks `main` requires, and names missing, failed and pending checks
+  plus approval holds on a fork; workflow runs explain the holds. The grace starts at the
+  push or first sighting of the head, read from its workflow runs or check runs, and falls
+  back to its earliest check suite, then the pull request creation time, when no run or
+  check time can be read; the commit date is never used.
+  `.github/workflows/main-health-audit.yml` matches this wording in the pull-request issue
+  title, body, comments and drill line, and `Tools/run-tests.py` describes the same
+  behavior. `Tools/test_check_pr_runs.py` and `Tools/test_check_workflows.py` pin the
+  behavior and step name.
 
 ## [1.1.1] - 2026-12-24
 

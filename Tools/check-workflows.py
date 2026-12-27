@@ -8200,6 +8200,10 @@ RECHECKS = {
             "re-runs the TLS handshake timeout path on Windows, where the race "
             "occurs, since the suite runs on Linux"
         ),
+        "test_mcp_sdk.py": (
+            "re-runs the real MCP SDK test on Windows, where npm and the servers run "
+            "through cmd shims, since the suite runs on Linux"
+        ),
         "test_mcp_sdk_selftest.py": (
             "re-runs the self-test on Windows, where its fake node and npm commands "
             "are .cmd shims, since the suite runs on Linux"

@@ -244,15 +244,25 @@ jobs:
           if [ "${{ inputs.simulate_failure }}" = 'true' ]; then
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
-          # The helper replaces the body only when this run is newest, reading the run
-          # named by the opening sentence. An older run that finishes late leaves a newer
-          # report alone, and the closer reads only bot-authored comments.
+          # The quoted lines are the findings, so the body is replaced only when they
+          # differ from the open body. A set that did not change posts one short comment
+          # naming this run, so the closer still sees that a newer run reported and the
+          # body that already names the set stays as it is. The helper replaces the body
+          # only when this run is newest, reading the run named by the opening sentence.
+          # An older run that finishes late leaves a newer report alone, and the closer
+          # reads only bot-authored comments.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -z "$number" ]; then
             gh issue create --title "$AUDIT_ISSUE" --body-file verify-release-audit-issue.md
           elif [ -f Tools/issue-newest.py ]; then
-            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file verify-release-audit-issue.md
+            findings=$(sed -n 's/^    //p' verify-release-audit-issue.md)
+            open=$(gh issue view "$number" --json body --jq '.body' | sed -n 's/^    //p')
+            if [ "$open" != "$findings" ]; then
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file verify-release-audit-issue.md
+            else
+              gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+            fi
           else
             echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"
           fi

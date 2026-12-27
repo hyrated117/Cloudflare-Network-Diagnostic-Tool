@@ -989,20 +989,24 @@ that merge, since its first run comes at its first honoured slot, not at the mer
 keeps the same token, timeout, issue and `simulate_failure` drill as the pin and ruleset
 audits, and the same push-to-`main` trigger, but every audit here replaces the body of its
 issue instead of commenting on it: a comment per run would stack over a body that already
-names the same failing checks, so the body always reads as the current state, leaving only
-a passing run's close as a comment. The three that run daily used to keep their comments as
+names the same failing checks, so the body reads as the current state, leaving only a
+passing run's close as a comment. The three that run daily used to keep their comments as
 the record of how long a fault lasted, and that record is now the edit history of one body
 plus the drill issues, because a second finding filed as a comment sat below a body that
-named only the first. The pin, ruleset, verify-release and main-health reporters replace
-the body on every newer failure, even when the findings match: the body names the run that
-wrote it, and the closer reads that run id, so skipping the edit would leave an older run
-id in the body and let a delayed passing run close the issue over a newer failure.
-`Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS` entry, holds
-each reporter to it and fails the other one, and rejects a report whose body refresh sits
-inside an `if [ "$open" != "$<name>" ]; then` comparison guard such as the pinned
-`ISSUE_BODY_DIFFERS` line or the deadline and pull-request `$list` comparison, though an
-otherwise different comparison is not detected; none should drift into the other's way
-of writing without a test saying so.
+named only the first. The pin, ruleset and verify-release reporters compare the lines
+their body quotes with the open body's own, and rewrite the body only when the two differ;
+main-health's deadline and pull-request steps compare the bullets they compose with the
+open body's. A set that did not change posts one short comment naming its run, so a later
+pass can see a newer report and leaves the issue open instead of closing over it.
+Main-health's failure reporter and dispatcher step replace the body on every newer
+failure instead. `Tools/check-workflows.py` names the form in each audit's
+`SCHEDULED_AUDITS` entry, holds each reporter to it and fails the other one; it holds a
+body reporter's rewrite inside the `if [ "$open" != "$<name>" ]; then` comparison, allows
+the pinned run-id comment only in that comparison's else branch and requires it there,
+and fails a comment outside it. `Tools/test_check_workflows.py` covers the outside,
+inside-rewrite and missing-comment cases. Main-health's closers read the body and the
+comments `github-actions[bot]` wrote, so a repeat comment advances the newest run they
+see.
 `Tools/test_check_main_health.py` pins the audit itself offline.
 
 `.github/workflows/pin-review.yml` runs the same audit on a pull request that changes a

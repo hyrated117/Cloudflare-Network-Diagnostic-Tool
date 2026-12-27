@@ -460,8 +460,8 @@ jobs:
           # fixed. pipefail makes that failure the step's own.
           set -o pipefail
           # A pass proves only its own checkout. The helper closes an issue only when this
-          # run is newest, reading the opening sentence of the body. A read that fails stops
-          # the step, because an issue this step cannot read is not one it may close.
+          # run is newest, reading the body and bot-authored comments. A read that fails
+          # stops the step, because an issue this step cannot read is not one it may close.
           run_id=${{ github.run_id }}
           # A staged deadline log judged nothing either, so this step closes nothing at all:
           # the real audit issue and the deadline issue both stay as they are, and the next
@@ -504,7 +504,7 @@ jobs:
                 comment=$(printf 'The main health audit was drilled with simulate_partial on run %s. No check was judged, so nothing is known to be green on main: the sentence below is the one a passing run prints when required checks were still pending or missing inside the thirty-minute grace window.\n\n%s' "$run_url" "$comment")
               fi
             fi
-            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "$comment"
+            python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "$comment"
           fi
           # A drill's issue is closed by the drill that follows it; a real pass closes one a
           # failure drill left behind, so a dispatch that asked for a failure and was never
@@ -514,7 +514,7 @@ jobs:
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
             number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "A drill's issue is closed by the next passing run: the main health audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one."
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by the next passing run: the main health audit passed on run $run_url, and the drill that filed this asked for a failure rather than finding one."
             fi
           fi
 
@@ -579,23 +579,31 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$escalated" ]; then
-            # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition the deadline exists to stop. The body is replaced on
-            # every run that reaches here, even when its bullets match, because the opening
-            # sentence names the run that wrote it and the closer reads that run id. A
-            # closed issue is a streak that cleared, so the next one files a fresh issue.
+            # One issue, not one per run, and no body rewrite when the set did not change:
+            # the body is rewritten when the bullets it carries differ, and an unchanged
+            # set posts one short comment naming this run, so the closer can see that a
+            # newer run reported. A closed issue is a streak that cleared, so the next one
+            # files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
             body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.' "$run_url" "$list" "$run_url")
             if [ -z "$number" ]; then
               gh issue create --title "$DEADLINE_ISSUE" --body "$body"
             else
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
+              # `grep` exits nonzero over a body that carries no bullet, and that is a body
+              # to replace rather than a read to fail: `set -o errexit` would end the step
+              # there and leave the stale set in place.
+              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
+              if [ "$open" != "$list" ]; then
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
+              else
+                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+              fi
             fi
           elif [ -n "$number" ]; then
             if [ "$walk" = 'incomplete' ]; then
               echo "::notice::the streak walk stopped short on this run, so no escalation line here is not a clear: the deadline issue stays open for a run that can date the streak"
             else
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit on run $run_url no longer finds a non-required check red past its deadline, so this issue closes. Another one that reaches the deadline files a new issue."
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The main health audit on run $run_url no longer finds a non-required check red past its deadline, so this issue closes. Another one that reaches the deadline files a new issue."
             fi
           fi
           # A drill's issue is closed by the next successful run that is not a drill, so one
@@ -605,7 +613,7 @@ jobs:
             DEADLINE_ISSUE="$DEADLINE_DRILL_ISSUE"
             number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DEADLINE_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the deadline step for real, and the drill that filed this asked for an escalation rather than finding one. No check was judged by that drill."
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the deadline step for real, and the drill that filed this asked for an escalation rather than finding one. No check was judged by that drill."
             fi
           fi
 
@@ -680,11 +688,11 @@ jobs:
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ -n "$stalled" ]; then
-            # One issue, not one per run, and no comment on an open one: a comment per run
-            # would be the repetition this issue exists to stop. The body is replaced on
-            # every run that reaches here, even when its bullets match, because the opening
-            # sentence names the run that wrote it and the closer reads that run id. A
-            # closed issue is a set that cleared, so the next one files a fresh issue.
+            # One issue, not one per run, and no body rewrite when the set did not change:
+            # the body is rewritten when the bullets it carries differ, and an unchanged
+            # set posts one short comment naming this run, so the closer can see that a
+            # newer run reported. A closed issue is a set that cleared, so the next one
+            # files a fresh issue.
             list=$(printf '%s\n' "$stalled" | sed 's/^stalled: /- /')
             # A staged finding judged nothing, so the sentence saying so goes first; the
             # body is otherwise the one a real finding files, which is what the drill is
@@ -702,16 +710,24 @@ jobs:
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
+              # `grep` exits nonzero over a body that carries no bullet, and that is a body
+              # to replace rather than a read to fail: `set -o errexit` would end the step
+              # there and leave the stale set in place.
+              open=$(gh issue view "$number" --json body --jq '.body' | grep '^- ' || true)
+              if [ "$open" != "$list" ]; then
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
+              else
+                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+              fi
             fi
           elif [ -n "$number" ]; then
             if [ "$state" = 'incomplete' ]; then
               echo "::notice::a read could not answer on this run, so no stalled head here is not a clear: the pull-request issue stays open for a run that can judge every head"
             else
               if [ "$drilled" = 'true' ]; then
-                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit was drilled with simulate_pr_clear on run $run_url: the stalled line it staged was cleared, so the drill's issue closes. No head of any pull request was read by that drill."
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The main health audit was drilled with simulate_pr_clear on run $run_url: the stalled line it staged was cleared, so the drill's issue closes. No head of any pull request was read by that drill."
               else
-                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit on run $run_url found no open pull request that is missing a run of ci.yml or pin-review.yml or waiting on an approval, so this issue closes. Another one that appears files a new issue."
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "The main health audit on run $run_url found no open pull request that is missing a run of ci.yml or pin-review.yml or waiting on an approval, so this issue closes. Another one that appears files a new issue."
               fi
             fi
           fi
@@ -722,7 +738,7 @@ jobs:
             PR_RUNS_ISSUE="$PR_RUNS_DRILL_ISSUE"
             number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$PR_RUNS_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the pull requests for real, and the drill that filed this staged a finding rather than reading one. No head was read by that drill."
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by the next successful run that is not a drill: the main health audit on run $run_url read the pull requests for real, and the drill that filed this staged a finding rather than reading one. No head was read by that drill."
             fi
           fi
 
@@ -818,8 +834,9 @@ jobs:
           set -o pipefail
           run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # The same guard the closer makes: the plan's edit or close happens only when no
-          # newer run has written on the issue. The helper reads the opening sentence and
-          # ignores comments, so a participant cannot veto replacing or closing the issue.
+          # newer run has written on the issue. The helper reads the opening sentence for an
+          # edit and the body plus bot-authored comments for a close, so a participant's
+          # comment cannot steer either.
           run_id=${{ github.run_id }}
           # A checkout that failed leaves no tree, so it leaves no script, and the call
           # below would die with a shell error that names no fault. The audit's own issue
@@ -863,7 +880,7 @@ jobs:
               ;;
             close)
               if [ -n "$number" ]; then
-                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment-file dispatcher-issue-comment.md
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment-file dispatcher-issue-comment.md
               fi
               ;;
             keep)
@@ -886,6 +903,6 @@ jobs:
             DISPATCH_ISSUE="$DISPATCH_DRILL_ISSUE"
             number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$DISPATCH_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
             if [ -n "$number" ]; then
-              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment-file dispatcher-issue-cleanup.md
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment-file dispatcher-issue-cleanup.md
             fi
           fi

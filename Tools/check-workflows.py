@@ -229,10 +229,11 @@ value authorises different requests, or none — and a step guarded by `if: fail
 both open and refresh the issue, so the first failure is filed and later ones are
 reported on the same issue rather than a new one each — by a comment, or by replacing the
 body, which is what every audit here does and what its entry's `refresh` names. A body
-reporter must replace the body on every newer failure, even when the findings match: the
-opening line names the run that wrote it, and the closer reads that run id, so skipping
-the edit leaves an older run id in the body and lets a delayed passing run close the issue
-over a newer failure — and a step
+reporter compares the open body's findings with this run's and replaces the body only
+when they differ, with the replacement inside the branch that comparison opens; the
+comparison's else branch posts one pinned run-id comment so an unchanged failure still
+names its run, and that is the only comment the step may post. Any other comment, or a
+comparison whose else branch lacks it, fails — and a step
 guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
@@ -1412,9 +1413,6 @@ SCHEDULED_AUDITS = (
         # finishes late cannot take a newer report away. Every step of this audit that
         # closes an issue reads it the same way.
         "newest": True,
-        # Main-health reads the body's opening sentence only: its quoted details can
-        # contain other run URLs, and comments must not veto an update or a close.
-        "newest_source": "body",
         # Every step that rewrites an open body keeps the newest report too: the health
         # reporter, the deadline escalation, the pull-request issue and the dispatcher.
         "newest_reporter": True,
@@ -1781,30 +1779,94 @@ ISSUE_CAP_LINES = (
     "fi",
 )
 # An open body that is replaced names the findings of the run that replaced it, and the
-# opening line carries that run's URL. Every newer failure must replace the body, even
-# when the findings match, because the body names the run that wrote it and the closer
-# reads that run id: a comparison that skips the edit leaves an older run id in the body
-# and lets a delayed passing run close the issue over a newer failure.
+# opening line carries that run's URL. A comparison of the open body's findings with this
+# run's rewrites the body only when the two differ, with the rewrite inside the branch the
+# comparison opens rather than beside it. The comparison's else branch posts one pinned
+# comment naming the run, and that is the only comment the step may post: the closer reads
+# the newest run id the issue's body and comments name, so an unchanged failure that wrote
+# nothing would leave a later pass blind to it.
 ISSUE_BODY_READ = "body=$(gh issue view \"$number\" --json body --jq '.body')"
 ISSUE_OPEN_BODY = "open=$(printf '%s\\n' \"$body\" | sed -n 's/^    //p')"
 ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
+# The comparison the deadline and pull-request steps make against the bullets their own
+# body carries, rather than the quoted lines the three scheduled audits compare.
+ISSUE_LIST_DIFFERS = 'if [ "$open" != "$list" ]; then'
+# A failure whose findings match the open body rewrites nothing, so the closer would know
+# no newer run reported and could close over that report. The comparison's else branch
+# posts this one short comment naming the run instead, and nowhere else: inside the branch
+# that rewrites the body, or beside the comparison, it would post on every failing run over
+# a body that already names the same set.
+ISSUE_REPEAT_COMMENT = (
+    'gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."'
+)
 # Any comparison of the open body's bullets with this run's list that wraps the body
 # edit skips the refresh when the two match: `$open` against `$findings`, `$list` or
 # another shell variable. An equivalent comparison written another way can pass, but
-# every newer failure must still replace the body so the stored run id advances.
+# every newer failure must still record its run id, by replacing the body or by posting
+# the pinned comment in the comparison's else branch.
 ISSUE_REFRESH_COMPARISON = re.compile(
     r'if \[ "\$open" != "\$[A-Za-z_][A-Za-z0-9_]*" \]; then'
 )
 
 
-def skips_body_update(script, edit_form):
-    """Whether a comparison of the open body's bullets wraps `edit_form`."""
+def edit_body_comparisons(script, edit_form):
+    """`(line, offset)` comparison lines that wrap `edit_form`, in written order."""
+    found = []
     for match in ISSUE_REFRESH_COMPARISON.finditer(script):
         line_start = script.rfind("\n", 0, match.start()) + 1
         body = branch_body(script[line_start:], match.group(0))
         if body is not None and edit_form in body:
-            return True
-    return False
+            found.append((match.group(0), match.start()))
+    return found
+
+
+def skips_body_update(script, edit_form):
+    """Whether a comparison of the open body's bullets wraps `edit_form`."""
+    return bool(edit_body_comparisons(script, edit_form))
+
+
+def branch_else_at(script, at):
+    """The lines of the else branch of the `if` at offset `at`, or None.
+
+    A repeated unchanged failure writes no body, so the comparison's else branch posts
+    one short comment naming the run. That comment is allowed there and nowhere else:
+    inside the branch that rewrites the body, or beside the comparison, it would post on
+    a run whose findings differ and add one comment per run over a body that already
+    names the set. None when the `if` has no else, or is not closed.
+    """
+    if at < 0:
+        return None
+    start = script.rfind("\n", 0, at) + 1
+    lines = script[start:].splitlines(keepends=True)
+    if not lines:
+        return None
+    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+    for index, line in enumerate(lines[1:], start=1):
+        if re.match(r"^" + re.escape(indent) + r"else\b", line):
+            for end in range(index + 1, len(lines)):
+                if re.match(r"^" + re.escape(indent) + r"fi\b", lines[end]):
+                    return "".join(lines[index + 1 : end])
+            return "".join(lines[index + 1 :])
+        if re.match(r"^" + re.escape(indent) + r"fi\b", line):
+            return None
+    return None
+
+
+def branch_else(script, marker):
+    """The lines of the else branch of the `if` that `marker` opens, or None."""
+    return branch_else_at(script, script.find(marker))
+
+
+def repeat_comment_only_in_else(script, comparison, at=None):
+    """Whether `script` posts the pinned run-id comment only in `comparison`'s else."""
+    if comparison is None:
+        return False
+    else_body = branch_else_at(script, script.find(comparison) if at is None else at)
+    return (
+        else_body is not None
+        and ISSUE_REPEAT_COMMENT in else_body
+        and script.count("issue comment") == else_body.count("issue comment")
+    )
 
 
 def branch_bodies(script, marker):
@@ -5474,7 +5536,7 @@ def check_dispatcher_issue(label, data, sources=None):
             f"directly instead of through {ISSUE_GUARD_SCRIPT}, so an older audit can "
             "close a newer stall finding"
         )
-    if not issue_guard_call(reporter, "body", "close"):
+    if not issue_guard_call(reporter, "body-comments", "close"):
         fail(
             f"{label}: the step that reports a stopped dispatcher does not close through "
             f"the pinned {ISSUE_GUARD_SCRIPT} call, so it cannot keep a newer stall finding"
@@ -6033,10 +6095,12 @@ past 65,536 characters is refused with a 422 that files nothing.
     trying to show, and `comment` stays an accepted form for an audit that has to keep
     each run's own words. Each audit must carry its own form and none of the other, so
     neither drifts into the other's way of writing without a case saying so. A body
-    reporter must replace the body on every newer failure, even when the findings match:
-    the opening line names the run that wrote it, and the closer reads that run id, so a
-    comparison that skips the edit leaves an older run id in the body and lets a delayed
-    passing run close the issue over a newer failure.
+    reporter compares the open body's findings with this run's and replaces the body only
+    when they differ, with the replacement inside the branch the comparison opens. The
+    comparison's else branch posts one pinned comment naming the run, and that is the only
+    comment the step may post: a repeated unchanged failure that wrote nothing would leave
+    a later pass blind to it, while a comment beside the comparison or inside the rewrite
+    branch would add one per run over a body that already names the set.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -6197,9 +6261,36 @@ past 65,536 characters is refused with a 422 that files nothing.
         )
     # One failure, not two: a reporter that swapped its form is already named by the form
     # that is gone, and saying the other one is also there describes the same edit twice.
+    outside_comment = False
     if refresh == "edit":
         refreshes = issue_guard_call(script, "body", "edit")
-        other_form = "issue comment" in script
+        comparisons = edit_body_comparisons(script, ISSUE_GUARD_COMMAND)
+        repeat_ok = bool(comparisons) and all(
+            repeat_comment_only_in_else(script, marker, at) for marker, at in comparisons
+        )
+        comments_in_else = False
+        if comparisons and "issue comment" in script and not repeat_ok:
+            for marker, at in comparisons:
+                else_body = branch_else_at(script, at)
+                if else_body is not None and "issue comment" in else_body:
+                    comments_in_else = True
+                body_start = script.rfind("\n", 0, at) + 1
+                if ISSUE_REPEAT_COMMENT in branch_body(script[body_start:], marker):
+                    outside_comment = True
+                    break
+                if (
+                    else_body is not None
+                    and ISSUE_REPEAT_COMMENT in else_body
+                    and script.count("issue comment") > else_body.count("issue comment")
+                ):
+                    outside_comment = True
+                    break
+        other_form = (
+            "issue comment" in script
+            and not repeat_ok
+            and not outside_comment
+            and not comments_in_else
+        )
         gone = (
             f"does not call the pinned issue guard `{ISSUE_GUARD_SCRIPT}` to refresh the "
             "issue"
@@ -6217,7 +6308,13 @@ past 65,536 characters is refused with a 422 that files nothing.
             f"{label}: the failure report also refreshes by the other form, "
             f"{audit['restacked']}"
         )
-    if "issue create" not in script or not refreshes or other_form:
+    elif outside_comment:
+        fail(
+            f"{label}: the failure report comments outside the comparison's else "
+            "branch, so a run whose findings differ adds a comment per run over a body "
+            "that already names the same set"
+        )
+    if "issue create" not in script or not refreshes or other_form or outside_comment:
         return
 
     # An issue that outlives its fault is worse than no issue: it reads as a current
@@ -7284,12 +7381,31 @@ past 65,536 characters is refused with a 422 that files nothing.
                 entry["script"], who, "body", "edit"
             ):
                 fail(f"{label}: {problem}")
-            if skips_body_update(entry["script"], ISSUE_GUARD_COMMAND):
-                fail(
-                    f"{label}: {who} skips the body update when the findings match, "
-                    "so the body keeps an older run id and a delayed passing run can close "
-                    "the issue over a newer failure"
-                )
+            comparisons = edit_body_comparisons(entry["script"], ISSUE_GUARD_COMMAND)
+            if comparisons:
+                missing_repeat = False
+                outside = False
+                for marker, at in comparisons:
+                    else_body = branch_else_at(entry["script"], at)
+                    if else_body is None or ISSUE_REPEAT_COMMENT not in else_body:
+                        missing_repeat = True
+                    elif entry["script"].count("issue comment") != else_body.count(
+                        "issue comment"
+                    ):
+                        outside = True
+                if missing_repeat:
+                    fail(
+                        f"{label}: {who} skips the body update when the findings match "
+                        "and posts no run-id comment in the comparison's else branch, so "
+                        "a repeated unchanged failure records no run id and a delayed "
+                        "passing run can close the issue over a newer failure"
+                    )
+                elif outside:
+                    fail(
+                        f"{label}: {who} comments outside the comparison's else branch, "
+                        "so a run whose findings differ adds a comment per run over a body "
+                        "that already names the same set"
+                    )
     # Every audit's issue steps must take turns: a pass closer can read the issue and
     # close it while a newer failure is reporting, and a reporter can read the open body
     # before another edits it. The group is shared and retains pending runs.

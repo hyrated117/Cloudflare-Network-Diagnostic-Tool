@@ -13,6 +13,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Changed
+- A repeated unchanged audit failure now posts one short comment naming its run, so a
+  later passing run sees a newer report and leaves the issue open instead of closing over
+  it. The pin, ruleset and verify-release reporters compare the findings their body quotes
+  with the open body's own, and main-health's deadline and pull-request steps compare the
+  bullets they compose, rewriting the body only when the two differ and posting the pinned
+  run-id comment in the comparison's else branch otherwise. The comment carries a run link
+  and no finding text. `Tools/check-workflows.py` allows that pinned comment only inside
+  the else branch and requires it there, and `Tools/test_check_workflows.py` covers a
+  comment outside the branch, one inside the rewrite branch, and a missing comment.
+  Main-health's closers now read bot-authored comments too so they see the repeated
+  failure's run id. The tradeoff is one run-id comment per repeated unchanged failure,
+  while the body keeps the current set.
+
 ## [1.1.1] - 2026-12-24
 
 ### Changed

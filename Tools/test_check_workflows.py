@@ -5148,6 +5148,11 @@ class ScheduledAuditRule:
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_the_shipped_workflow_satisfies_the_rule(self):
+        data, _step = self.shipped_reporter()
+        self.assertEqual(self.failures(data), [])
+
+    def shipped_reporter(self):
+        """The shipped workflow and the step that reports a failed audit."""
         import yaml
 
         path = (
@@ -5157,7 +5162,48 @@ class ScheduledAuditRule:
             / self.AUDIT["workflow"]
         )
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        self.assertEqual(self.failures(data), [])
+        step = next(
+            step
+            for job in data["jobs"].values()
+            for step in job.get("steps") or []
+            if "gh issue" in str(step.get("run") or "")
+            and "failure" in str(step.get("if") or "")
+        )
+        return data, step
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_repeat_comment_outside_the_comparison_else_fails(self):
+        data, step = self.shipped_reporter()
+        step["run"] = step["run"] + '\ngh issue comment "$number" --body x'
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("comments outside the comparison's else branch", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_repeat_comment_inside_the_rewrite_branch_fails(self):
+        data, step = self.shipped_reporter()
+        lines = step["run"].splitlines()
+        at = next(
+            index
+            for index, line in enumerate(lines)
+            if check_workflows.issue_guard_calls(line, "edit")
+        )
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        lines.insert(at, indent + check_workflows.ISSUE_REPEAT_COMMENT)
+        step["run"] = "\n".join(lines)
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("comments outside the comparison's else branch", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_repeat_failure_without_its_run_id_comment_fails(self):
+        data, step = self.shipped_reporter()
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_REPEAT_COMMENT, "true", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("posts no run-id comment", problems[0])
 
     def test_missing_file_fails(self):
         problems = self.failures(None)
@@ -6482,9 +6528,9 @@ class MainHealthNewestReportRule(unittest.TestCase):
     covered by nothing in this file even though the workflow carried them. Each step is now
     dropped one of the four pinned lines in turn, and the rule must name that step.
 
-    Every step reads the writer id from the opening sentence only: the pass closer under
-    `body`, the three steps that compose a body of their own under `issue_body`. Comments
-    are not read, so quoted check-run links or participant comments cannot veto a close.
+    Every step reads the writer id from the body and the comments `github-actions[bot]`
+    wrote: the deadline and pull-request steps post a run-id comment when their findings
+    do not change, so a closer reading the body alone would miss that newer report.
     """
 
     LABEL = ".github/workflows/main-health-audit.yml"
@@ -6558,10 +6604,10 @@ class MainHealthNewestReportRule(unittest.TestCase):
             with self.subTest(step=name):
                 run = self.step(self.shipped(), name)["run"]
                 self.assertIn(check_workflows.ISSUE_RUN_ID, run)
-                self.assertTrue(check_workflows.issue_guard_call(run, "body", "close"))
-                self.assertFalse(
+                self.assertTrue(
                     check_workflows.issue_guard_call(run, "body-comments", "close")
                 )
+                self.assertFalse(check_workflows.issue_guard_call(run, "body", "close"))
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_closing_step_without_the_guard_call_fails(self):
@@ -6570,8 +6616,8 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 data = self.shipped()
                 step = self.step(data, name)
                 step["run"] = step["run"].replace(
-                    "--source body --action close",
                     "--source body-comments --action close",
+                    "--source body --action close",
                 )
                 self.assertIn(
                     f"the step {name!r} does not call the pinned issue guard",
@@ -6596,7 +6642,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
                 data = self.shipped()
                 step = self.step(data, name)
                 step["run"] = step["run"].replace(
-                    "--source body ", "--source body-comments "
+                    "--source body-comments ", "--source body "
                 )
                 self.assertIn(
                     f"the step {name!r} does not call the pinned issue guard",
@@ -6623,7 +6669,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
             self.assertTrue(calls, name)
             for call in calls:
                 self.assertIn('--run-id "$run_id"', call)
-                self.assertIn("--source body --action close", call)
+                self.assertIn("--source body-comments --action close", call)
 
     @unittest.skipUnless(HAVE_YAML, PATTERN)
     def test_a_skipped_edit_in_an_edit_step_fails(self):
@@ -7852,6 +7898,30 @@ class DeadlineEscalationRule(unittest.TestCase):
         self.assertIn("named nowhere a reader looks", problems[0])
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_comments_outside_the_comparison_else_fails(self):
+        # The pinned run-id comment belongs in the else branch only: beside it, an
+        # unchanged set would post a comment on every run over the same body.
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = step["run"] + '\ngh issue comment "$number" --body x'
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("outside the comparison's else branch", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_leaves_a_repeat_deadline_unrecorded_fails(self):
+        # A repeated unchanged escalation writes no body, so the else branch comment is
+        # the only sign of its run id a later pass can read.
+        data = self.shipped()
+        step = self.escalator(data)
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_REPEAT_COMMENT, "true", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("posts no run-id comment", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_step_that_ignores_a_stopped_walk_fails(self):
         # A walk that stopped on its budget dated nothing past the deadline it stopped
         # short of, so the run's silence is not a clear and the issue has to stay open.
@@ -7964,6 +8034,30 @@ class PullRequestBodyRule(unittest.TestCase):
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("named nowhere a reader looks", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_comments_outside_the_comparison_else_fails(self):
+        # The pinned run-id comment belongs in the else branch only: beside it, an
+        # unchanged set would post a comment on every run over the same body.
+        data = self.shipped()
+        step = self.filer(data)
+        step["run"] = step["run"] + '\ngh issue comment "$number" --body x'
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("outside the comparison's else branch", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_step_that_leaves_a_repeat_stall_unrecorded_fails(self):
+        # A repeated unchanged stall writes no body, so the else branch comment is the
+        # only sign of its run id a later pass can read.
+        data = self.shipped()
+        step = self.filer(data)
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_REPEAT_COMMENT, "true", 1
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("posts no run-id comment", problems[0])
 
     @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
     def test_a_lookup_for_another_author_fails(self):
@@ -11642,7 +11736,7 @@ class DispatcherIssueRule(unittest.TestCase):
         data = self.shipped()
         step = self.step(data)
         step["run"] = step["run"].replace(
-            "--source body --action close", "--source body-comments --action close"
+            "--source body-comments --action close", "--source body --action close"
         )
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)

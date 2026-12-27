@@ -31,7 +31,8 @@ SERVER_PY = REPO_ROOT / "server" / "index.py"
 SERVER_JS = REPO_ROOT / "server" / "index.js"
 CAP = 1 << 20
 MESSAGE = "request line exceeded 1 MiB limit"
-PROTOCOL_VERSION = "2024-11-05"
+# The newest legacy version: `initialize` falls back to it for the malformed request.
+LATEST_LEGACY_VERSION = "2025-11-25"
 MULTIBYTE = "\u00e9"
 
 failures = []
@@ -146,7 +147,7 @@ def check(label, completed):
         json.dumps(responses[2])[:200],
     )
     expect(
-        (responses[3].get("result") or {}).get("protocolVersion") == PROTOCOL_VERSION,
+        (responses[3].get("result") or {}).get("protocolVersion") == LATEST_LEGACY_VERSION,
         f"{label} answers a multi-byte line of exactly the cap",
         json.dumps(responses[3])[:200],
     )

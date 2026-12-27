@@ -9,9 +9,10 @@ generator as current work.
 **Today:** nine tools (`dns_check` — A/AAAA addresses plus MX/NS/SOA/TXT records —
 `mx_lookup`, `ns_lookup`, `soa_lookup`, `dnssec_check`, `doh_test`, `trace_route`,
 `health_score` (weighted TCP, DNS and DoH checks), `export_results`) over JSON-RPC on
-stdio, `initialize` negotiating the protocol version
-(`2024-11-05`; any other requested version is answered with it), macOS/Linux and
-Windows installers, npm and PyPI packages, and CI on both platforms. See
+stdio, `initialize` negotiating the legacy protocol versions (`2024-11-05` through
+`2025-11-25`; any other requested version is answered with `2025-11-25`) and the
+stateless `2026-07-28` protocol (`server/discover` and per-request `_meta`), macOS/Linux
+and Windows installers, npm and PyPI packages, and CI on both platforms. See
 [Modules](./Modules.md) for the tool reference and [Architecture](./Architecture.md)
 for the design.
 

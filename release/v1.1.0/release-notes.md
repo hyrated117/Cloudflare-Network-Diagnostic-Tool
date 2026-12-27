@@ -72,14 +72,6 @@ and makes the repository's scheduled audit checks stricter.
   under review as `waiting`, not as a failure.
 - `Tools/check-workflow-keys.py` retries a temporary workflow schema read failure instead
   of opening an issue for one failed request.
-- `Tools/check-verify-release.py` reports API read problems as `ERROR:` lines, not as
-  unverified releases, and `verify-release-audit.yml` counts only `FAIL: release ` lines
-  as unverified releases.
-- `Tools/check-verify-release.py` binds a verification run to its release tag through the
-  workflow's `run-name`, accepts a run whose two verification jobs passed even when the
-  report job failed, fails closed when the runs history reaches the page limit, keeps the
-  verdicts of other releases when one read fails, and redacts credentials from API error
-  bodies. `Tools/check-workflows.py` pins the `run-name` and both verification job names.
 - The PowerShell installers are still checked for a byte order mark and for a Python that
   actually runs. The installer checks now expect nine tools.
 

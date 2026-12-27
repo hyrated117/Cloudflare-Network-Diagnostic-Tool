@@ -13,6 +13,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
 ### Added
 - Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
   versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Modern requests
@@ -27,16 +29,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
   `openWorldHint` true for the eight network or process tools and false for
   `export_results`.
-
-### Changed
-- `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
-  `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
-  version, instead of always answering `2024-11-05`. Legacy result shapes are
-  unchanged apart from the new tool annotations.
-- `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
-  modern stateless requests; its randomized corpus now includes both protocol eras.
-
-## [1.1.1] - 2026-12-24
+- `Tools/check-release-changelog.py` compares non-merge commits since the previous
+  release tag with the newest `CHANGELOG.md` section and fails before a tag is cut
+  when a commit subject shares no word of four or more letters with that section.
+  Merge commits are skipped because the commits on their branches are checked.
+  Commits that touch only docs or tests, and empty commits, need no entry. A commit
+  is skipped as a release bump only when its subject says `release bump`, it touches
+  only version files and docs, and its version-file diff replaces version strings
+  alone; any other change makes it checked. A `Changelog: none` line in the commit
+  message opts out as internal release work that needs no entry.
+  `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
 
 ### Changed
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
@@ -46,23 +48,69 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `hyrated117/Cloudflare-Network-Diagnostic-Tool`: `server/package.json`'s `repository.url`
   and `homepage`, and `pyproject.toml`'s `Homepage`, `Source` and `Issues`. This lets npm
   trusted publishing match the repository.
-- `verify-release.yml` now sets the top-level
-  `run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}` so the
-  release audit can bind each verification run to its exact release tag.
+- Release verification now checks each release tag's own rules. `verify-release.yml` and
+  the new `verify-release-macos.yml` check out the release tag before running its checks,
+  so older releases keep their own tool contracts. `verify-release.yml` sets the top-level
+  `run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}` to bind a
+  run to its release tag. The Linux and Windows verification jobs handshake the installers
+  they can run; the macOS workflow extracts each published pack, runs the POSIX installers
+  and checks the generated client config. Each verification rebuilds the archive and
+  compares it with the served bytes (`Tools/check-reproducibility.py`). Successful runs
+  attach `verification-record.json` with a GitHub artifact attestation, write a
+  `**Verification:** verified` line and record marker in the release body, and post a
+  `release-verification` commit status on the tag commit. `release.yml` dispatches both
+  verifier workflows after it publishes a release, and its publish job runs
+  `Tools/check-registry-packages.py` after upload.
+- `verify-release-audit.yml` now runs `Tools/check-registry-packages.py` to clean-install
+  the npm and PyPI packages and handshake their servers. It auto-dispatches the verifier
+  for unverified releases, accepts releases verified before records and the macOS job
+  existed as legacy releases, and the README shows the audit badge and a
+  **Verify a release** section that runs `Tools/check-release-record.py`.
+- New pull-request checks build and install the npm tarball and Python wheel
+  (`package-builds.yml`, `Tools/check-package-builds.py`), handshake the PowerShell
+  installers on Windows (`installer-handshake.yml`), and delete the head branch after a
+  pull request merges (`branch-cleanup.yml`).
+- `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
+  `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
+  version, instead of always answering `2024-11-05`. Legacy result shapes are
+  unchanged apart from the new tool annotations.
+- `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
+  modern stateless requests; its randomized corpus now includes both protocol eras.
 
 ### Fixed
-- `Tools/check-verify-release.py` now accepts a verification run when both verification
-  jobs concluded `success`, even when the workflow run itself failed or was cancelled, and
-  refuses a run whose display title names another tag. It fails closed when the runs list
-  reaches the page limit, keeps the verdicts of other releases when one release read fails,
-  and redacts credentials from API error bodies before they reach a log or an issue.
-  `Tools/check-workflows.py` pins the `run-name` and both verification job names, and
-  `Tools/test_check_verify_release.py` and `Tools/test_check_workflows.py` cover the new
-  cases.
-- `Tools/check-verify-release.py` now reports API read problems as `ERROR:` lines instead
-  of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
+- `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
+  `verify` and `verify-windows` jobs when the workflow run itself did not conclude
+  `success`, rather than treating a failed report job as proof the bytes were never
+  checked. It accepts a run only when its display title is `Verify release <tag>` for the
+  exact release tag, and both verification jobs ran the `Checkout the verifier at the
+  release tag` step successfully. It requires a green `verify-release-macos.yml` run
+  created after the publish and a verification record that matches the served tag and
+  assets and has a stored signed attestation; releases verified before records and the
+  macOS job existed are accepted as legacy releases. A jobs read that fails for a newer
+  candidate keeps a known successful workflow run and fails the audit closed only when no
+  run proves verification; a read error on one release keeps the verdicts of the others,
+  an older successful run for the same tag keeps the release verified, and a runs list
+  still full at the page limit fails closed. It reports API read problems as `ERROR:` lines
+  instead of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
   `FAIL: release ` lines as unverified releases while including the `ERROR:` lines in the
-  issue body.
+  issue body. API error bodies are redacted before they reach a log or an issue.
+  `Tools/check-workflows.py` pins the `run-name`, both verification job names and the
+  macOS run name, and `Tools/test_check_verify_release.py` and
+  `Tools/test_check_workflows.py` cover the new cases.
+- `doh_test` now reports `DoH request exceeded 5 seconds` when a Windows TLS handshake
+  raises another error type, such as `ssl.SSLError` or `OSError`, within half a second of
+  the deadline, before the Python deadline timer fires. The half-second grace covers only
+  the TLS handshake: an error after the handshake is `Request failed` unless the deadline
+  has passed, and a body cut after the deadline reports the timeout rather than the
+  incomplete-body message. `Tools/test_doh_peer_check.py` pins the handshake error inside
+  and outside the grace window, a post-handshake error near the deadline, and the body
+  deadline cases, and the Windows CI job now runs that file.
+- `Tools/cap-issue-body.sh` now keeps findings in a capped audit issue body instead of
+  keeping only the first page. It keeps the first lines while they fit 20,000 bytes,
+  always keeps the last ten lines, and cuts a long line to its first 400 bytes and last
+  100 around ` [...] `, so the worst case stays within GitHub's body limit and a finding
+  past the first twenty lines or 500 bytes is not dropped. `Tools/test_cap_issue_body.py`,
+  `Tools/test_main_health_issue.py` and `Tools/test_ruleset_audit_issue.py` cover it.
 
 ## [1.1.0] - 2026-12-22
 
@@ -201,25 +249,6 @@ entries have been removed. The first version in this repository is `1.0.0`.
   covers missing and single-slot queues for each audit. The lint step tells actionlint
   1.7.12 to ignore only its unsupported-key message for `queue`, which the repository
   checker validates.
-- `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
-  `verify` and `verify-windows` jobs when the workflow run itself did not conclude
-  `success`, rather than treating a failed report job as proof the bytes were never
-  checked. It accepts a run only when its `display_title` is `Verify release <tag>` for
-  the exact release tag, so a green run of another tag cannot verify this release; the
-  workflow sets that top-level `run-name`. A jobs read that fails for a newer candidate
-  keeps a known successful workflow run, and fails the audit closed only when no run
-  proves verification; a read error on one release keeps the verdicts of the others. A
-  failed or missing verification job leaves the release unverified only when no run proves
-  verification; an older successful run for the same tag keeps the release verified. A
-  runs list still full at the page limit fails closed instead of reading as no run for
-  the tag, and API error bodies are redacted before they reach the log or the issue.
-  `Tools/check-workflows.py` pins the tag-bound top-level `run-name` and the two
-  verification job names so a rename cannot hide a successful check, and
-  `Tools/test_check_verify_release.py` covers both jobs passing on a failed or cancelled
-  workflow, a failed verification job alone and behind an older successful run, a missing
-  job alone and behind an older successful run, tag mismatch, a jobs read failure with
-  and without known green proof, per-release isolation, a full page limit, credential
-  redaction, and the skipped jobs read for an older failed run behind a newer success.
 - `verify-release.yml` now serializes its report job per tag with a shared concurrency
   group (`cancel-in-progress: false`, `queue: max`) while the two verification jobs stay
   parallel, so a failure reporter and passing closer for the same tag cannot race to
@@ -474,19 +503,6 @@ entries have been removed. The first version in this repository is `1.0.0`.
   reads as far from the bound as one past it does.
 
 ### Fixed
-- `Tools/check-verify-release.py` now prints API read problems as `ERROR: ` lines instead
-  of `FAIL: `, and `verify-release-audit.yml` counts only `FAIL: release ` lines as
-  unverified releases. A refused or unreadable API response lands in the read-failure
-  branch rather than filing an issue that names it as an unverified release, and an API
-  problem beside a real failure is listed with it.
-- `doh_test` now reports `DoH request exceeded 5 seconds` when a Windows TLS handshake
-  raises another error type, such as `ssl.SSLError` or `OSError`, within half a second of
-  the deadline, before the Python deadline timer fires. The half-second grace covers only
-  the TLS handshake: an error after the handshake is `Request failed` unless the deadline
-  has passed, and a body cut after the deadline reports the timeout rather than the
-  incomplete-body message. `Tools/test_doh_peer_check.py` pins the handshake error inside
-  and outside the grace window, a post-handshake error near the deadline, and the body
-  deadline cases, and the Windows CI job now runs that file.
 - Every audit workflow's issue lookup now sorts matching open issue numbers ascending
   before it takes the first match. `gh issue list` returns newest first, so a newer
   duplicate took updates meant for the older issue: #483 was updated while #454 stayed

@@ -1,6 +1,6 @@
 # Cloudflare Network Diagnostic Tool — Release Notes v1.1.1
 
-**Release date:** 2026-12-26
+**Release date:** 2026-12-27
 **Status:** patch release
 
 ## Overview
@@ -42,9 +42,17 @@ require a macOS verification run.
   `Changelog: none` line in the commit message opts out as internal release work that
   needs no entry.
   `Tools/test_check_release_changelog.py` covers the rule.
+- **Single pre-tag release readiness check.** `Tools/check-release-readiness.py` runs the
+  local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
+  section and `release/v<version>/release-notes.md` are dated today (UTC), checks that npm
+  and PyPI do not already hold the target version, and requires a clean working tree. It
+  does not tag or publish.
 
 ### Changed
 
+- **Version tags are restricted and must be on `main`.** A GitHub tag ruleset allows only
+  repository admins to create tags matching `refs/tags/v*`. `release.yml` verifies that
+  the tagged commit is on `main` before it builds or publishes a release.
 - **npm and PyPI publishing use trusted publishing.** The `publish` job in
   `.github/workflows/release.yml` now uses the job's GitHub OIDC token instead of the
   `NPM_TOKEN` and `PYPI_API_TOKEN` secrets. The job requests `id-token: write`, uses Node

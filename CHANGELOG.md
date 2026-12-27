@@ -13,7 +13,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
-## [1.1.1] - 2026-12-26
+## [1.1.1] - 2026-12-27
 
 ### Added
 - Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
@@ -39,8 +39,18 @@ entries have been removed. The first version in this repository is `1.0.0`.
   alone; any other change makes it checked. A `Changelog: none` line in the commit
   message opts out as internal release work that needs no entry.
   `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+- `Tools/check-release-readiness.py` is the single pre-tag release gate: it runs the
+  local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
+  section and `release/v<version>/release-notes.md` are dated today (UTC), checks that
+  npm and PyPI do not already publish the target version, and requires a clean working
+  tree. It is read-only and neither tags nor publishes.
+  `Tools/test_check_release_readiness.py` pins each failure with local checks and
+  registries stubbed.
 
 ### Changed
+- A GitHub tag ruleset now allows only repository admins to create tags matching
+  `refs/tags/v*`. `release.yml` now verifies that the tagged commit is on `main` before
+  it builds or publishes, so a tag on another branch cannot publish.
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
   The job has `id-token: write`, runs Node 24 with the package cache off, and installs
   `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.

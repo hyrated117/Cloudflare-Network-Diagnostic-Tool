@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Offline self-test for Tools/check-release-readiness.py.
+
+Each scenario builds a throwaway git repository dated 2026-12-27 with the files the
+readiness check reads. Local checks and registry requests are stubbed, so the tests cover
+the gate without running the suite or touching the network.
+
+    python3 Tools/test_check_release_readiness.py
+
+Stdlib only.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from datetime import date
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location(
+    "check_release_readiness", TOOLS / "check-release-readiness.py"
+)
+checker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(checker)
+
+TODAY = date(2026, 12, 27)
+NPM_URL = "https://registry.npmjs.org/cloudflare-network-diagnostic-tool-server/1.1.1"
+PYPI_URL = "https://pypi.org/pypi/cloudflare-network-diagnostic-tool/1.1.1/json"
+RUN_CHECKS = (
+    "Tools/run-tests.py",
+    "Tools/check-version.py",
+    "Tools/check-release-changelog.py",
+)
+
+
+class Repo:
+    """A temporary git repository with a clean, ready v1.1.1 tree."""
+
+    def __init__(self, root):
+        self.root = pathlib.Path(root)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.write("VERSION", "1.1.1\n")
+        self.write(
+            "CHANGELOG.md",
+            "# Changelog\n\n## [Unreleased]\n\n"
+            "## [1.1.1] - 2026-12-27\n\n### Added\n"
+            "- Added a readiness check.\n",
+        )
+        self.write(
+            "release/v1.1.1/release-notes.md",
+            "# Release v1.1.1\n\n**Release date:** 2026-12-27\n",
+        )
+        self.write(
+            "server/package.json",
+            json.dumps({"name": "cloudflare-network-diagnostic-tool-server"}) + "\n",
+        )
+        self.write(
+            "pyproject.toml",
+            '[project]\nname = "cloudflare-network-diagnostic-tool"\n',
+        )
+        self.commit("Start the release tree")
+
+    def git(self, *args):
+        done = subprocess.run(
+            ["git", *args],
+            cwd=str(self.root),
+            capture_output=True,
+            encoding="utf-8",
+        )
+        if done.returncode != 0:
+            raise AssertionError(f"git {' '.join(args)} failed: {done.stderr}")
+        return done.stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def replace(self, name, old, new):
+        path = self.root / name
+        text = path.read_text(encoding="utf-8")
+        if old not in text:
+            raise AssertionError(f"{name} does not contain {old!r}")
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+class Result:
+    def __init__(self, returncode=0):
+        self.returncode = returncode
+
+
+class Run:
+    def __init__(self, failures=()):
+        self.calls = []
+        self.failures = set(failures)
+
+    def __call__(self, command, cwd):
+        self.calls.append((list(command), pathlib.Path(cwd)))
+        script = str(command[-1])
+        return Result(1 if script in self.failures else 0)
+
+
+class Fetch:
+    def __init__(self):
+        self.calls = []
+        self.answers = {}
+
+    def __call__(self, url):
+        self.calls.append(url)
+        answer = self.answers.get(url)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is not None:
+            return answer
+        raise checker.NotPublished(url)
+
+
+class CheckReadiness(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Repo(self.temp.name)
+        self.run = Run()
+        self.fetch = Fetch()
+
+    def check(self, argv=(), today=TODAY, run=None, fetch=None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = checker.main(
+                list(argv),
+                root=self.repo.root,
+                today=today,
+                run=run or self.run,
+                fetch=fetch or self.fetch,
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_ready_tree_passes(self):
+        code, out, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.assertIn("ok release readiness for v1.1.1", out)
+        self.assertEqual(
+            [command[-1] for command, _root in self.run.calls], list(RUN_CHECKS)
+        )
+        self.assertTrue(
+            all(root == self.repo.root for _command, root in self.run.calls)
+        )
+        self.assertEqual(self.fetch.calls, [NPM_URL, PYPI_URL])
+        self.assertIn("ok clean-tree check: working tree is clean", out)
+
+    def test_each_local_check_failure_fails_and_others_still_run(self):
+        labels = {
+            "Tools/run-tests.py": "local checks",
+            "Tools/check-version.py": "version check",
+            "Tools/check-release-changelog.py": "changelog check",
+        }
+        for script in RUN_CHECKS:
+            with self.subTest(script=script):
+                fetch = Fetch()
+                run = Run(failures=(script,))
+                code, out, err = self.check(run=run, fetch=fetch)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"FAIL: {labels[script]}: {script} exited 1", err
+                )
+                self.assertIn("do not tag", err)
+                self.assertEqual(len(run.calls), len(RUN_CHECKS))
+                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+                self.assertIn("ok clean-tree check: working tree is clean", out)
+
+    def test_changelog_and_notes_dates_must_be_today(self):
+        self.repo.replace(
+            "CHANGELOG.md", "## [1.1.1] - 2026-12-27", "## [1.1.1] - 2026-12-26"
+        )
+        self.repo.replace(
+            "release/v1.1.1/release-notes.md",
+            "**Release date:** 2026-12-27",
+            "**Release date:** 2026-12-26",
+        )
+        self.repo.commit("Date the release yesterday")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "CHANGELOG.md [1.1.1] date 2026-12-26 is not today (2026-12-27 UTC)",
+            err,
+        )
+        self.assertIn(
+            "release/v1.1.1/release-notes.md release date 2026-12-26 is not today",
+            err,
+        )
+
+    def test_release_notes_date_must_match_changelog(self):
+        self.repo.replace(
+            "release/v1.1.1/release-notes.md",
+            "**Release date:** 2026-12-27",
+            "**Release date:** 2026-12-26",
+        )
+        self.repo.commit("Move the notes date")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("release-notes.md release date 2026-12-26 is not today", err)
+        self.assertIn(
+            "does not match CHANGELOG.md [1.1.1] date 2026-12-27", err
+        )
+
+    def test_invalid_calendar_date_fails(self):
+        self.repo.replace(
+            "CHANGELOG.md", "## [1.1.1] - 2026-12-27", "## [1.1.1] - 2026-02-30"
+        )
+        self.repo.replace(
+            "release/v1.1.1/release-notes.md",
+            "**Release date:** 2026-12-27",
+            "**Release date:** 2026-02-30",
+        )
+        self.repo.commit("Set an invalid date")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("CHANGELOG.md [1.1.1] date 2026-02-30 is not a valid date", err)
+        self.assertIn(
+            "release-notes.md release date 2026-02-30 is not a valid date", err
+        )
+
+    def test_missing_release_date_line_fails(self):
+        self.repo.write(
+            "release/v1.1.1/release-notes.md", "# Release v1.1.1\n\nNo date here.\n"
+        )
+        self.repo.commit("Drop the notes date line")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("has no **Release date:** YYYY-MM-DD line", err)
+
+    def test_published_registry_version_fails(self):
+        for url, label in ((NPM_URL, "npm"), (PYPI_URL, "PyPI")):
+            with self.subTest(label=label):
+                fetch = Fetch()
+                fetch.answers[url] = {"version": "1.1.1"}
+                code, _, err = self.check(fetch=fetch)
+                self.assertEqual(code, 1)
+                self.assertIn(f"registry check: {label}", err)
+                self.assertIn("already published", err)
+                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+
+    def test_registry_error_fails_without_hiding_the_other_registry(self):
+        for url, label in ((NPM_URL, "npm"), (PYPI_URL, "PyPI")):
+            with self.subTest(label=label):
+                fetch = Fetch()
+                fetch.answers[url] = checker.RegistryError("HTTP 503 for test")
+                code, _, err = self.check(fetch=fetch)
+                self.assertEqual(code, 1)
+                self.assertIn(f"registry check: {label}: HTTP 503 for test", err)
+                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+
+    def test_dirty_working_tree_fails(self):
+        self.repo.write("notes.txt", "untracked\n")
+        code, out, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("working tree is not clean", err)
+        self.assertIn("notes.txt", err)
+        self.assertIn("ok registry check", out)
+
+    def test_missing_version_fails_and_skips_version_dependent_checks(self):
+        (self.repo.root / "VERSION").unlink()
+        self.repo.commit("Remove VERSION")
+        code, out, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("VERSION cannot be read", err)
+        self.assertEqual(len(self.run.calls), len(RUN_CHECKS))
+        self.assertEqual(self.fetch.calls, [])
+        self.assertIn("skip date checks: VERSION is not usable", out)
+        self.assertIn("skip registry checks: VERSION is not usable", out)
+        self.assertIn("ok clean-tree check: working tree is clean", out)
+
+    def test_missing_package_metadata_fails_and_checks_the_other_registry(self):
+        (self.repo.root / "server" / "package.json").unlink()
+        self.repo.commit("Remove npm metadata")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "npm: could not read server/package.json",
+            err,
+        )
+        self.assertEqual(self.fetch.calls, [PYPI_URL])
+
+    def test_arguments_are_rejected(self):
+        code, _, err = self.check(argv=["--tag"])
+        self.assertEqual(code, 2)
+        self.assertIn("takes no arguments", err)
+        self.assertEqual(self.run.calls, [])
+        self.assertEqual(self.fetch.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

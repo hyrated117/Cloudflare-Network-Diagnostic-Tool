@@ -133,10 +133,10 @@ workflow it names — every `.yml` it mentions must exist and must run that file
 `run:` block, and a reason that names no workflow fails, because a file some other
 workflow happens to mention backs no claim at all — unless it is in `NOT_IN_CI` with why
 nothing in CI can run it at all, which keeps an exception a visible line instead of a
-reason nobody can check. That table holds one entry: `check-workers-builds.py` needs the
-commit to judge and one from before the disconnect, which only the person running Part C
-of the runbook has, so nothing in CI is excused from running anything a workflow could
-run.
+reason nobody can check. That table names the local commands no workflow can run:
+`check-release-record.py`, `check-release-readiness.py` and `check-workers-builds.py` each
+need a person's ref or a clean pre-tag tree, so nothing in CI is excused from running
+anything a workflow could run.
 
 Unrun tools: the runner discovers the suite by two filename families, so a script in
 `Tools/` under any other name is run by nothing and reported by nothing — the same gap,
@@ -8212,6 +8212,11 @@ NOT_IN_CI = {
     "check-release-record.py": (
         "lets a user check a release's verification record against the GitHub API; "
         "README.md gives the command and no workflow runs it"
+    ),
+    "check-release-readiness.py": (
+        "runs the local suite, needs a clean working tree, today's release date and "
+        "the public registries before a tag is cut; CONTRIBUTING.md gives the command "
+        "and no workflow runs it"
     ),
     "check-workers-builds.py": (
         "reads one commit's check list from the GitHub API and takes the commit to judge "

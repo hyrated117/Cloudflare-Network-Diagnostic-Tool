@@ -215,9 +215,9 @@ A skip's reason is prose, so the rule holds it to the tree as well: every workfl
 reason names must exist and must run that file in a `run:` block, a reason that names no
 workflow fails because a file some other step happens to mention backs no claim, and a
 file no workflow can run would be named in the check's `NOT_IN_CI` with why, so an
-exception stays one visible line instead of a reason nothing verifies. That table is
-empty: the image check needs the network, and the `lint` job pulls that image anyway, so
-it runs there.
+exception stays one visible line instead of a reason nothing verifies. That table names
+the local commands no workflow can run, such as `check-release-record.py` and
+`check-release-readiness.py`.
 
 The runner discovers by two filename families, so a script under any other name would be
 run by nothing and reported by nothing. A further rule closes that: every `Tools/*.py`
@@ -1389,6 +1389,18 @@ and docs, and its version-file diff replaces version strings alone; any other ch
 makes it checked.
 A commit whose message has a `Changelog: none` line opts out as internal release work
 that needs no entry.
+
+For the single pre-tag gate, `python3 Tools/check-release-readiness.py` runs
+`python3 Tools/run-tests.py`, `python3 Tools/check-version.py` and
+`python3 Tools/check-release-changelog.py`, then checks that the newest `CHANGELOG.md`
+section and `release/v<version>/release-notes.md` are dated today (UTC), that npm and
+PyPI do not already hold the target version, and that `git status --porcelain` is empty.
+It is read-only, needs network access to both registries, and neither tags nor publishes.
+
+A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
+repository admins to create tags matching `refs/tags/v*`. `release.yml` also verifies
+that the tagged commit is on `main` before it builds or publishes, so tag a commit that
+is on `main`.
 
 ## Conventions
 

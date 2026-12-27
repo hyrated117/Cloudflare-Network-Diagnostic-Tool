@@ -10,8 +10,9 @@ SwiftUI application, WARP module or resolver benchmark in this repository — se
 | Python | Python 3.8+ | `server/index.py` | none — standard library only |
 
 Both implement JSON-RPC 2.0 over newline-delimited stdio (`initialize`, `ping`,
-`tools/list`, `tools/call`); see [Architecture](./Architecture.md) for the transport
-details. Every response is JSON-RPC and stdout carries nothing else; the servers
+`tools/list`, `tools/call`, and the modern `server/discover`); see
+[Architecture](./Architecture.md) for the transport, protocol versions and
+annotations. Every response is JSON-RPC and stdout carries nothing else; the servers
 make no logging calls, so stderr stays empty unless startup fails or `CNDT_DEBUG` is
 set for a `doh_test` that failed with an unexpected transport error.
 
@@ -33,6 +34,29 @@ All results carry `tool` and an ISO-8601 `timestamp` in UTC with milliseconds, f
 example `2026-11-24T23:10:02.578Z`. Both servers emit that same shape;
 `Tools/check-conformance.py` and `Tools/test_parity.py` assert the format instead of
 ignoring the field.
+
+## Tool annotations
+
+Every tool in `tools/list` carries an MCP `annotations` object. All nine tools are
+read-only and idempotent, and none can destroy data:
+
+| Tool | `title` | `openWorldHint` |
+|---|---|---|
+| `dns_check` | `DNS Check` | `true` |
+| `doh_test` | `DoH Test` | `true` |
+| `trace_route` | `Trace Route` | `true` |
+| `health_score` | `Health Score` | `true` |
+| `export_results` | `Export Results` | `false` |
+| `mx_lookup` | `MX Lookup` | `true` |
+| `ns_lookup` | `NS Lookup` | `true` |
+| `soa_lookup` | `SOA Lookup` | `true` |
+| `dnssec_check` | `DNSSEC Check` | `true` |
+
+Each annotation object sets `readOnlyHint: true`, `destructiveHint: false` and
+`idempotentHint: true`. `export_results` formats its argument inside the server, so
+its `openWorldHint` is `false`; the other eight reach the network or start the local
+traceroute utility and set it to `true`. Annotations are hints for clients and do not
+change tool names, input schemas or results.
 
 ---
 

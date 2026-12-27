@@ -7,8 +7,9 @@
 
 v1.1.0 adds four DNS tools to both stdio MCP servers — Node.js and Python — and makes
 both servers available as npm and PyPI packages. The servers now expose the same nine
-tools. This release also caps the size of one request line, closes several DoH and
-diagnostic gaps, and makes the repository's scheduled audit checks stricter.
+tools. `health_score` now combines TCP, DNS and DoH checks into a weighted score. This
+release also caps the size of one request line, closes several DoH and diagnostic gaps,
+and makes the repository's scheduled audit checks stricter.
 
 ## Changes since v1.0.2
 
@@ -84,6 +85,12 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
 
 ### Changed
 
+- **`health_score` is now a composite score.** It runs three checks at the same time
+  under a 3-second deadline: a TCP connect to `1.1.1.1:443` (weight 40), a DNS lookup
+  of `cloudflare.com` (weight 30) and a DoH request to `cloudflare-dns.com` (weight
+  30). It returns a `checks` list with each check's `ok` and `latencyMs`. `score` is the
+  sum of the weights that passed, and `status` is `healthy` at 100, `down` at 0 and
+  `degraded` in between. `reachable` is still the TCP check.
 - The installers, client configs, server manifests, package metadata and CI workflows
   stamp and check version `1.1.0`.
 - Release archives continue to ship `LICENSE`, `README.md` and `VERSION` beside
@@ -136,9 +143,7 @@ diagnostic gaps, and makes the repository's scheduled audit checks stricter.
    use different IDNA versions.
 4. DoH providers may rate limit (`403`/`429`); `doh_test` always sends `GET`. The new
    record lookups also use Cloudflare's DoH endpoint and can be rate limited.
-5. `health_score` is a single TCP probe and reports a fixed 95 or 64 — it is not a
-   composite score.
-6. v1.0.0 was dated in the changelog but never tagged; its notes in
+5. v1.0.0 was dated in the changelog but never tagged; its notes in
    [release/v1.0.0](../v1.0.0/release-notes.md) describe the original code and its known
    issues.
 

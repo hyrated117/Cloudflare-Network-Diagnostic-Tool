@@ -4505,6 +4505,85 @@ class VerifyReportRule(unittest.TestCase):
                 {"name": "note", "run": "printf '%s\\n' '# " + check + "'"}
             )
         self.assertEqual(self.failures(data), [])
+
+
+class VerifyMacOSRunNameRule(unittest.TestCase):
+    """`verify-release-macos.yml` must keep the run name the release audit reads."""
+
+    def setUp(self):
+        check_workflows.problems.clear()
+
+    def failures(self, data):
+        quiet(
+            check_workflows.check_verify_macos_run_name,
+            "verify-release-macos.yml",
+            data,
+        )
+        return check_workflows.problems
+
+    def workflow(self):
+        return {"run-name": check_workflows.VERIFY_MACOS_RUN_NAME}
+
+    def assert_fails(self, data, expected):
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(expected, problems[0])
+
+    def test_the_pinned_run_name_passes(self):
+        self.assertEqual(self.failures(self.workflow()), [])
+
+    def test_a_missing_or_renamed_run_name_fails(self):
+        for value in (
+            None,
+            "Verify release (macOS)",
+            "Verify release (macOS) ${{ inputs.tag }}",
+            "Verify release (macOS) ${{ github.event.release.tag_name }}",
+            "Verify release ${{ github.event.release.tag_name || inputs.tag }}",
+            "Verify macOS release ${{ github.event.release.tag_name || inputs.tag }}",
+            "Verify release (macos) ${{ github.event.release.tag_name || inputs.tag }}",
+            "Verify release (macOS) ${{ inputs.tag || github.event.release.tag_name }}",
+        ):
+            with self.subTest(value=value):
+                check_workflows.problems.clear()
+                data = self.workflow()
+                if value is None:
+                    data.pop("run-name")
+                else:
+                    data["run-name"] = value
+                self.assert_fails(data, "top-level run-name")
+
+    def test_a_missing_workflow_fails(self):
+        self.assert_fails(None, "is missing")
+
+    @unittest.skipUnless(HAVE_YAML, "reading the shipped workflow needs PyYAML")
+    def test_the_shipped_macos_verifier_passes(self):
+        import yaml
+
+        path = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / ".github"
+            / "workflows"
+            / check_workflows.VERIFY_MACOS_WORKFLOW
+        )
+        self.assertEqual(
+            self.failures(yaml.safe_load(path.read_text(encoding="utf-8"))), []
+        )
+
+    def test_the_release_audit_reads_the_same_run_name(self):
+        spec = importlib.util.spec_from_file_location(
+            "check_verify_release_for_workflows",
+            pathlib.Path(check_workflows.__file__).with_name("check-verify-release.py"),
+        )
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+        self.assertEqual(audit.MACOS_VERIFIER, check_workflows.VERIFY_MACOS_WORKFLOW)
+        self.assertEqual(
+            check_workflows.VERIFY_MACOS_RUN_NAME,
+            audit.MACOS_RUN_TITLE_PREFIX
+            + "${{ github.event.release.tag_name || inputs.tag }}",
+        )
+
+
 class CopilotSetupStepsRule(unittest.TestCase):
     def setUp(self):
         check_workflows.problems.clear()

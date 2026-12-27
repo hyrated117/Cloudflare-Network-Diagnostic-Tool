@@ -13,7 +13,28 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
+  versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Modern requests
+  use `server/discover`, per-request `params._meta`
+  (`io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
+  `_meta["io.modelcontextprotocol/serverInfo"]`, and cache hints (`ttlMs: 3600000`,
+  `cacheScope: "public"`) on discovery and tool listing. A modern request missing
+  `protocolVersion` (on `server/discover`) or `clientCapabilities` is `-32602`; an
+  unsupported version is `-32022` with `data.supported` and `data.requested`.
+- Every tool in `tools/list` now carries MCP `annotations`: a `title`, with
+  `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
+  `openWorldHint` true for the eight network or process tools and false for
+  `export_results`.
+
 ### Changed
+- `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
+  `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
+  version, instead of always answering `2024-11-05`. Legacy result shapes are
+  unchanged apart from the new tool annotations.
+- `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
+  modern stateless requests; its randomized corpus now includes both protocol eras.
 - `dns_check` with `record_type: "SOA"` now calls the last SOA field `minimum` on both
   servers instead of `minttl`, so it matches `soa_lookup` and RFC 1035. Both servers
   still read the raw `minttl` field that Node's resolver and the wire format use; only
@@ -95,7 +116,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 32.
+  the token until this change. This takes the workflow-check count from 30 to 33.
 - `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
   site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
@@ -1797,7 +1818,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 33 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

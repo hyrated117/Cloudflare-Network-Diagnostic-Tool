@@ -13,7 +13,9 @@ run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}
 # its reporter still come from the dispatch ref, so reporting fixes apply to already
 # published releases. Both runners check the archive itself — it is Python, so the verdict
 # cannot differ — and each handshakes the installers it can run: the POSIX ones on Linux,
-# the PowerShell ones on Windows.
+# the PowerShell ones on Windows. `.github/workflows/verify-release-macos.yml` runs the
+# same published pack through the POSIX installers and config checks on a macOS runner,
+# and the release audit requires that run to pass before a release counts as verified.
 #
 # A verification that concludes red is reported from here too: the `report` job below files
 # one issue naming the tag, both assets and the digest the served archive actually hashes
@@ -114,10 +116,32 @@ jobs:
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
-          gh release download "$RELEASE_TAG" \
+          transport_errors='HTTP 5[0-9][0-9]|HTTP 429|timeout|timed out|TLS|connection (reset|refused|closed)|unexpected EOF|i/o timeout|temporary failure|network is unreachable|no such host'
+          attempt=1
+          status=0
+          output=$(gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" 2>&1) || status=$?
+          if [ "$status" -ne 0 ] && printf '%s' "$output" | grep -Eiq "$transport_errors"; then
+            echo "::warning::gh release download failed on a transport error (attempt 1 of 2): ${output}; retrying once" >&2
+            attempt=2
+            rm -f "dist/v${VERSION}/mcp-installer-pack.tar.gz" "dist/v${VERSION}/SHA256SUMS"
+            sleep 5
+            status=0
+            output=$(gh release download "$RELEASE_TAG" \
+              --pattern mcp-installer-pack.tar.gz \
+              --pattern SHA256SUMS \
+              --dir "dist/v${VERSION}" 2>&1) || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "gh release download succeeded on attempt 2 of 2"
+            fi
+          fi
+          if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::gh release download failed after ${attempt} attempt(s): ${output}" >&2
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       # A pass can clear a failure only if it checked the same asset pair that is
@@ -140,15 +164,46 @@ jobs:
       - name: Check the published assets
         run: Tools/check-release-assets.sh "$VERSION" "dist/v${VERSION}"
 
+      # The archive GitHub serves must be the archive this tag builds. A truncated or
+      # replaced asset would still pass the checksum above if SHA256SUMS moved with it;
+      # rebuilding from the checked-out tag and comparing the file tree catches that.
+      # A tag cut before this tool was added cannot run it; its own rules apply, and
+      # re-verifying it must still reach the reporter so a verification record can be
+      # written for the release.
+      - name: Check the published archive matches a fresh build
+        run: |
+          if [ ! -f Tools/check-reproducibility.py ]; then
+            echo "Tools/check-reproducibility.py is not in this tag's tree; skipping the fresh-build comparison"
+            exit 0
+          fi
+          python Tools/check-reproducibility.py "$VERSION" "dist/v${VERSION}"
+
       # The report steps order a failure and a pass by when the verification finished,
       # not by the run id, so a later re-run of an older release can clear a newer
       # failure. It runs even when an earlier step failed, because a failed verification
-      # is one of the two reports that needs an order.
+      # is one of the two reports that needs an order. The time comes from GitHub's own
+      # clock (the Date header on an API answer), not the runner's clock, so two runners
+      # whose clocks differ cannot reorder a pass and a failure; the value is scaled to
+      # nanoseconds to match the markers already stored on the history issue.
       - name: Record when the verification finished
         if: always()
         id: verified_at
         shell: bash
-        run: echo "at=$(date -u +%s%N)" >> "$GITHUB_OUTPUT"
+        run: |
+          date_line=''
+          for _ in 1 2 3; do
+            if response=$(gh api --include rate_limit 2>/dev/null); then
+              date_line=$(printf '%s\n' "$response" | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | head -1)
+              [ -n "$date_line" ] && break
+            fi
+            sleep 2
+          done
+          if [ -z "$date_line" ]; then
+            echo "::error::could not read GitHub's clock for the verification finish time" >&2
+            exit 1
+          fi
+          seconds=$(date -u -d "$date_line" +%s)
+          echo "at=$((seconds * 1000000000))" >> "$GITHUB_OUTPUT"
 
   # The pack ships PowerShell installers that a Windows user runs, and only the
   # packaging job on a Windows runner ever handshaked them. The same published bytes
@@ -204,10 +259,32 @@ jobs:
         shell: bash
         run: |
           mkdir -p "dist/v${VERSION}"
-          gh release download "$RELEASE_TAG" \
+          transport_errors='HTTP 5[0-9][0-9]|HTTP 429|timeout|timed out|TLS|connection (reset|refused|closed)|unexpected EOF|i/o timeout|temporary failure|network is unreachable|no such host'
+          attempt=1
+          status=0
+          output=$(gh release download "$RELEASE_TAG" \
             --pattern mcp-installer-pack.tar.gz \
             --pattern SHA256SUMS \
-            --dir "dist/v${VERSION}"
+            --dir "dist/v${VERSION}" 2>&1) || status=$?
+          if [ "$status" -ne 0 ] && printf '%s' "$output" | grep -Eiq "$transport_errors"; then
+            echo "::warning::gh release download failed on a transport error (attempt 1 of 2): ${output}; retrying once" >&2
+            attempt=2
+            rm -f "dist/v${VERSION}/mcp-installer-pack.tar.gz" "dist/v${VERSION}/SHA256SUMS"
+            sleep 5
+            status=0
+            output=$(gh release download "$RELEASE_TAG" \
+              --pattern mcp-installer-pack.tar.gz \
+              --pattern SHA256SUMS \
+              --dir "dist/v${VERSION}" 2>&1) || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "gh release download succeeded on attempt 2 of 2"
+            fi
+          fi
+          if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::gh release download failed after ${attempt} attempt(s): ${output}" >&2
+            exit "$status"
+          fi
           ls -l "dist/v${VERSION}"
 
       - name: Record the downloaded assets
@@ -233,13 +310,33 @@ jobs:
         shell: pwsh
         run: ./Tools/check-installers.ps1 -InstallersRoot dist/pack
 
+      # GitHub's clock, not the runner's: the reporter compares this order with GitHub
+      # API timestamps and the other job's order, so two runners whose clocks differ must
+      # not be able to reorder a pass and a failure. Scaled to nanoseconds to match the
+      # markers already stored on the history issue.
       - name: Record when the verification finished
         if: always()
         id: verified_at
         shell: pwsh
         run: |
-          $ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-          "at=${ms}000000" >> $env:GITHUB_OUTPUT
+          $dateLine = ''
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $response = gh api --include rate_limit 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $header = $response | Where-Object { $_ -match '^[Dd][Aa][Tt][Ee]:\s*' } | Select-Object -First 1
+              if ($header) {
+                $dateLine = ($header -replace '^[Dd][Aa][Tt][Ee]:\s*', '').Trim()
+                break
+              }
+            }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $dateLine) {
+            Write-Host "::error::could not read GitHub's clock for the verification finish time"
+            exit 1
+          }
+          $seconds = [DateTimeOffset]::Parse($dateLine, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+          "at=$($seconds * 1000000000)" >> $env:GITHUB_OUTPUT
 
   # Nothing on `main` reads a tag's runs: `main-health-audit.yml` judges the tip of `main`,
   # the verifier's runs are not on that tip, and `release.yml`'s dispatch stopped at
@@ -280,10 +377,15 @@ jobs:
       cancel-in-progress: false
       queue: max
     permissions:
-      # The checkout and the asset download are reads. The issue is the one write, granted
-      # on this job alone: the two verification jobs need nothing but reads.
-      contents: read
+      # The issue, the verification record asset and release body marker, and the tag
+      # commit status are the writes, granted on this job alone: the two verification jobs
+      # need nothing but reads. Signing the record needs an OIDC token and the attestations
+      # scope, which the attest step uses before the record is published.
+      contents: write
       issues: write
+      statuses: write
+      id-token: write
+      attestations: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       # One title for both steps. Each finds the issue by it, so a second copy in a step
@@ -1002,11 +1104,35 @@ jobs:
           # is the finding, not a reason to file nothing, so its output is kept and the
           # digest below says what is missing. `served_asset_id` hashes both files and sets
           # the identity a recorded pass must match to clear a failure.
+          TRANSPORT_ERRORS='HTTP 5[0-9][0-9]|HTTP 429|timeout|timed out|TLS|connection (reset|refused|closed)|unexpected EOF|i/o timeout|temporary failure|network is unreachable|no such host'
+          # Download the pair once, retrying a transport failure one time only. A
+          # contract failure (a missing asset, a refused release) is returned at once.
+          # Both attempts stay in `download` so the report records what happened.
+          download_assets() {
+            local dir=dist/report attempts=1 status=0 log=''
+            while :; do
+              download=$(gh release download "$RELEASE_TAG" \
+                --pattern mcp-installer-pack.tar.gz \
+                --pattern SHA256SUMS \
+                --dir dist/report 2>&1) || status=$?
+              log="${log}${log:+; }attempt ${attempts}: ${download:-ok}"
+              if [ "$status" -eq 0 ]; then
+                download=$log
+                return 0
+              fi
+              if [ "$attempts" -ge 2 ] || ! printf '%s' "$download" | grep -Eiq "$TRANSPORT_ERRORS"; then
+                download=$log
+                return "$status"
+              fi
+              echo "::warning::gh release download failed on a transport error (attempt ${attempts} of 2); retrying once" >&2
+              attempts=$((attempts + 1))
+              status=0
+              rm -f "$dir/mcp-installer-pack.tar.gz" "$dir/SHA256SUMS"
+              sleep 5
+            done
+          }
           mkdir -p dist/report
-          download=$(gh release download "$RELEASE_TAG" \
-            --pattern mcp-installer-pack.tar.gz \
-            --pattern SHA256SUMS \
-            --dir dist/report 2>&1) || true
+          download_assets dist/report || true
           served_asset_id
           history_unknown=false
           if ! record_passes; then
@@ -1231,11 +1357,34 @@ jobs:
           source <(printf "%s\n" "$VERIFY_STATE")
           run_id=${{ github.run_id }}
           init_state
+          TRANSPORT_ERRORS='HTTP 5[0-9][0-9]|HTTP 429|timeout|timed out|TLS|connection (reset|refused|closed)|unexpected EOF|i/o timeout|temporary failure|network is unreachable|no such host'
+          # Retry a transport failure once; a contract failure fails at once. Both
+          # attempts stay in `download` for the error message below.
+          download_assets() {
+            local dir=dist/report attempts=1 status=0 log=''
+            while :; do
+              download=$(gh release download "$RELEASE_TAG" \
+                --pattern mcp-installer-pack.tar.gz \
+                --pattern SHA256SUMS \
+                --dir dist/report 2>&1) || status=$?
+              log="${log}${log:+; }attempt ${attempts}: ${download:-ok}"
+              if [ "$status" -eq 0 ]; then
+                download=$log
+                return 0
+              fi
+              if [ "$attempts" -ge 2 ] || ! printf '%s' "$download" | grep -Eiq "$TRANSPORT_ERRORS"; then
+                download=$log
+                return "$status"
+              fi
+              echo "::warning::gh release download failed on a transport error (attempt ${attempts} of 2); retrying once" >&2
+              attempts=$((attempts + 1))
+              status=0
+              rm -f "$dir/mcp-installer-pack.tar.gz" "$dir/SHA256SUMS"
+              sleep 5
+            done
+          }
           mkdir -p dist/report
-          download=$(gh release download "$RELEASE_TAG" \
-            --pattern mcp-installer-pack.tar.gz \
-            --pattern SHA256SUMS \
-            --dir dist/report 2>&1) || true
+          download_assets dist/report || true
           served_asset_id
           if [ -z "$served_id" ]; then
             if read_passes; then
@@ -1250,3 +1399,68 @@ jobs:
             if [ -n "$VERIFY_WINDOWS_ORDER" ]; then result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS" "$run_id"; fi
           )
           reconcile_alert
+
+      # The release page is where a release reader looks, and the tag commit's status is
+      # where branch protection and package tools look. The pass is split into three steps
+      # so the record is signed before anything is published: prepare validates provenance
+      # and writes verification-record.json, actions/attest signs that exact file with a
+      # Sigstore certificate, and publish uploads it, writes the release body marker and
+      # posts the status. A failed attestation leaves no passing record or status behind.
+      # Prepare exits non-zero on a provenance problem (tag commit not on main, moved tag,
+      # target mismatch, or served assets that no longer match the verified pair), so no
+      # passing record is written for a tag that changed.
+      - name: Prepare the verification record
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
+        run: |
+          python3 Tools/publish-verification-record.py \
+            --phase prepare \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --result success \
+            --assets "$VERIFY_ASSETS" \
+            --verified-at "${{ needs.verify.outputs.verified_at }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --run-id "${{ github.run_id }}"
+
+      - name: Attest the verification record
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/verification-record/verification-record.json
+
+      - name: Publish the verification record
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 Tools/publish-verification-record.py \
+            --phase finalize \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --result success \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --run-id "${{ github.run_id }}"
+
+      - name: Record a failed verification on the release and tag commit
+        if: ${{ needs.verify.result == 'failure' || needs.verify-windows.result == 'failure' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERIFY_ASSETS: ${{ needs.verify.outputs.verified_assets }}
+          VERIFY_WINDOWS_ASSETS: ${{ needs.verify-windows.outputs.verified_assets }}
+        run: |
+          # Either job's observed pair identifies the assets when one downloaded before
+          # failing; an empty pair still records the failure marker and status.
+          assets="${VERIFY_ASSETS:-$VERIFY_WINDOWS_ASSETS}"
+          python3 Tools/publish-verification-record.py \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --result failure \
+            --assets "$assets" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --run-id "${{ github.run_id }}"

@@ -8,10 +8,10 @@ faster. Objectives and the measurement approach live in
 
 | Tool | Dominant cost | Bound in code |
 |---|---|---|
-| `dns_check` | resolver round trip(s) — Node issues A and AAAA concurrently, Python uses one `getaddrinfo` | resolver defaults |
+| `dns_check` | resolver round trip(s) — Node issues A and AAAA concurrently, Python uses one `getaddrinfo`; a `record_type` query is one DNS round trip | resolver defaults (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | TLS handshake plus response body | 5 s (`AbortSignal.timeout` / `urlopen(timeout=5)`) |
 | `trace_route` | hop discovery; `traceroute` then `tracepath`, or `tracert` alone on Windows | 20 s per attempt |
-| `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
 | `export_results` | string building | none required |
 
 `trace_route` dominates a run. It spawns a child process (Node uses `spawnSync`, so

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudflare-network-diagnostic-tool"
+dynamic = ["version"]
+description = "Python MCP server for Cloudflare Network Diagnostic Tool"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
+authors = [{ name = "John Conteh" }]
+keywords = ["cloudflare", "diagnostics", "network", "mcp", "server"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool"
+Source = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool"
+Issues = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issues"
+
+[project.scripts]
+cloudflare-network-diagnostic-tool = "index:main"
+
+[tool.setuptools]
+py-modules = ["index"]
+
+[tool.setuptools.package-dir]
+"" = "server"
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }

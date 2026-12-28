@@ -186,7 +186,8 @@ def shared_groups(root):
 
     A group that names `github.run_id` is unique to one run, so nothing queues behind it.
     Every other group is shared by the runs of its workflow, and the prose counts those:
-    the audits' own groups and the dispatcher's. A declaration can be a scalar or a
+    the audits' own groups, the dispatcher's and the verifier's per-tag report group. A
+    declaration can be a scalar or a
     block mapping. The files are read directly to keep this check stdlib-only. Both
     `.yaml` and `.yml` workflow files are counted.
     """

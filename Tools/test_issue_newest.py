@@ -2,7 +2,7 @@
 """Run Tools/issue-newest.py against a fake `gh`, one case per branch.
 
 The helper is the only place the run-id guard lives. These cases pin what it reads, which
-sources count, and that a newer report blocks both an edit and a close.
+sources count, and that a newer report blocks an edit, a repeat comment and a close.
 
     python3 Tools/test_issue_newest.py
 """
@@ -140,6 +140,12 @@ class IssueNewestRule(unittest.TestCase):
             "--issue", "7", "--run-id", run_id, "--repo", REPO,
             "--source", source, "--action", "comment", *extra,
         ]
+
+    def repeat_comment(self, run_id="200"):
+        return (
+            "Repeated unchanged failure on run "
+            f"https://github.com/o/r/actions/runs/{run_id}."
+        )
 
     def test_body_source_reads_only_the_opening_line(self):
         body = (
@@ -292,7 +298,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_comment_action_creates_one_comment_when_none_exists(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,
@@ -304,7 +310,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_comment_action_edits_the_existing_bot_comment_in_place(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,
@@ -318,7 +324,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_comment_action_edits_the_newest_repeat_comment(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,
@@ -330,7 +336,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_a_newer_body_report_blocks_a_repeat_comment(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/300\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,
@@ -342,7 +348,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_a_newer_bot_comment_blocks_editing_a_repeat_comment(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,
@@ -367,7 +373,7 @@ class IssueNewestRule(unittest.TestCase):
 
     def test_a_failed_repeat_comment_patch_writes_nothing_else(self):
         body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
-        comment = "Repeated unchanged failure on run https://github.com/o/r/actions/runs/200."
+        comment = self.repeat_comment()
         run = self.compose(
             self.comment_args(run_id="200", extra=("--comment", comment)),
             body=body,

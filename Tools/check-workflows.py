@@ -1750,11 +1750,7 @@ def issue_guard_problems(script, who, source, action):
             f"{who} does not call the pinned issue guard `"
             f"{issue_guard_prefix(source, action).rstrip()}`"
         )
-    direct = {
-        "close": ISSUE_CLOSE_COMMAND,
-        "edit": "gh issue edit",
-        "comment": ISSUE_COMMENT_COMMAND,
-    }[action]
+    direct = ISSUE_CLOSE_COMMAND if action == "close" else "gh issue edit"
     if command_count(script, direct):
         problems.append(
             f"{who} runs `{direct}` directly instead of through {ISSUE_GUARD_SCRIPT}"
@@ -1877,22 +1873,29 @@ def branch_else(script, marker):
     return branch_else_at(script, script.find(marker))
 
 
-def repeat_comment_only_in_else(script, comparison, at=None):
-    """Whether `script` updates the pinned repeat comment only in `comparison`'s else."""
-    if comparison is None:
-        return False
-    else_body = branch_else_at(script, script.find(comparison) if at is None else at)
-    if else_body is None:
-        return False
+def repeat_comment_problems(script, comparisons):
+    """`(missing, outside)` for the pinned repeat comment around `comparisons`.
+
+    `missing` is True when any comparison's else branch lacks the pinned guard call.
+    `outside` is True when the step runs `gh issue comment` directly, calls the guard
+    for a comment with another shape, or has a guard comment call outside those else
+    branches.
+    """
     calls = issue_guard_calls(script, "comment")
-    else_calls = issue_guard_calls(else_body, "comment")
-    return (
-        ISSUE_REPEAT_COMMENT in else_body
-        and bool(calls)
-        and len(calls) == len(else_calls)
-        and all(call == ISSUE_REPEAT_COMMENT for call in calls)
-        and not command_count(script, ISSUE_COMMENT_COMMAND)
+    missing = False
+    else_calls = 0
+    for _marker, at in comparisons:
+        else_body = branch_else_at(script, at)
+        if else_body is None or ISSUE_REPEAT_COMMENT not in else_body:
+            missing = True
+        else:
+            else_calls += len(issue_guard_calls(else_body, "comment"))
+    outside = (
+        command_count(script, ISSUE_COMMENT_COMMAND) > 0
+        or any(call != ISSUE_REPEAT_COMMENT for call in calls)
+        or len(calls) != else_calls
     )
+    return missing, outside
 
 
 def branch_bodies(script, marker):
@@ -6296,25 +6299,14 @@ past 65,536 characters is refused with a 422 that files nothing.
     if refresh == "edit":
         refreshes = issue_guard_call(script, "body", "edit")
         comparisons = edit_body_comparisons(script, ISSUE_GUARD_COMMAND)
-        repeat_ok = bool(comparisons) and all(
-            repeat_comment_only_in_else(script, marker, at) for marker, at in comparisons
-        )
+        if comparisons:
+            missing_repeat, outside_comment = repeat_comment_problems(
+                script, comparisons
+            )
+        else:
+            missing_repeat, outside_comment = False, False
         direct_comment = command_count(script, ISSUE_COMMENT_COMMAND) > 0
-        guard_comment_calls = issue_guard_calls(script, "comment")
-        if comparisons and not repeat_ok:
-            for _marker, at in comparisons:
-                else_body = branch_else_at(script, at) or ""
-                else_calls = issue_guard_calls(else_body, "comment")
-                if (
-                    direct_comment
-                    or len(else_calls) != len(guard_comment_calls)
-                    or any(
-                        call != ISSUE_REPEAT_COMMENT for call in guard_comment_calls
-                    )
-                ):
-                    outside_comment = True
-                    break
-        other_form = direct_comment and not repeat_ok and not outside_comment
+        other_form = direct_comment and not missing_repeat and not outside_comment
         gone = (
             f"does not call the pinned issue guard `{ISSUE_GUARD_SCRIPT}` to refresh the "
             "issue"
@@ -7409,27 +7401,8 @@ past 65,536 characters is refused with a 422 that files nothing.
                 fail(f"{label}: {problem}")
             comparisons = edit_body_comparisons(entry["script"], ISSUE_GUARD_COMMAND)
             if comparisons:
-                missing_repeat = False
-                outside = False
-                guard_comment_calls = issue_guard_calls(entry["script"], "comment")
-                direct_comment = (
-                    command_count(entry["script"], ISSUE_COMMENT_COMMAND) > 0
-                )
-                else_calls = 0
-                for _marker, at in comparisons:
-                    else_body = branch_else_at(entry["script"], at)
-                    if else_body is None or ISSUE_REPEAT_COMMENT not in else_body:
-                        missing_repeat = True
-                    else:
-                        else_calls += len(
-                            issue_guard_calls(else_body, "comment")
-                        )
-                outside = (
-                    direct_comment
-                    or any(
-                        call != ISSUE_REPEAT_COMMENT for call in guard_comment_calls
-                    )
-                    or len(guard_comment_calls) != else_calls
+                missing_repeat, outside = repeat_comment_problems(
+                    entry["script"], comparisons
                 )
                 if missing_repeat:
                     fail(

@@ -1639,6 +1639,7 @@ class AuditConcurrencyRule(unittest.TestCase):
         problems = self.problems(
             {
                 "group": "key-drift-audit",
+                "queue": "max",
                 "cancel-in-progress": "${{ github.event_name == 'workflow_dispatch' }}",
             }
         )

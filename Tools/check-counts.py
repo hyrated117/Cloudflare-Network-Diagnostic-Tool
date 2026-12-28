@@ -264,8 +264,8 @@ def check(claims, measurements, read):
     """
     problems = []
     for claim in claims:
-        path, pattern, subject = claim[:3]
-        only_in = claim[3] if len(claim) > 3 else None
+        path, pattern, subject, *scope = claim
+        only_in = scope[0] if scope else None
         try:
             text = read(path)
         except OSError as error:
@@ -278,6 +278,7 @@ def check(claims, measurements, read):
                 f"(/{pattern}/); update the pattern when the wording changes"
             )
             continue
+        span = None
         if only_in is not None:
             span = section(text, only_in)
             if span is None:
@@ -285,11 +286,12 @@ def check(claims, measurements, read):
                     f"{path}: no `## [{only_in}]` section, so this claim cannot be read"
                 )
                 continue
-            matches = [match for match in matches if span[0] <= match.start() < span[1]]
         if subject not in measurements:
             problems.append(f"{path}: nothing measures {subject}")
             continue
         for match in matches:
+            if span is not None and not span[0] <= match.start() < span[1]:
+                continue
             value = number(match.group(1))
             if value is None:
                 problems.append(f"{path}: {match.group(1)!r} is not a count")

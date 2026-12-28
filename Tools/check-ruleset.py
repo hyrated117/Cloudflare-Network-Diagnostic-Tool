@@ -238,18 +238,9 @@ def contexts_in(data):
     return None if entries is None else [entry.get("context") for entry in entries]
 
 
-def compare(data, required, apps=None):
-    """Every way this ruleset stops `required` from blocking a merge, as messages."""
+def target_problems(data):
+    """Messages for a ruleset target or enforcement that does not gate `main`."""
     messages = []
-    module = workflow_rules()
-    if apps is None:
-        apps = expected_apps()
-    elif not isinstance(apps, dict):
-        apps = dict(apps)
-    app_names = {
-        REQUIRED_APP_ID: "GitHub Actions",
-        module.QLTY_APP_ID: "qlty",
-    }
     target = data.get("target")
     if target != "branch":
         messages.append(
@@ -263,6 +254,12 @@ def compare(data, required, apps=None):
             f"the ruleset is {enforcement!r}, not 'active', so it is not enforced and its "
             "required checks block nothing"
         )
+    return messages
+
+
+def bypass_problems(data):
+    """Messages for actors the ruleset lets past its required checks."""
+    messages = []
     for actor in bypasses(data):
         who = str(actor.get("actor_type") or "unknown actor")
         if actor.get("actor_id"):
@@ -271,36 +268,36 @@ def compare(data, required, apps=None):
             f"the ruleset lets {who} bypass it ({actor.get('bypass_mode') or 'always'}), "
             "so a merge can land without the required checks; bypass_actors must be empty"
         )
+    return messages
+
+
+def branch_problems(data):
+    """Messages for `ref_name` conditions that do not cover the default branch."""
+    messages = []
     include, exclude = branch_conditions(data)
     if include is None:
         messages.append(
             "the ruleset has no ref_name condition, so nothing shows it applies to the "
             "default branch; include '~DEFAULT_BRANCH'"
         )
-    else:
-        if not covers_default_branch(include):
-            messages.append(
-                f"the ruleset applies to {include!r}, which no longer covers the default "
-                "branch, so its required checks do not block merges into main; include "
-                "'~DEFAULT_BRANCH'"
-            )
-        if covers_default_branch(exclude):
-            messages.append(
-                f"the ruleset excludes the default branch ({exclude!r}), so its required "
-                "checks do not block merges into main"
-            )
-    if not has_pull_request_rule(data):
-        messages.append(
-            "the ruleset has no pull_request rule, so a commit can be pushed straight to "
-            "the default branch and never becomes a pull request: the pin review and the "
-            "required checks are never created for it"
-        )
-    contexts = contexts_in(data)
-    if contexts is None:
-        messages.append(
-            "the ruleset has no required_status_checks rule, so no check blocks a merge"
-        )
         return messages
+    if not covers_default_branch(include):
+        messages.append(
+            f"the ruleset applies to {include!r}, which no longer covers the default "
+            "branch, so its required checks do not block merges into main; include "
+            "'~DEFAULT_BRANCH'"
+        )
+    if covers_default_branch(exclude):
+        messages.append(
+            f"the ruleset excludes the default branch ({exclude!r}), so its required "
+            "checks do not block merges into main"
+        )
+    return messages
+
+
+def required_problems(contexts, required):
+    """Messages for required contexts missing from, or extra in, the ruleset."""
+    messages = []
     for context in required:
         if context not in contexts:
             messages.append(
@@ -313,13 +310,20 @@ def compare(data, required, apps=None):
                 f"the ruleset requires {context!r}, which no workflow here is held to "
                 "report; it can wait forever and block every merge"
             )
+    return messages
+
+
+def app_pin_problems(data, required, apps, app_names):
+    """Messages for required contexts pinned to an app other than their reporter."""
+    messages = []
+    entries = entries_in(data) or []
     pinned = {
         entry.get("context")
-        for entry in entries_in(data) or []
+        for entry in entries
         if entry.get("integration_id") == apps.get(entry.get("context"), REQUIRED_APP_ID)
     }
     reported = set()
-    for entry in entries_in(data) or []:
+    for entry in entries:
         context = entry.get("context")
         if context not in required or context in pinned or context in reported:
             continue
@@ -334,6 +338,37 @@ def compare(data, required, apps=None):
             "name can stand in for the app's own and decide the merge; set "
             f"integration_id to {expected_app} on that context"
         )
+    return messages
+
+
+def compare(data, required, apps=None):
+    """Every way this ruleset stops `required` from blocking a merge, as messages."""
+    module = workflow_rules()
+    if apps is None:
+        apps = expected_apps()
+    elif not isinstance(apps, dict):
+        apps = dict(apps)
+    app_names = {
+        REQUIRED_APP_ID: "GitHub Actions",
+        module.QLTY_APP_ID: "qlty",
+    }
+    messages = target_problems(data)
+    messages += bypass_problems(data)
+    messages += branch_problems(data)
+    if not has_pull_request_rule(data):
+        messages.append(
+            "the ruleset has no pull_request rule, so a commit can be pushed straight to "
+            "the default branch and never becomes a pull request: the pin review and the "
+            "required checks are never created for it"
+        )
+    contexts = contexts_in(data)
+    if contexts is None:
+        messages.append(
+            "the ruleset has no required_status_checks rule, so no check blocks a merge"
+        )
+        return messages
+    messages += required_problems(contexts, required)
+    messages += app_pin_problems(data, required, apps, app_names)
     return messages
 
 

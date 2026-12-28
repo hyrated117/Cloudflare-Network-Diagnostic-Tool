@@ -189,6 +189,8 @@ PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 # the slug rather than a display name, and the `app` object is GitHub's record of who sent
 # the run, so a check reported under a required name by anything else is not the gate.
 REQUIRED_APP = "github-actions"
+# The name a finding gives a run whose app record and creator login are both empty.
+UNNAMED_APP = "an unnamed app"
 # The one status whose conclusion means anything; everything else is still running.
 COMPLETED = "completed"
 # Where GitHub hands a step a file whose Markdown it shows on the run's own page.
@@ -419,7 +421,7 @@ def status_run(status):
         "status": COMPLETED if completed else "in_progress",
         "conclusion": conclusions.get(state, state) if completed else "",
         "html_url": status.get("target_url") or "",
-        "app": {"name": login or "an unnamed app", "slug": login},
+        "app": {"name": login or UNNAMED_APP, "slug": login},
     }
 
 
@@ -456,8 +458,8 @@ def app_of(run):
     """The app that reported a run, by name, or by slug, or as unnamed."""
     app = run.get("app")
     if not isinstance(app, dict):
-        return "an unnamed app"
-    return str(app.get("name") or app.get("slug") or "an unnamed app")
+        return UNNAMED_APP
+    return str(app.get("name") or app.get("slug") or UNNAMED_APP)
 
 
 def concluded(run):
@@ -892,6 +894,13 @@ def step_summary(repeated, findings, counts="", escalated=(), deadline=DEADLINE_
     return True
 
 
+def app_map(apps):
+    """The expected app for each context, with the workflow pins as the default."""
+    if apps is None:
+        return required_apps()
+    return apps if isinstance(apps, dict) else dict(apps)
+
+
 def judge(runs, required, apps=None):
     """One `Outcome` per required context, in the order the list gives them.
 
@@ -901,10 +910,7 @@ def judge(runs, required, apps=None):
     came from another app is missing, and names that app in `reported_by`, so a wrong
     slug is visible in the finding rather than reading as a check nobody reports.
     """
-    if apps is None:
-        apps = required_apps()
-    elif not isinstance(apps, dict):
-        apps = dict(apps)
+    apps = app_map(apps)
     newest = latest_runs(runs)
     outcomes = []
     for context in required:
@@ -1103,6 +1109,23 @@ def commit_statuses_on(repo, sha, token=None):
     return statuses
 
 
+def commit_entry(item):
+    """One commit pair from the API listing, or None when it carries no sha."""
+    if not isinstance(item, dict):
+        return None
+    sha = str(item.get("sha") or "")
+    if not sha:
+        return None
+    commit = item.get("commit")
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    stamp = str((committer or {}).get("date") or "")
+    try:
+        when = datetime.strptime(stamp, STAMP).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        when = None
+    return (sha, when)
+
+
 def recent_commits(repo, token=None, page=1, at=None):
     """One page of commits and when each landed, newest first.
 
@@ -1139,19 +1162,9 @@ def recent_commits(repo, token=None, page=1, at=None):
         )
     commits = []
     for item in answer:
-        if not isinstance(item, dict):
-            continue
-        sha = str(item.get("sha") or "")
-        if not sha:
-            continue
-        commit = item.get("commit")
-        committer = commit.get("committer") if isinstance(commit, dict) else None
-        stamp = str((committer or {}).get("date") or "")
-        try:
-            when = datetime.strptime(stamp, STAMP).replace(tzinfo=timezone.utc)
-        except (TypeError, ValueError):
-            when = None
-        commits.append((sha, when))
+        entry = commit_entry(item)
+        if entry is not None:
+            commits.append(entry)
     if not commits and page == 1:
         raise ReadError(
             f"the API answered for `{DEFAULT_BRANCH}` in {repo} with no commits, so the "

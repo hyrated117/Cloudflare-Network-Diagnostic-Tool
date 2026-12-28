@@ -292,6 +292,11 @@ jobs:
       - name: Run the pre-push self-test on Windows
         run: python Tools/test_pre_push.py
 
+      # The TLS handshake timeout race is Windows-only and `Validate` runs the suite on
+      # Linux, so the same file runs here, on the platform the race occurs on.
+      - name: Run the DoH peer check on Windows
+        run: python Tools/test_doh_peer_check.py
+
       - name: Check PowerShell syntax
         shell: pwsh
         run: |

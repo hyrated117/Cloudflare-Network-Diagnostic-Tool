@@ -226,7 +226,7 @@ must be in a family, named in `NOT_HERE` with the workflow that runs it, or name
 belongs to the release procedure, `version_sites.py` is a module the version tools
 import, and `validate-json.py` is a skip because `ci.yml` runs it with a path.
 
-`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 32 things that fail
+`Tools/check-workflows.py` uses the same pinned PyYAML and asserts 33 things that fail
 silently on GitHub. A `branches:` filter on `pull_request` only matches a pull request whose
 base is listed, so with `main` as the one long-lived branch it still skips a pull request
 opened from a fork against its own branch; in `ci.yml`, `codeql.yml`, `dependency-review.yml`
@@ -536,8 +536,9 @@ also writes the body itself whenever the script composed none — a failed check
 unreadable script, or one that exited nonzero — the failure it is there for, and without a
 body of its own it would die before `gh` and file nothing. The script also caps what it
 quotes: an issue body past 65,536 characters is refused with a 422 that leaves nothing filed,
-so it keeps the first twenty lines of output, each cut to 500 characters, and says what it
-left out rather than letting a short list read as the whole finding. The cap is
+so it keeps the output's first lines while they fit 20,000 bytes, keeps its last ten lines,
+and cuts a line past 500 bytes to its start and its end, saying what it left out rather than
+letting a short list read as the whole finding. The cap is
 `Tools/cap-issue-body.sh`, which the pin and main-health reporters run too, and the rule
 holds each of those to the guarded call — the script is read only when the tree has it, since
 a failed checkout leaves neither it nor a log — so every audit cuts the same way and a later
@@ -625,9 +626,12 @@ releases, skips drafts and judges prereleases — their assets are served to use
 fails a release with no `verify-release.yml` run created at or after its publish that
 concluded `success`, naming for each how many runs came after the publish and what they
 concluded, so a red verifier reads differently from a missing one. It never compares the
-run's ref with the tag: the verifier is dispatched on the default branch so a fixed one
-applies to a release already published. A release published before this audit existed is
-named as a failure too, because an exemption list is a hole nobody re-reads, and
+run's ref with the tag: the verifier is dispatched on the default branch so the workflow
+and its reporter stay current, while its verification jobs check out the release tag so
+each release is judged by the rules it shipped with. That is what lets v1.0.1 and v1.0.2
+pass: their archives ship five-tool installers, and their own tags' checks expect five
+tools. A release published before this audit existed is named as a failure too, because
+an exemption list is a hole nobody re-reads, and
 `--max-releases` bounds the read to the ten newest, so a repository with a long tail does
 not turn one run into dozens of requests.
 
@@ -1071,9 +1075,12 @@ and Node's UTS#46, so `IDN_DIVERGENT` pins each server's exact answer, keeps the
 strict diff, and fails if they ever stop differing. Two structurally invalid ASCII names
 (`a..b`, an over-long label) are compared too: the resolver is asked and rejects them, and
 both servers must report the same `domain is not a valid hostname` result instead of
-CPython's `UnicodeError` or c-ares's `EBADNAME`. It is deterministic and offline —
-`trace_route` runs a shim traceroute that succeeds for one destination and exits 1 for
-another, and `health_score` is never generated — and `Validate` runs it as
+CPython's `UnicodeError` or c-ares's `EBADNAME`. MX, NS, SOA and TXT record lookups are
+stubbed from one record table as well: the Python stub answers the server's UDP DNS query
+through a socket fake, the Node stub answers the `Resolver` call, and each answer is
+asserted for its documented shape, sort order and de-duplication. It is deterministic and
+offline — `trace_route` runs a shim traceroute that succeeds for one destination and exits
+1 for another, and `health_score` is never generated — and `Validate` runs it as
 `Diff the servers on randomized requests`.
 
 `Tools/test_injection.py` covers the input side: a fake `traceroute` first on `PATH`
@@ -1212,9 +1219,15 @@ downloads the same two assets, checks the archive with `check-archive.py` and ha
 extracted pack to `Tools/check-installers.ps1`, so the PowerShell installers a Windows
 user runs are handshaked against published bytes too. The publishing job proves the
 local archive before upload; this proves the bytes GitHub serves, so a truncated,
-replaced or wrongly versioned upload fails a check instead of a user. It checks out the
-default branch, so a fixed verifier can be dispatched against an already published
-release.
+replaced or wrongly versioned upload fails a check instead of a user. It validates the tag
+and checks out the release tag in each verification job, so a release is judged by the
+rules from its own tag: a rule added to `main` later does not retroactively re-judge an old
+release. The workflow itself and its reporter are still loaded from the dispatch ref, so a
+fix to reporting applies to a release already published. That is what lets v1.0.1 and
+v1.0.2 pass: their archives ship the five-tool installers of their tags, so their own
+checks expect five tools instead of today's nine. `Tools/check-workflows.py` fails a
+verifier that checks out anything else, checks out before validating the tag, or runs a
+check before the tag checkout.
 
 That dispatch is not only for a fix. `release.yml` publishes with the run's
 `GITHUB_TOKEN`, and an event created with that token starts no workflow, so the
@@ -1222,10 +1235,11 @@ That dispatch is not only for a fix. `release.yml` publishes with the run's
 tag day creates: v1.0.1 published with no verification run behind it, and the one
 dispatched with `tag: v1.0.1` was what checked the bytes GitHub served. The
 publishing job now asks for it itself, in a step after the publish, which names the
-default branch so the verifier is the current one rather than the copy the tag was
-cut with, and the job holds `actions: write` because `gh workflow run` is refused
-without it. `Tools/check-workflows.py` fails a `release.yml` that drops the step,
-the tag, the default-branch ref, the order after the publish or the permission, and
+default branch so the workflow and its reporter are current rather than the copy the tag
+was cut with; the verification jobs then check out the release tag for that release's
+rules. The job holds `actions: write` because `gh workflow run` is refused without it.
+`Tools/check-workflows.py` fails a `release.yml` that drops the step, the tag, the
+default-branch ref, the order after the publish or the permission, and
 `Tools/test_check_workflows.py` pins each half.
 
 A verification that concludes red is reported too, because a tag's runs are on no check
@@ -1271,9 +1285,10 @@ Older reports with the shared title are left open for manual review because they
 contain failures for several tags.
 `Tools/check-workflows.py` fails a `verify-release.yml` that drops the reporter, the
 `always()` job or its two guards, either verification from `needs`, `issues: write`, the
-title, the tag, the tag format check before `gh`, a token or repository, pipefail, either
-asset, the digest comparison, the shared served-asset helper, the pinned lookup, the cap or
-the closer, and `Tools/test_check_workflows.py` pins each half.
+title, the tag, the tag format check before `gh`, the release-tag checkout that supplies
+the verification rules, a token or repository, pipefail, either asset, the digest
+comparison, the shared served-asset helper, the pinned lookup, the cap or the closer, and
+`Tools/test_check_workflows.py` pins each half.
 
 That reading is held generally, not only in this reporter: any step in a job with `needs`
 and an `if:` holding `always()` must read `needs.<job>.result`, because `failure()` and
@@ -1362,6 +1377,18 @@ into all of them. To bump:
 `python3 Tools/check-version.py` checks all of it locally: it fails when a site
 drifts from `VERSION`, when the changelog's newest dated section names another
 version, or when that version's release notes are missing or mis-titled.
+
+Before tagging, `python3 Tools/check-release-changelog.py` compares the non-merge
+commits since the previous reachable version tag with the newest `CHANGELOG.md`
+section. It fails when a commit that changes code, workflows or tooling shares no
+word of four or more letters with that section, apart from generic words. Merge
+commits are skipped because the commits on their branches are checked. Commits that
+touch only docs or tests, and empty commits, need no entry. A commit is skipped as a
+release bump only when its subject says `release bump`, it touches only version files
+and docs, and its version-file diff replaces version strings alone; any other change
+makes it checked.
+A commit whose message has a `Changelog: none` line opts out as internal release work
+that needs no entry.
 
 ## Conventions
 

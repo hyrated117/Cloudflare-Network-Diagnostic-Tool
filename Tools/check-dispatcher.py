@@ -322,7 +322,7 @@ def runs_of(body):
     return [run for run in runs if isinstance(run, dict)]
 
 
-def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
+def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=None):
     """(state, line) for the dispatches read: True clears, False files, None judges nothing.
 
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
@@ -444,7 +444,7 @@ def summary(lines):
         print(f"::warning::could not write the step summary: {error}", file=sys.stderr)
 
 
-def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret=""):
+def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret=None):
     """Print the line, write the summary, and return 0.
 
     A finding goes out as one `stalled: ` line and a `::warning` annotation, which the

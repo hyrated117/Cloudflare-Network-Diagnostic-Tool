@@ -1173,21 +1173,13 @@ def recent_commits(repo, token=None, page=1, at=None):
     return commits
 
 
-def audit(
-    repo,
-    token=None,
-    read_tip=None,
-    read_runs=None,
-    read_history=None,
-    required=None,
-    read_statuses=None,
-):
+def audit(repo, token=None, required=None, **readers):
     """(tip, outcomes, repeated, problems); a read that fails leaves the rest empty.
 
-    The readers are parameters so the self-test can hand it an answer without the network,
-    and so a caller can judge a ref of its own without this file growing a second path.
-    The tip's runs are read once and reused when the tip is the first of the recent
-    commits, which is what `recent_commits()` returns.
+    The readers come as keyword arguments so the self-test can hand it an answer without
+    the network, and so a caller can judge a ref of its own without this file growing a
+    second path. The tip's runs are read once and reused when the tip is the first of the
+    recent commits, which is what `recent_commits()` returns.
 
     Only the window is read for every run. The commits past it are read one at a time, and
     only for a check already found red across the window: a healthy repository pays one
@@ -1200,10 +1192,11 @@ def audit(
     the walk's budget is what `WALK_SECONDS` leaves of the job after the reads above it,
     less the worst case of one read, so the read it starts last still lands inside the job.
     """
-    read_tip = read_tip or tip_of
-    custom_runs = read_runs is not None
-    read_runs = read_runs or check_runs_on
-    read_history = read_history or recent_commits
+    read_tip = readers.get("read_tip") or tip_of
+    custom_runs = readers.get("read_runs") is not None
+    read_runs = readers.get("read_runs") or check_runs_on
+    read_history = readers.get("read_history") or recent_commits
+    read_statuses = readers.get("read_statuses")
     if read_statuses is None:
         read_statuses = (
             commit_statuses_on

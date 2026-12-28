@@ -1170,22 +1170,20 @@ class Report(unittest.TestCase):
             return main_health.Tip(tip, landed)
 
         def read_runs(_repo, sha, _token=None, _until=None):
-            if runs_for is not None:
-                return runs_for(sha)
-            return green() if runs is None else runs
+            return runs_for(sha) if runs_for is not None else (
+                green() if runs is None else runs
+            )
 
         def read_history(_repo, _token=None, page=1, at=None):
             # The tip first, then older commits, so the window is what the case says it is
             # without a second network reader. Every case hands one page, so a second asks
             # past the end, as the API does for a history shorter than one page.
-            if page > 1:
-                return []
             commits = history if history is not None else [tip] + [
                 f"{index:040x}" for index in range(2, main_health.HISTORY + 1)
             ]
             # The date comes with the listing, as it does live, and `undated` is that
             # listing answering with none for every commit.
-            return [
+            return [] if page > 1 else [
                 (
                     sha,
                     None

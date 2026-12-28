@@ -6,6 +6,10 @@
 # ones that carry an inline comment.
 config_version = "0"
 
+# Test files carry their own structure and subprocess patterns; Qlty's structure checks
+# skip them, and the triage below drops the expected Bandit findings.
+test_patterns = ["**/test_*.py"]
+
 [[source]]
 name = "default"
 default = true

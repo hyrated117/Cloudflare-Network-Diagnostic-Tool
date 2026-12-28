@@ -16,9 +16,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ### Added
 - `qlty check` is required on `main` from the `qltysh` app (`integration_id` `890766`), and
   `Tools/check-ruleset.py` and `Tools/check-main-health.py` audit the ruleset entry and the
-  tip's commit status with the app pin. `.qlty/qlty.toml` ignores Bandit `B404`, `B603`,
-  and `B607` in `Tools/test_*.py` for every test, so new tests no longer need inline
-  `qlty-ignore` comments. The dispatch Worker can mint a short-lived GitHub App
+  tip's commit status with the app pin. `.qlty/qlty.toml` marks `Tools/test_*.py` as
+  tests and ignores Bandit `B404`, `B603`, and `B607` there, so new tests no longer need
+  inline `qlty-ignore` comments. The dispatch Worker can mint a short-lived GitHub App
   installation token when its App secrets are set, and logs the fine-grained token's expiry
   date when 14 days or fewer remain.
 

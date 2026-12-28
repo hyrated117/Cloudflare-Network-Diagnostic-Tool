@@ -53,11 +53,6 @@ class RegistryError(Exception):
     """The registry could not be read or answered with an unexpected status."""
 
 
-class Completed:
-    def __init__(self, returncode):
-        self.returncode = returncode
-
-
 def fetch_version(url, timeout=REQUEST_TIMEOUT):
     """Return when the version endpoint exists; raise NotPublished on 404."""
     request = urllib.request.Request(

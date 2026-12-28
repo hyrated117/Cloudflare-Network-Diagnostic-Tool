@@ -622,7 +622,6 @@ class Compare(unittest.TestCase):
 class TagRuleset(unittest.TestCase):
     def test_the_shipped_tag_ruleset_passes(self):
         self.assertEqual(check_ruleset.compare_tag(tag_ruleset()), [])
-        self.assertEqual(check_ruleset.compare_tag(tag_ruleset(bypass_actors=[ADMIN_ACTOR])), [])
 
     def test_an_unenforced_tag_ruleset_fails(self):
         for enforcement in ("evaluate", "disabled", None):

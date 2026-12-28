@@ -59,10 +59,11 @@ unauthenticated request, which is how the daily run works, and `GITHUB_TOKEN` is
 passed to lift the unauthenticated quota. The tag audit's `bypass_actors` check needs a
 list GitHub returns only with write access to the ruleset: store a token with
 `Administration: write` as `RULESET_TOKEN` to turn it on, and the audit prints a note
-saying so when the field is absent. A private repository is different: reading a ruleset needs `Administration: read`,
-and a workflow cannot request it, because `administration` is not one of the keys a
-`permissions:` block accepts. `GITHUB_TOKEN` would then be refused (a 404, not a 403), and
-the fix is a fine-grained token with that permission stored as `RULESET_TOKEN`; the
+saying so when the field is absent. A private repository is different: reading a ruleset
+needs `Administration: read`, and a workflow cannot request it, because `administration`
+is not one of the keys a `permissions:` block accepts. `GITHUB_TOKEN` would then be
+refused (a 404, not a 403), and the fix is a fine-grained token with that permission
+stored as `RULESET_TOKEN`; the
 message this script prints for a refused read says so instead of blaming the ruleset for
 not existing.
 
@@ -592,8 +593,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     problems = []
-    notes = []
-    skipped_bypass = False
+    bypass_note = ""
     if not args.repo:
         problems.append(
             "no repository: pass --repo owner/name, or set GITHUB_REPOSITORY, which a "
@@ -613,11 +613,10 @@ def main(argv=None):
             problems.extend(compare_tag(tag_data))
             notice = tag_bypass_notice(tag_data)
             if notice:
-                skipped_bypass = True
-                notes.append(f"tag ruleset {args.tag_ruleset}: {notice}")
+                bypass_note = f"tag ruleset {args.tag_ruleset}: {notice}"
 
-    for note in notes:
-        print(f"note: {note}")
+    if bypass_note:
+        print(f"note: {bypass_note}")
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
@@ -630,7 +629,7 @@ def main(argv=None):
         "Actions) and a pull request before merging, is enforced, covers the default "
         "branch and has no bypass actor"
     )
-    if skipped_bypass:
+    if bypass_note:
         print(
             f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags and "
             "covers v* tags with a creation rule; the admin-only bypass check was skipped "

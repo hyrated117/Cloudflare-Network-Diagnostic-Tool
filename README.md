@@ -1,8 +1,10 @@
 # Cloudflare Network Diagnostic Tool 
 
+[![Verify release audit](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/actions/workflows/verify-release-audit.yml/badge.svg)](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/actions/workflows/verify-release-audit.yml)
+
 Network diagnostics over the Model Context Protocol (MCP). Two dependency-free
 stdio servers — Node.js (`server/index.js`) and Python (`server/index.py`) — expose
-the same five tools to any MCP client, with installers that place a server and a
+the same nine tools to any MCP client, with installers that place a server and a
 ready-to-use client config in your home directory.
 
 This repository contains the MCP servers, installers and documentation. It does
@@ -14,8 +16,8 @@ those are tracked in [ROADMAP.md](./ROADMAP.md).
 - Node.js 18+ **or** Python 3.8+ (either runtime is enough)
 - An MCP-capable client, or `stdio` plus JSON-RPC
 
-Neither server uses third-party packages, so no `npm install` or `pip install` is
-involved.
+Neither server uses third-party packages. You can copy a server with the installers,
+or install the command from npm or PyPI.
 
 Both minimums run in CI: the `Validate` job also runs on Node 18 and Python 3.8, so a
 runtime that stops working at the floor fails before a release rather than after it.
@@ -55,6 +57,48 @@ The single-runtime installers place the server at `server/index.py` or
 
 The Python installer and the Node CLI use that folder on Windows too, so
 `node installers\cli.js status` reads the install a `.ps1` file wrote.
+
+### npm and PyPI
+
+```bash
+npm install -g cloudflare-network-diagnostic-tool-server  # Node.js 18+
+pip install cloudflare-network-diagnostic-tool            # Python 3.8+
+```
+
+Both packages install the `cloudflare-network-diagnostic-tool` command and run the
+same stdio server with no third-party dependencies.
+
+### Verify a release
+
+The verifier records each result on the tag commit and the release page. A verified
+release carries `verification-record.json` as an asset, a `**Verification:** verified`
+line and a hidden record marker in its body, and a `release-verification` commit
+status. The report job signs the record with a GitHub artifact attestation, and the
+release audit requires the separate macOS verification job (`verify-release-macos.yml`)
+to pass before a release counts as verified. Check a release against GitHub yourself:
+
+```bash
+python3 Tools/check-release-record.py --tag v1.1.0
+```
+
+The command checks that the tag still points at the recorded commit on `main`, the
+release target matches it, the verification run's two verification jobs passed, the
+macOS verification passed, the served asset SHA-256 digests match the record, and the
+record asset has a stored signed attestation. Set `GITHUB_TOKEN` (with
+`attestations: read`) to raise the API quota and read attestations. Verify the
+attestation's signature with the GitHub CLI:
+
+```bash
+gh release download v1.1.0 --repo hyrated117/Cloudflare-Network-Diagnostic-Tool \
+  --pattern verification-record.json
+gh attestation verify verification-record.json \
+  --repo hyrated117/Cloudflare-Network-Diagnostic-Tool
+```
+
+Releases verified before verification records and the macOS job existed are accepted
+by the audit as legacy releases; re-run the verifier for such a tag to record, attest
+and check it on macOS. The macOS workflow extracts each published pack, runs the POSIX
+installers and checks the generated client config on a macOS runner.
 
 ### Python installer
 
@@ -112,11 +156,15 @@ printf '%s\n' \
 
 | Tool | Purpose |
 |---|---|
-| `dns_check` | Resolve IPv4 and IPv6 addresses for a domain |
+| `dns_check` | Resolve IPv4/IPv6 addresses, or MX/NS/SOA/TXT records, for a domain |
 | `doh_test` | Send a request to a DNS-over-HTTPS endpoint |
 | `trace_route` | Run the system `traceroute`, `tracepath` or `tracert` |
-| `health_score` | TCP reachability probe to `1.1.1.1:443` |
+| `health_score` | Weighted score from TCP, DNS and DoH checks against Cloudflare |
 | `export_results` | Format a result object as JSON or CSV |
+| `mx_lookup` | Look up MX records for a domain |
+| `ns_lookup` | Look up NS records for a domain |
+| `soa_lookup` | Look up the SOA record for a domain |
+| `dnssec_check` | Check whether a domain's answer is DNSSEC validated |
 
 Arguments, result fields, statuses and timeouts are documented in
 [docs/Modules.md](./docs/Modules.md).
@@ -236,7 +284,7 @@ DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixt
 
 - [docs/README.md](./docs/README.md) — documentation index
 - [docs/Architecture.md](./docs/Architecture.md) — components, protocol, configuration
-- [docs/Modules.md](./docs/Modules.md) — the five tools
+- [docs/Modules.md](./docs/Modules.md) — the nine tools
 - [docs/Export.md](./docs/Export.md) — `export_results` formats
 - [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) — common issues and error codes
 - [SECURITY.md](./SECURITY.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) ·

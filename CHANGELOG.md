@@ -89,13 +89,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   names the event it read. A push to `main` also clears it, which is the price of reading any
   trigger, so the newest run the cron itself created is read beside it and its age is named
   on every line: a line a push or a dispatch cleared still says whether the cron fires.
-- `Tools/check-counts.py` reads a `.yaml` workflow file as well as a `.yml` one when it
-  counts the shared concurrency groups, so the suffix GitHub also accepts cannot hide a
-  group from the count. Its claim on the key-set bullet above names the `## [Unreleased]`
-  section, so only the copies still inside it are checked: on release day that bullet moves
+- `Tools/check-counts.py` reads both `.yaml` and `.yml` workflow files and counts shared
+  concurrency groups declared as either a scalar or a block mapping. Its claim on the
+  key-set bullet above names the `## [Unreleased]` section, so only the copies inside it
+  are checked: on release day that bullet moves
   under a dated heading, where a shipped release's notes describe the version they shipped,
-  and the claim stops reading a number that is no longer this tree's. A reworded sentence
-  still fails, because no copy of it would be left anywhere in the file.
+  and the claim stops reading a number that is no longer this tree's. Rewording the
+  Unreleased claim fails only if its pattern no longer matches anywhere in the changelog;
+  a dated copy can mask the change.
 - Every audit's issue lookup now takes the author as well as the title: the pinned
   `ISSUE_LOOKUP` reads `--json number,title,author` and keeps the issue that
   `github-actions[bot]` filed, so an issue a participant files under an audit's title is
@@ -215,11 +216,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ### Fixed
 - Each of the five audit workflows carries a concurrency group, one per audit and named
   after its file, so two runs of one audit cannot both rewrite the one issue body it keeps:
-  both looked the issue up, both wrote, and the older judgement could land last. The wait
-  costs no judgement, since each run reads GitHub's stored state as it stands rather than
-  one commit, and `cancel-in-progress` stays false in all five. `Tools/check-workflows.py`
-  fails an audit whose group is missing, keyed on anything else, or set to cancel the run
-  in flight, and `Tools/test_check_workflows.py` pins each of those.
+  both looked the issue up, both wrote, and the older judgement could land last. Each uses
+  `queue: max` so a drill cannot replace a pending real audit, and `cancel-in-progress`
+  stays false so the active run can finish its issue updates. `Tools/check-workflows.py`
+  checks the group, queue mode and cancellation setting.
 - `Tools/check-dispatcher.py` no longer reads a hand dispatch as the Cloudflare Worker
   starting the audit. A press of **Run workflow** and a drill create the same
   `workflow_dispatch` event the Worker's dispatch creates, and GitHub records no account on

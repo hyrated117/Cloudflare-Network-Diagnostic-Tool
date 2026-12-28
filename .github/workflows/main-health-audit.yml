@@ -257,15 +257,11 @@ permissions:
   pull-requests: read
   issues: write
 
-# One group, shared by every run a merge, the schedule or a dispatch starts: each issue
-# below is one body per title, and two runs that reach those steps together each look one
-# up and each write, so the older judgement can land last on the lookup the other has
-# already overtaken. The shared group makes them take turns. The wait costs no judgement —
-# every run judges the tip of `main` as it stands, not one commit — so a run a third arrival
-# replaces while it waits is judged by the run that replaced it. `cancel-in-progress` stays
-# false, since a run stopped midway would leave an issue half written.
+# One group per audit keeps issue lookups and writes serial. Queue waiting runs so a drill
+# cannot replace a pending real audit, and let the run in flight finish its issue updates.
 concurrency:
   group: main-health-audit
+  queue: max
   cancel-in-progress: false
 
 jobs:

@@ -148,17 +148,14 @@ its own, which the runner has no path for. A file one workflow does run by hand 
 in `RECHECKS` with why, and each entry there is held to a step in that workflow that runs
 the file: an entry whose step has gone fails, so the exception cannot outlive its reason.
 
-Concurrency: a group holds one working run and one pending run, and the pending one is
-replaced by whatever arrives next, even with `cancel-in-progress: false`. A group keyed on
-the ref — or on the tag, which `release.yml` and `verify-release.yml` used — is therefore
-shared by every run for it, and a run can be cancelled while it waits for a runner: on
-2026-12-02 every queued `ci.yml` run on `main` was replaced by the next push or dispatch
-and never started. All three must key their group on `github.run_id`, which is unique per
-run, so no other run can join it. The four scheduled audits are the other way round: each
-carries one group its runs share, because two runs that both write the one issue body are
-the fault there, and a run replaced while it waits loses nothing — every run reads
-GitHub's stored state as it stands rather than one commit. `Tools/check-workflows.py`
-holds each audit to the group its own name gives it.
+Concurrency: by default a group holds one working run and one pending run, and the
+pending one is replaced by whatever arrives next, even with `cancel-in-progress: false`.
+A group keyed on the ref — or on the tag, which `release.yml` and `verify-release.yml`
+used — is therefore shared by every run for it, and a run can be cancelled while it waits
+for a runner: on 2026-12-02 every queued `ci.yml` run on `main` was replaced by the next
+push or dispatch and never started. All three must key their group on `github.run_id`,
+which is unique per run. Each scheduled audit instead shares a group to serialize its
+issue updates and sets `queue: max` so a drill cannot replace a pending real audit.
 
 Copilot setup steps: Copilot coding agent reads exactly one job, named
 `copilot-setup-steps`, from `.github/workflows/copilot-setup-steps.yml`, and ignores the
@@ -3896,8 +3893,15 @@ def passes_argument(script, argument):
 def check_audit_concurrency(label, data, audit):
     """Keep runs of the same audit from updating its issue at the same time.
 
-    A replacement for a queued run reads the same current GitHub state. An active run
-    must finish so its issue updates are not interrupted.
+    The issue an audit keeps is one body per title: each run looks it up, composes a body
+    and writes it. Two runs that reach those steps together each find the same number and
+    each write, so the older judgement can land last on the lookup the other has already
+    overtaken, and a reader is told a fault is current when the run that replaced it found
+    none. The shared group makes them take turns instead.
+
+    A drill skips the real check, so it cannot stand in for a pending ordinary audit.
+    `queue: max` keeps both waiting runs. `cancel-in-progress` must stay false so the run
+    in flight can finish writing its issues.
     """
     group = audit["workflow"].rsplit(".", 1)[0]
     block = data.get("concurrency") if isinstance(data, dict) else None
@@ -3909,7 +3913,7 @@ def check_audit_concurrency(label, data, audit):
     if not isinstance(block, dict):
         return fail(
             f"{label}: concurrency must be a mapping naming {group!r} and "
-            f"cancel-in-progress false, got {block!r}"
+            f"queue: max with cancellation disabled, got {block!r}"
         )
     actual_group = block.get("group")
     wrong_group = actual_group != group
@@ -3920,12 +3924,17 @@ def check_audit_concurrency(label, data, audit):
             "audit so that two runs take turns at the issue body, got "
             f"{actual_group!r}"
         )
+    if block.get("queue") != "max":
+        fail(
+            f"{label}: concurrency.queue must be 'max' so a drill cannot replace a "
+            f"pending real audit, got {block.get('queue')!r}"
+        )
     if cancel:
         fail(
             f"{label}: concurrency.cancel-in-progress cancels a run midway, which leaves "
             f"the issue half written, got {cancel!r}"
         )
-    if not wrong_group and not cancel:
+    if not wrong_group and block.get("queue") == "max" and not cancel:
         print(f"ok {label}: one concurrency group, shared by every run of the audit")
 
 

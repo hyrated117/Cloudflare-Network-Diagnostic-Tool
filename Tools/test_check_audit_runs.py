@@ -1531,6 +1531,48 @@ class Weekly(unittest.TestCase):
             f"({(NOW - timedelta(hours=200)).strftime(STAMP)}, failure)",
         )
 
+    def test_an_unreadable_cron_response_does_not_hide_a_fresh_scan(self):
+        for body, trouble, detail in (
+            (None, "api.github.com answered HTTP 503", "HTTP 503"),
+            ([], None, "not a JSON object"),
+        ):
+            with self.subTest(detail=detail):
+                status, out, err = run_main(
+                    request=self.weekly(
+                        **{"codeql.yml/runs?event=schedule": (body, trouble)}
+                    )
+                )
+                self.assertEqual(status, 0)
+                self.assertEqual(err, "")
+                self.assertIn("ok codeql.yml's weekly scan last succeeded 100.0h ago", out)
+                self.assertIn("the age of its own `schedule` could not be read", out)
+                self.assertIn(detail, out)
+
+    def test_a_recent_failed_cron_cannot_clear_a_stale_success(self):
+        stale_success = {
+            "workflow_runs": [
+                {"event": "push", "updated_at": ago(200), "conclusion": "success"}
+            ],
+        }
+        recent_failure = {
+            "workflow_runs": [
+                {"event": "schedule", "updated_at": ago(1), "conclusion": "failure"}
+            ],
+        }
+        status, _, err = run_main(
+            request=self.weekly(
+                **{
+                    "codeql.yml/runs?branch=main&status=success": (stale_success, None),
+                    "codeql.yml/runs?event=schedule": (recent_failure, None),
+                }
+            )
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("FAIL: codeql.yml's weekly scan last succeeded 200.0h ago", err)
+        self.assertIn(", by push)", err)
+        self.assertIn("its own `schedule` last fired 1.0h ago", err)
+        self.assertIn(", failure)", err)
+
     def test_the_flag_does_not_move_the_weekly_bound(self):
         # `--max-age-hours` is the daily bound: a day and a half would call every ordinary
         # skipped weekly slot a stopped cron.

@@ -1385,6 +1385,18 @@ into all of them. To bump:
 drifts from `VERSION`, when the changelog's newest dated section names another
 version, or when that version's release notes are missing or mis-titled.
 
+Before tagging, `python3 Tools/check-release-changelog.py` compares the non-merge
+commits since the previous reachable version tag with the newest `CHANGELOG.md`
+section. It fails when a commit that changes code, workflows or tooling shares no
+word of four or more letters with that section, apart from generic words. Merge
+commits are skipped because the commits on their branches are checked. Commits that
+touch only docs or tests, and empty commits, need no entry. A commit is skipped as a
+release bump only when its subject says `release bump`, it touches only version files
+and docs, and its version-file diff replaces version strings alone; any other change
+makes it checked.
+A commit whose message has a `Changelog: none` line opts out as internal release work
+that needs no entry.
+
 ## Conventions
 
 - Keep the Node (`server/index.js`) and Python (`server/index.py`) servers

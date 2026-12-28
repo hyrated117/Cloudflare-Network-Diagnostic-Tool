@@ -86,6 +86,9 @@ The repository ships two MCP stdio servers, their installers and documentation â
 
 ## 6. Release
 
+The full release, trusted-publishing, bootstrap, audit-watch and yank/rollback steps are
+in [docs/Release-Checklist.md](./docs/Release-Checklist.md).
+
 - [ ] `VERSION` edited and `Tools/stamp-version.py` run â€” one edit and one command write
   all twelve sites (sixteen literals); `--dry-run` lists what would change
 - [ ] `Tools/check-version.py` green **(automated: `Check version consistency`)**: it

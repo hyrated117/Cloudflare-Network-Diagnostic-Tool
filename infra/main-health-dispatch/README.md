@@ -192,6 +192,21 @@ curl "http://localhost:8787/__scheduled?cron=*/15+*+*+*+*"
 npx wrangler tail
 ```
 
+## Repair checklist
+
+When the dispatcher stops, repair it in this order:
+
+1. In Workers Logs, open the newest `scheduled` row and read the error. A missing token
+   reads `GITHUB_DISPATCH_TOKEN is not set`; a missing heartbeat names
+   `WORKER_HEARTBEAT_SECRET`.
+2. In this directory, run `npx wrangler secret list`. It must show
+   `GITHUB_DISPATCH_TOKEN` and `WORKER_HEARTBEAT_SECRET`.
+3. Set a missing secret with `npx wrangler secret put <NAME>`, then run
+   `npx wrangler secret list` again.
+4. Wait one cron slot. Confirm in Workers Logs the `dispatched …` line with no error
+   row, and in the Actions tab a run titled `Main health [main-health-dispatch]`. A
+   signed run inside the bound closes the stopped-timer issue.
+
 The log line
 `dispatched hyrated117/Cloudflare-Network-Diagnostic-Tool main-health-audit.yml on main at …`
 is one run started. The Actions tab shows it with the `workflow_dispatch` event.

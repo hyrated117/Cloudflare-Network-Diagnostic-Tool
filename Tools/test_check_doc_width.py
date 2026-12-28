@@ -294,6 +294,7 @@ class Scope(unittest.TestCase):
         for name in (
             ".github/pull_request_template.md",
             "Tools/wheels/README.md",
+            "Tools/mcp-sdk/README.md",
             "release/v1.0.0/release-notes.md",
         ):
             self.assertIn(name, documents)

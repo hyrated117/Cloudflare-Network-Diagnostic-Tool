@@ -297,6 +297,16 @@ jobs:
       - name: Run the DoH peer check on Windows
         run: python Tools/test_doh_peer_check.py
 
+      # The MCP SDK self-test writes fake `node` and `npm` commands as `.cmd` shims on
+      # Windows, a path the suite runs only on Linux with shebang scripts.
+      - name: Run the MCP SDK self-test on Windows
+        run: python Tools/test_mcp_sdk_selftest.py
+
+      # The real SDK test resolves Windows `npm` as a `.cmd` shim while it starts both
+      # servers directly, a path the Linux Validate legs do not exercise.
+      - name: Run the MCP SDK test on Windows
+        run: python Tools/test_mcp_sdk.py
+
       - name: Check PowerShell syntax
         shell: pwsh
         run: |

@@ -138,7 +138,7 @@ a check that lands tomorrow is run without an edit here: do not add its name to 
 file. A file it cannot run is named in its `NOT_HERE` table with what it needs instead,
 and `Tools/check-workflows.py` holds both that table and this section to the tree.
 
-What the suite does not cover is the syntax, the JSON file and the one package:
+What the suite does not cover is the syntax, the JSON file and the Python package:
 
 ```bash
 node --check server/index.js
@@ -152,6 +152,11 @@ python3 Tools/run-tests.py
 ```
 
 `node --check` validates one file at a time, so list each file on its own line.
+`Tools/test_mcp_sdk.py` needs Node 20 or newer and installs
+`@modelcontextprotocol/client` `2.6.0` and its pinned transitive packages from
+`Tools/mcp-sdk` with `npm --offline` into `.venv/mcp-sdk` on first run; it tests both
+protocol eras against both servers and adds no dependency to either server. The Node 18
+floor leg reports a skip.
 
 The release archive is built, checked and installed from here, because each of these
 takes an argument the runner has no path for:

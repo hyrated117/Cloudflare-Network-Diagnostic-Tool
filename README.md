@@ -178,7 +178,7 @@ python3 -m compileall -q server installers Tools
 bash -n installers/*.sh Tools/*.sh
 python3 server/smoke_test.py        # protocol smoke test, no network access
 python3 Tools/validate-json.py .    # JSON syntax
-python3 -m pip install --quiet pyyaml==6.0.3   # the only package the checks need
+python3 -m pip install --quiet pyyaml==6.0.3   # PyYAML for the workflow checks
 python3 Tools/run-tests.py          # every check and self-test, by discovery
 ```
 
@@ -191,6 +191,13 @@ names a workflow that does not run the file — another workflow mentioning it b
 nothing — when a script in `Tools/` is in neither family and named nowhere, or when a
 workflow step — or a command in this file or in `.github/copilot-instructions.md` — runs a
 file the runner already runs with no argument of its own.
+
+`Tools/test_mcp_sdk.py` drives both servers through the official
+`@modelcontextprotocol/client` `2.6.0` SDK in the legacy and modern protocol eras. It
+installs the pinned SDK and transitive packages from the tarballs in `Tools/mcp-sdk`
+with `npm --offline` into `.venv/mcp-sdk` on first run, so the checks never contact
+the npm registry. It needs Node 20 or newer; the Node 18 floor leg reports a skip.
+Neither server gains a dependency.
 
 The `Validate` job runs those lines on Linux in that order, and a `core-checks` job runs
 the six checks that need no Linux tooling — syntax checks, smoke test, conformance,

@@ -3,8 +3,9 @@
 
 Every Markdown file the repository's authors write is covered. `SOURCES` names each place
 they write one — the notes at the root, `.github/` with its pull-request template, `docs/`,
-each release's notes under `release/<version>/`, and the wheel note beside `Tools/wheels/` —
-rather than scanning the tree, so a place added later is a line there and the generated
+each release's notes under `release/<version>/`, and the notes beside `Tools/wheels/` and
+`Tools/mcp-sdk/` — rather than scanning the tree, so a place added later is a line there
+and the generated
 trees a checkout holds (`node_modules`, a virtualenv) are never read. `CHANGELOG.md` has
 its own check in `Tools/check-changelog-width.py`, written before this one, so it is left to
 that check rather than measured twice.
@@ -50,6 +51,7 @@ SOURCES = (
     "*.md",
     ".github/*.md",
     "Tools/wheels/*.md",
+    "Tools/mcp-sdk/*.md",
     "docs/*.md",
     "release/*/*.md",
 )

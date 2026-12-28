@@ -79,6 +79,7 @@ CLAIMS = [
     ("README.md", r"the same (\w+) tools", "tools"),
     ("README.md", r"— the (\w+) tools", "tools"),
     ("docs/Modules.md", r"\*\*same (\w+) tools\*\*", "tools"),
+    ("docs/README.md", r"The (\w+) diagnostic tools exposed", "tools"),
     ("ROADMAP.md", r"\*\*(\w+) tools\*\*", "tools"),
     ("docs/ROADMAP.md", r"(\w+) tools \(", "tools"),
     (".github/copilot-instructions.md", r"the same (\w+) tools", "tools"),

@@ -20,7 +20,7 @@ Register of the open code-scanning alerts: the fix for each, and when it was las
 ## Feature Documentation
 
 ### [Modules.md](./Modules.md)
-The five diagnostic tools exposed by the MCP servers.
+The nine diagnostic tools exposed by the MCP servers.
 
 ### [Export.md](./Export.md)
 Formatting results as JSON or CSV with the `export_results` tool.

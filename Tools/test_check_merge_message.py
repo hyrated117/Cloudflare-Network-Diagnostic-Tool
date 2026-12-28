@@ -41,6 +41,7 @@ import importlib.util
 import io
 import json
 import pathlib
+# qlty-ignore(bandit:B404): the test runs git to resolve HEAD.
 import subprocess
 import tempfile
 import unittest
@@ -350,6 +351,7 @@ class Command(unittest.TestCase):
         self.assertTrue(out.endswith("state: complete\n"), out)
 
     def test_head_resolves_once_for_both_reads(self):
+        # qlty-ignore(bandit:B603, bandit:B607): argv is a fixed list, git comes from PATH.
         sha = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=HERE, encoding="utf-8"
         ).strip()

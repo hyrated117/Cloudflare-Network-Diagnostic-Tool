@@ -51,6 +51,7 @@ import importlib.util
 import json
 import os
 import re
+# qlty-ignore(bandit:B404): the helper starts git as a child process.
 import subprocess
 import sys
 import time
@@ -122,6 +123,7 @@ def read(ref):
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
+        # qlty-ignore(bandit:B310): the URL is fixed HTTPS and redirects are refused.
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             return response.read().decode("utf-8", "replace"), None
     except urllib.error.HTTPError as error:
@@ -221,6 +223,7 @@ def commit_sha(ref):
     if re.fullmatch(r"[0-9a-fA-F]{40}", given):
         return given.lower()
     try:
+        # qlty-ignore(bandit:B603, bandit:B607): argv is a fixed list, git comes from PATH.
         answer = subprocess.run(
             ["git", "rev-parse", "--verify", "--end-of-options", f"{given}^{{commit}}"],
             cwd=HERE.parent,
@@ -353,6 +356,7 @@ def message_from(commit, path):
     """The message to judge: the named file, standard input, or the commit's own."""
     if path in (None, ""):
         try:
+            # qlty-ignore(bandit:B603, bandit:B607): fixed list, git from PATH.
             answer = subprocess.run(
                 ["git", "show", "-s", "--format=%B", commit],
                 cwd=HERE.parent,

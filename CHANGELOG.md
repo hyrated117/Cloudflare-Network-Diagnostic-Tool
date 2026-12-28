@@ -13,6 +13,107 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
+### Added
+- Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
+  versions `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`. Modern requests
+  use `server/discover`, per-request `params._meta`
+  (`io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
+  `_meta["io.modelcontextprotocol/serverInfo"]`, and cache hints (`ttlMs: 3600000`,
+  `cacheScope: "public"`) on discovery and tool listing. A modern request missing
+  `protocolVersion` (on `server/discover`) or `clientCapabilities` is `-32602`; an
+  unsupported version is `-32022` with `data.supported` and `data.requested`.
+- Every tool in `tools/list` now carries MCP `annotations`: a `title`, with
+  `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and
+  `openWorldHint` true for the eight network or process tools and false for
+  `export_results`.
+- `Tools/check-release-changelog.py` compares non-merge commits since the previous
+  release tag with the newest `CHANGELOG.md` section and fails before a tag is cut
+  when a commit subject shares no word of four or more letters with that section.
+  Merge commits are skipped because the commits on their branches are checked.
+  Commits that touch only docs or tests, and empty commits, need no entry. A commit
+  is skipped as a release bump only when its subject says `release bump`, it touches
+  only version files and docs, and its version-file diff replaces version strings
+  alone; any other change makes it checked. A `Changelog: none` line in the commit
+  message opts out as internal release work that needs no entry.
+  `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+
+### Changed
+- `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
+  The job has `id-token: write`, runs Node 24 with the package cache off, and installs
+  `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.
+- The package metadata now points at the canonical GitHub repository
+  `hyrated117/Cloudflare-Network-Diagnostic-Tool`: `server/package.json`'s `repository.url`
+  and `homepage`, and `pyproject.toml`'s `Homepage`, `Source` and `Issues`. This lets npm
+  trusted publishing match the repository.
+- Release verification now checks each release tag's own rules. `verify-release.yml` and
+  the new `verify-release-macos.yml` check out the release tag before running its checks,
+  so older releases keep their own tool contracts. `verify-release.yml` sets the top-level
+  `run-name: Verify release ${{ github.event.release.tag_name || inputs.tag }}` to bind a
+  run to its release tag. The Linux and Windows verification jobs handshake the installers
+  they can run; the macOS workflow extracts each published pack, runs the POSIX installers
+  and checks the generated client config. Each verification rebuilds the archive and
+  compares it with the served bytes (`Tools/check-reproducibility.py`). Successful runs
+  attach `verification-record.json` with a GitHub artifact attestation, write a
+  `**Verification:** verified` line and record marker in the release body, and post a
+  `release-verification` commit status on the tag commit. `release.yml` dispatches both
+  verifier workflows after it publishes a release, and its publish job runs
+  `Tools/check-registry-packages.py` after upload.
+- `verify-release-audit.yml` now runs `Tools/check-registry-packages.py` to clean-install
+  the npm and PyPI packages and handshake their servers. It auto-dispatches the verifier
+  for unverified releases, accepts releases verified before records and the macOS job
+  existed as legacy releases, and the README shows the audit badge and a
+  **Verify a release** section that runs `Tools/check-release-record.py`.
+- New pull-request checks build and install the npm tarball and Python wheel
+  (`package-builds.yml`, `Tools/check-package-builds.py`), handshake the PowerShell
+  installers on Windows (`installer-handshake.yml`), and delete the head branch after a
+  pull request merges (`branch-cleanup.yml`).
+- `initialize` now echoes any supported legacy version (`2024-11-05`, `2025-03-26`,
+  `2025-06-18`, `2025-11-25`) and falls back to `2025-11-25` for any other requested
+  version, instead of always answering `2024-11-05`. Legacy result shapes are
+  unchanged apart from the new tool annotations.
+- `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
+  modern stateless requests; its randomized corpus now includes both protocol eras.
+
+### Fixed
+- `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
+  `verify` and `verify-windows` jobs when the workflow run itself did not conclude
+  `success`, rather than treating a failed report job as proof the bytes were never
+  checked. It accepts a run only when its display title is `Verify release <tag>` for the
+  exact release tag, and both verification jobs ran the `Checkout the verifier at the
+  release tag` step successfully. It requires a green `verify-release-macos.yml` run
+  created after the publish and a verification record that matches the served tag and
+  assets and has a stored signed attestation; releases verified before records and the
+  macOS job existed are accepted as legacy releases. A jobs read that fails for a newer
+  candidate keeps a known successful workflow run and fails the audit closed only when no
+  run proves verification; a read error on one release keeps the verdicts of the others,
+  an older successful run for the same tag keeps the release verified, and a runs list
+  still full at the page limit fails closed. It reports API read problems as `ERROR:` lines
+  instead of `FAIL: release ` lines, and `verify-release-audit.yml` counts and files only
+  `FAIL: release ` lines as unverified releases while including the `ERROR:` lines in the
+  issue body. API error bodies are redacted before they reach a log or an issue.
+  `Tools/check-workflows.py` pins the `run-name`, both verification job names and the
+  macOS run name, and `Tools/test_check_verify_release.py` and
+  `Tools/test_check_workflows.py` cover the new cases.
+- `doh_test` now reports `DoH request exceeded 5 seconds` when a Windows TLS handshake
+  raises another error type, such as `ssl.SSLError` or `OSError`, within half a second of
+  the deadline, before the Python deadline timer fires. The half-second grace covers only
+  the TLS handshake: an error after the handshake is `Request failed` unless the deadline
+  has passed, and a body cut after the deadline reports the timeout rather than the
+  incomplete-body message. `Tools/test_doh_peer_check.py` pins the handshake error inside
+  and outside the grace window, a post-handshake error near the deadline, and the body
+  deadline cases, and the Windows CI job now runs that file.
+- `Tools/cap-issue-body.sh` now keeps findings in a capped audit issue body instead of
+  keeping only the first page. It keeps the first lines while they fit 20,000 bytes,
+  always keeps the last ten lines, and cuts a long line to its first 400 bytes and last
+  100 around ` [...] `, so the worst case stays within GitHub's body limit and a finding
+  past the first twenty lines or 500 bytes is not dropped. `Tools/test_cap_issue_body.py`,
+  `Tools/test_main_health_issue.py` and `Tools/test_ruleset_audit_issue.py` cover it.
+
+## [1.1.0] - 2026-12-22
+
 ### Security
 - Node's `CNDT_DEBUG` diagnostic now escapes remote text to one ASCII line, caps it at
   1024 characters and writes it through a detached helper process that cannot hold the
@@ -47,11 +148,33 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 32.
+  the token until this change. This takes the workflow-check count from 30 to 33.
 - `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
   site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
 ### Added
+- Four new tools on both servers: `mx_lookup`, `ns_lookup`, `soa_lookup` and
+  `dnssec_check`. The record lookups ask Cloudflare's DoH JSON endpoint (or the test
+  fixture origin) and return sorted, lowercased records; `dnssec_check` reports whether the
+  validating resolver set the Authenticated Data flag. `Tools/check-conformance.py` and
+  `Tools/test_parity.py` cover the new tools against loopback fixtures, and the docs and
+  counts now name nine tools.
+- `dns_check` accepts an optional `record_type` of `MX`, `NS`, `SOA` or `TXT` on both
+  servers. A record query goes to DNS only (not the hosts file) with a 5 second deadline:
+  Node uses a `dns.promises.Resolver` and Python sends the DNS wire query to the system
+  resolvers, over TCP when the answer is truncated, and follows a CNAME chain. Both return
+  `recordType` and a `records` list instead of `addresses`, with names lower-case and
+  without a trailing dot: MX objects sorted by priority then exchange (a null MX is
+  `{"priority":0,"exchange":""}`), NS names sorted, TXT chunk lists sorted as UTF-8
+  bytes, and SOA one object, all de-duplicated. Any other `record_type` is refused with
+  `-32602` before a lookup. `Tools/test_parity.py` stubs the answers from one record table
+  in both runtimes and asserts each shape, sort order and the refusal;
+  `docs/Modules.md`, `docs/TROUBLESHOOTING.md`, `docs/Architecture.md`,
+  `docs/Privacy.md`, `SECURITY.md` and both roadmaps describe the lookups.
+- The Node.js server is now publishable to npm (`cloudflare-network-diagnostic-tool-server`)
+  and the Python server to PyPI (`cloudflare-network-diagnostic-tool`), both installing
+  the `cloudflare-network-diagnostic-tool` command. The release workflow publishes both
+  packages after the GitHub release, skipping a version already on the registry.
 - `.github/workflows/main-health-audit.yml` now asks the Actions API when
   `infra/main-health-dispatch/` last started it with `workflow_dispatch`, and files one
   issue when that is older than three hours, rather than leaving the fault in the Worker's
@@ -115,6 +238,34 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 
 ### Changed
+- `pin-audit.yml`, `ruleset-audit.yml`, `verify-release-audit.yml`, `key-drift-audit.yml`
+  and `main-health-audit.yml` now serialize their audit job with a shared group,
+  `cancel-in-progress: false` and `queue: max`, so overlapping runs cannot both read the
+  same older issue body and let the older edit replace a newer finding's marker. Each
+  audit keeps one group for its real and drill titles, and `queue: max` retains up to
+  100 pending runs instead of replacing the single pending slot. `Tools/check-workflows.py`
+  requires the fixed group, the non-cancelling setting and `queue: max` for all five, and
+  validates every `concurrency.queue` key and value; `Tools/test_check_workflows.py`
+  covers missing and single-slot queues for each audit. The lint step tells actionlint
+  1.7.12 to ignore only its unsupported-key message for `queue`, which the repository
+  checker validates.
+- `verify-release.yml` now serializes its report job per tag with a shared concurrency
+  group (`cancel-in-progress: false`, `queue: max`) while the two verification jobs stay
+  parallel, so a failure reporter and passing closer for the same tag cannot race to
+  create or reopen the report. Both verification jobs export `verified_at` (when the
+  check finished) and `verified_assets` (the SHA-256 pair of the downloaded archive and
+  `SHA256SUMS`), and the report job orders failures and passes by those values and by the
+  asset pair they checked, so a delayed pass over old assets cannot clear a failure
+  reported for the served pair. The report keeps one bot-owned journal issue per tag
+  carrying the pass and failure history, records failure and pass markers with `order`,
+  `assets` and `run`, records a `pending-reconcile` marker around a close, re-downloads
+  the served assets after a close and reopens the alert when the pair changed or could not
+  be read, and keeps the newest report when an older verification finishes late. A drill
+  writes a separate opening sentence and does not count as a failed verification. The
+  issue title names the tag. `Tools/check-workflows.py` pins these rules — the per-tag
+  report group and `queue: max`, the `verified_at` and `verified_assets` outputs, the
+  journal and marker formats, the served-asset recheck, the drill separation and the
+  newest-report guard — and `Tools/test_check_workflows.py` covers each of them.
 - `Tools/check-workflows.py` now walks every workflow and fails when a script runs
   `gh issue close` outside the scheduled audits and `verify-release.yml`. Only those
   workflows have a rule that reads their closers, so a closer added to any other file
@@ -363,6 +514,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
   its token to another host, and the refusal names only the target scheme and host.
   Each self-test now covers every status in `RETRY_STATUSES` and its refusal statuses,
   and `Tools/test_retry_drift.py` still holds the copies equal, including the guard.
+- `Tools/check-audit-runs.py`, `Tools/check-dispatcher.py` and
+  `Tools/check-workers-builds.py` now refuse a redirect to HTTP or to another host before
+  it is followed, so a fixed HTTPS API URL cannot move the read to cleartext or carry its
+  token to another host, and the refusal names only the target scheme and host. Each
+  self-test covers the downgrade refusal, the cross-host refusal, the same-host follow
+  and the redacted refusal message, and the scripts report a refusal as their own
+  one-line failure instead of a traceback.
 - `Tools/check-workflow-keys.py` now retries the workflow schema read instead of failing
   the audit on one flaky response. A connection that does not open, a timeout (including
   Python 3.8 `socket.timeout` during the read), HTTP 500, 502, 503, 504, 408, 425 or 429,
@@ -1660,7 +1818,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 32 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 33 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

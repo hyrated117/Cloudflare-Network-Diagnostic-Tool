@@ -24,7 +24,9 @@ A check already posted is never retracted, so an old commit keeps its red rows. 
 commit pushed after the disconnect, read it again at least thirty minutes after the push,
 and judge at least two commits before calling it done. The repository is public, so the
 read needs no token; `GITHUB_TOKEN` is optional and only lifts the unauthenticated quota
-of 60 requests an hour.
+of 60 requests an hour. A redirect to HTTP or to another host is refused before it is
+followed, so a fixed HTTPS API URL cannot move the read to cleartext or carry its token
+to another host.
 
     python3 Tools/check-workers-builds.py <after-ref> <before-ref>
     python3 Tools/check-workers-builds.py b714d18 02d4c7c
@@ -35,6 +37,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = "hyrated117/Cloudflare-Network-Diagnostic-Tool"
@@ -42,6 +45,24 @@ API = f"https://api.github.com/repos/{REPO}/commits/{{ref}}/check-runs?per_page=
 TIMEOUT = 30
 
 
+class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only when it stays on the same HTTPS host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(
+            urllib.parse.urljoin(req.full_url, newurl)
+        )
+        where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+        if source.scheme == "https" and target.scheme != "https":
+            raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+        same_origin = target.netloc.lower() == source.netloc.lower()
+        if source.scheme == "https" and not same_origin:
+            raise LookupError(f"refused redirect to another host {where}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def read(ref):
     """The check-runs answer as text, or a one-line reason it could not be read."""
     request = urllib.request.Request(
@@ -54,8 +75,9 @@ def read(ref):
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         request.add_header("Authorization", f"Bearer {token}")
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with opener.open(request, timeout=TIMEOUT) as response:
             return response.read().decode("utf-8", "replace"), None
     except urllib.error.HTTPError as error:
         headers = error.headers or {}
@@ -68,6 +90,8 @@ def read(ref):
             return None, f"GitHub rate-limited the request, so nothing was judged; {waiting(headers)}"
         said = " ".join(body.split())[:200]
         return None, f"GitHub answered HTTP {error.code}" + (f": {said}" if said else "")
+    except LookupError as error:
+        return None, str(error)
     except (urllib.error.URLError, TimeoutError) as error:
         return None, f"GitHub could not be reached ({error})"
 

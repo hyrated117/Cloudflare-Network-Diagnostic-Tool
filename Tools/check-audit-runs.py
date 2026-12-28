@@ -210,6 +210,11 @@ purpose: this runs inside `Validate`, which is required on `main`, and a merge m
 blocked by an outage in the API that reports on the audits when nothing in the change is
 wrong. A stale date is something the API said; no answer is not.
 
+A redirect to HTTP or to another host is refused before it is followed, so a fixed HTTPS
+API URL cannot move a read to cleartext or carry its token to another host. The refusal
+names only the target scheme and host, and prints as `unknown` like any other unanswered
+read.
+
 `GITHUB_TOKEN` lifts the unauthenticated quota, which is 60 requests an hour per address;
 this makes seventeen — the tip of `main`, then per audit its newest success, the count of
 the runs `schedule` created and its run at the tip, filtered by that tip's sha rather than
@@ -309,6 +314,7 @@ import sys
 import math
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1783,6 +1789,24 @@ def scan_record_note(name, body, problem, now):
     )
 
 
+class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only when it stays on the same HTTPS host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(
+            urllib.parse.urljoin(req.full_url, newurl)
+        )
+        where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+        if source.scheme == "https" and target.scheme != "https":
+            raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+        same_origin = target.netloc.lower() == source.netloc.lower()
+        if source.scheme == "https" and not same_origin:
+            raise LookupError(f"refused redirect to another host {where}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def ask(url, token=None):
     """The parsed body, or None and why there is none.
 
@@ -1793,13 +1817,16 @@ def ask(url, token=None):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with opener.open(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8")), None
     except urllib.error.HTTPError as error:
         return None, f"api.github.com answered HTTP {error.code}"
     except urllib.error.URLError as error:
         return None, f"cannot reach api.github.com: {error.reason}"
+    except LookupError as error:
+        return None, str(error)
     except (ValueError, OSError) as error:
         return None, f"api.github.com returned something this cannot read ({error})"
 
@@ -1995,6 +2022,7 @@ def started_note(repo, workflow, ref, seen, token=None, request=None, pause=None
     return f"; the run it started is not named yet ({why})"
 
 
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def submit(url, ref, token=None):
     """Ask GitHub to start a run of a workflow on `ref`; why it could not, or None.
 
@@ -2012,13 +2040,16 @@ def submit(url, ref, token=None):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
     try:
-        with urllib.request.urlopen(request, timeout=20):
+        with opener.open(request, timeout=20):
             return None
     except urllib.error.HTTPError as error:
         return f"api.github.com answered HTTP {error.code}"
     except urllib.error.URLError as error:
         return f"cannot reach api.github.com: {error.reason}"
+    except LookupError as error:
+        return str(error)
     except OSError as error:
         return f"api.github.com returned something this cannot read ({error})"
 

@@ -24,15 +24,34 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 ## Transport and protocol
 
 - JSON-RPC 2.0, one message per line, over stdio (stdin/stdout).
-- Methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Protocol version: both servers speak `2024-11-05`. `initialize` echoes that version
-  when the client asks for it and answers with it for any other request — a newer or
-  older MCP version, or a value that is not a string — so a client is never told a
-  version the server does not speak.
+- Legacy methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
+  `notifications/initialized`, `ping`, `tools/list`, `tools/call`. The modern
+  `server/discover` method is also answered.
+- Legacy protocol versions: `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`
+  negotiate with `initialize`, which echoes a requested legacy version and answers
+  `2025-11-25` for any other value — a newer or older version, or a non-string — so a
+  client is never told a legacy version the server does not speak.
+- Modern protocol version: `2026-07-28`. `server/discover`, and any request whose
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` is not a legacy version,
+  use the stateless path and must also send
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
+  answers `supportedVersions: ["2026-07-28"]`, `capabilities: {"tools": {}}`,
+  `ttlMs: 3600000`, `cacheScope: "public"`, `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `tools/list` and `tools/call` add
+  `resultType: "complete"` and server info; `tools/list` also carries the same cache
+  hints. A request naming a legacy version in `_meta` stays on the legacy path; a
+  modern request missing `protocolVersion` (on `server/discover`) or
+  `clientCapabilities` is `-32602`; an unsupported version is `-32022` with
+  `data.supported` and `data.requested`. Legacy responses keep their old shape, and
+  notifications are never modern requests.
+- Every tool in `tools/list` carries MCP `annotations`: a `title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint` true for the
+  eight network or process tools and false for `export_results`. See
+  [Modules](./Modules.md#tool-annotations).
 - No MCP resources or prompts are served.
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
-  found, `-32602` invalid parameters. Notifications never receive a response.
+  found, `-32602` invalid parameters, `-32022` unsupported protocol version.
+  Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
   that failed with an unexpected transport error; timeouts, DNS failures and
@@ -40,8 +59,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 
 ## Tool dispatch
 
-Each server keeps a table of tools with a description, an input schema and a
-handler. `tools/call` validates the arguments, runs the handler and returns:
+Each server keeps a table of tools with a description, an input schema, annotations
+and a handler. `tools/list` returns `name`, `description`, `inputSchema` and
+`annotations`. `tools/call` validates the arguments, runs the handler and returns:
 
 - `content[0].text` — the result serialised as JSON
 - `structuredContent` — the same object, structured
@@ -55,7 +75,7 @@ All diagnostics use the standard library or the operating system's utilities:
 
 | Tool | Mechanism | Timeout |
 |---|---|---|
-| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first | resolver default |
+| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first. With `record_type`: `dns.promises.Resolver` (Node) or a UDP/TCP DNS query to the system resolvers (Python) | resolver default (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | `fetch` (Node), `urllib` (Python) | 5 s |
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
 | `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
@@ -125,7 +145,10 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
   which the two IDNA standards encode differently and the test pins as deliberate, plus
   structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. DoH is served by a loopback fixture, so the success and
+  one shared message. MX, NS, SOA and TXT answers are stubbed from one record table — the
+  Python stub answers the server's wire query through a socket fake — and every record
+  answer is asserted for shape, sort order and de-duplication. DoH is served by a loopback
+  fixture, so the success and
   error results that normally need a network are compared and asserted too. Timestamps are
   compared by shape (`YYYY-MM-DDTHH:MM:SS.mmmZ`) rather than ignored, each `doh_test`
   result's `url` is compared with the string that was sent, including a fixture endpoint
@@ -414,7 +437,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
   a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
-  release actually serves, on Linux and again on Windows. A verification that concludes
+  release actually serves, on Linux and again on Windows. Each verification job validates
+  the tag and checks out the release tag before running the checks from that tree, so a
+  release is judged by the rules it shipped with — v1.0.1 and v1.0.2 ship five-tool
+  installers and their own tags' checks expect five tools — while the workflow and its
+  reporter stay current from the dispatch ref. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the

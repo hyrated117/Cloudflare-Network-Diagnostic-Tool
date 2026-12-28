@@ -97,6 +97,9 @@ def connection_error(reason="connection refused"):
     return urllib.error.URLError(OSError(reason))
 
 
+UNSET = object()
+
+
 def ruleset(
     contexts=None,
     enforcement="active",
@@ -106,11 +109,12 @@ def ruleset(
     bypass_actors=(),
     target="branch",
     conditions={"ref_name": {"exclude": [], "include": ["~DEFAULT_BRANCH"]}},  # noqa: B006 - copied below
-    app_id=check_ruleset.REQUIRED_APP_ID,
+    app_id=UNSET,
 ):
     """A ruleset shaped like the API's, defaulting to a sound one."""
     if contexts is None:
         contexts = check_ruleset.expected_contexts()
+    apps = check_ruleset.expected_apps()
     rules = [
         {"type": "copilot_code_review", "parameters": {"review_on_push": False}},
     ]
@@ -137,8 +141,15 @@ def ruleset(
                     "do_not_enforce_on_create": False,
                     "strict_required_status_checks_policy": False,
                     "required_status_checks": [
-                        {"context": context, "integration_id": app_id}
-                        if app_id is not None
+                        {
+                            "context": context,
+                            "integration_id": (
+                                apps.get(context, check_ruleset.REQUIRED_APP_ID)
+                                if app_id is UNSET
+                                else app_id
+                            ),
+                        }
+                        if (apps.get(context, check_ruleset.REQUIRED_APP_ID) if app_id is UNSET else app_id) is not None
                         else {"context": context}
                         for context in contexts
                     ],
@@ -403,21 +414,28 @@ class Compare(unittest.TestCase):
         contexts = [*self.required, self.required[0]]
         self.assertEqual(check_ruleset.compare(ruleset(contexts), self.required), [])
 
-    def test_every_required_context_is_pinned_to_the_actions_app(self):
+    def test_every_required_context_is_pinned_to_its_own_app(self):
         self.assertEqual(15368, check_ruleset.REQUIRED_APP_ID)
+        apps = check_ruleset.expected_apps()
+        self.assertEqual(890766, apps[check_workflows.QLTY_CHECK])
         entries = check_ruleset.entries_in(ruleset())
         self.assertEqual(len(self.required), len(entries))
         for entry in entries:
-            self.assertEqual(check_ruleset.REQUIRED_APP_ID, entry["integration_id"])
+            self.assertEqual(apps[entry["context"]], entry["integration_id"])
 
     def test_an_unpinned_context_fails(self):
+        apps = check_ruleset.expected_apps()
         problems = check_ruleset.compare(ruleset(app_id=None), self.required)
         self.assertEqual(len(self.required), len(problems), problems)
         for problem in problems:
             self.assertIn("from any app", problem)
-            self.assertIn(
-                f"set integration_id to {check_ruleset.REQUIRED_APP_ID}", problem
-            )
+        self.assertTrue(
+            any(
+                f"set integration_id to {apps[check_workflows.QLTY_CHECK]}" in problem
+                for problem in problems
+            ),
+            problems,
+        )
 
     def test_one_unpinned_context_fails_alone(self):
         data = ruleset()
@@ -434,6 +452,10 @@ class Compare(unittest.TestCase):
         problems = check_ruleset.compare(ruleset(app_id=12345), self.required)
         self.assertEqual(len(self.required), len(problems), problems)
         self.assertIn("from app 12345, not from app 15368", problems[0])
+        self.assertTrue(
+            any("not from app 890766 (qlty)" in problem for problem in problems),
+            problems,
+        )
 
     def test_a_context_listed_twice_with_one_pin_passes(self):
         data = ruleset()
@@ -445,6 +467,7 @@ class Compare(unittest.TestCase):
         # The ruleset requires it, and nothing in `ci.yml` reports it, so a comparison
         # built from `REQUIRED_CONTEXTS` alone would call the live ruleset wrong.
         self.assertIn(check_workflows.REVIEW_CHECK, self.required)
+        self.assertIn(check_workflows.QLTY_CHECK, self.required)
 
     def test_a_dropped_context_fails(self):
         dropped = "Lint workflows and shell"
@@ -562,7 +585,11 @@ class Compare(unittest.TestCase):
     def test_the_expected_contexts_are_read_from_the_workflow_rules(self):
         self.assertEqual(
             check_ruleset.expected_contexts(),
-            (*check_workflows.REQUIRED_CONTEXTS, check_workflows.REVIEW_CHECK),
+            (
+                *check_workflows.REQUIRED_CONTEXTS,
+                check_workflows.REVIEW_CHECK,
+                check_workflows.QLTY_CHECK,
+            ),
         )
 
     def test_a_refused_read_names_the_permission_it_needs(self):

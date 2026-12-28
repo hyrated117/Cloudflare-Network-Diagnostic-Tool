@@ -185,10 +185,18 @@ def workers(
     )
 
 
+QLTY_SLUG = check_workflows.QLTY_APP
+QLTY_APP = {"name": "qlty", "slug": QLTY_SLUG}
+
+
 def green(number=1):
-    """Every required context, passed."""
+    """Every required context, passed by the app that owns it."""
     return [
-        check_run(context, number=number + index)
+        check_run(
+            context,
+            number=number + index,
+            app=QLTY_APP if context == check_workflows.QLTY_CHECK else None,
+        )
         for index, context in enumerate(REQUIRED)
     ]
 
@@ -210,9 +218,10 @@ class TheList(unittest.TestCase):
 
     def test_the_audit_judges_the_checks_the_repository_pins(self):
         self.assertEqual(tuple(check_ruleset.expected_contexts()), tuple(REQUIRED))
-        self.assertEqual(8, len(REQUIRED))
+        self.assertEqual(9, len(REQUIRED))
         self.assertIn(LINT, REQUIRED)
         self.assertIn(check_workflows.REVIEW_CHECK, REQUIRED)
+        self.assertIn(check_workflows.QLTY_CHECK, REQUIRED)
         self.assertIn("Validate (Node 20, Python 3.12)", REQUIRED)
 
 
@@ -1190,6 +1199,7 @@ class Report(unittest.TestCase):
             main_health,
             tip_of=read_tip,
             check_runs_on=read_runs,
+            commit_statuses_on=lambda _repo, _sha, _token=None: [],
             recent_commits=read_history,
             now=lambda: FIXED,
         )
@@ -1207,7 +1217,7 @@ class Report(unittest.TestCase):
             ),
         )
         self.assertIn("none concluded in a failure state", out)
-        self.assertIn("8 passed, 0 red", out)
+        self.assertIn(f"{len(REQUIRED)} passed, 0 red", out)
         # What the closer reads: every context was judged, so its stronger sentence is true.
         self.assertIn("state: complete", out)
         self.assertEqual("", err)
@@ -1408,7 +1418,7 @@ class Report(unittest.TestCase):
         self.assertIn("## Main health: findings", body)
         self.assertIn("concluded failure on the tip of", body)
         self.assertIn("/runs/99", body)
-        self.assertIn("7 passed, 1 red", body)
+        self.assertIn("8 passed, 1 red", body)
         self.assertIn("1 non-required check(s) red on every recent commit", body)
         self.assertIn("## Non-required checks red on every recent commit", body)
         # One verdict, one block: both sections were written by the same call.
@@ -1459,7 +1469,7 @@ class Report(unittest.TestCase):
             body = path.read_text(encoding="utf-8")
         self.assertEqual(1, status)
         self.assertIn("stamped 90 minutes in the future", body)
-        self.assertIn("Totals: 7 passed, 0 red, 0 pending, 1 missing", body)
+        self.assertIn("Totals: 8 passed, 0 red, 0 pending, 1 missing", body)
 
     def test_a_step_summary_that_cannot_be_written_does_not_fail_the_audit(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1775,6 +1785,8 @@ class Reads(unittest.TestCase):
 
         def api(repo, path, token=None):
             asked.append((repo, path))
+            if "/statuses" in path:
+                return []
             if path == "/commits/main":
                 return {
                     "sha": "abc123",
@@ -1801,6 +1813,7 @@ class Reads(unittest.TestCase):
                 # listing asks for the tip the audit judged, not the branch name.
                 ("o/r", f"/commits?sha=abc123&per_page={main_health.COMMIT_PAGE}&page=1"),
                 ("o/r", "/commits/abc123/check-runs?filter=all&per_page=100&page=1"),
+                ("o/r", "/commits/abc123/statuses?per_page=100&page=1"),
                 ("o/r", "/commits/def456/check-runs?filter=all&per_page=100&page=1"),
             ],
             asked,
@@ -1813,6 +1826,8 @@ class Reads(unittest.TestCase):
 
         def api(_repo, path, _token=None):
             asked.append(path)
+            if "/statuses" in path:
+                return []
             if path == "/commits/main":
                 return {
                     "sha": "abc123",
@@ -1848,9 +1863,9 @@ class Reads(unittest.TestCase):
             datetime(2026, 12, 3, 3, 41, 42, tzinfo=timezone.utc), repeated[0].since
         )
         self.assertNotIn("/commits/def456", asked)
-        # The tip, the first listing page, a read per window commit, and the page the walk
-        # asked for when the first one ran out.
-        self.assertEqual(5, len(asked), asked)
+        # The tip, its statuses, the first listing page, a read per window commit, and the
+        # page the walk asked for when the first one ran out.
+        self.assertEqual(6, len(asked), asked)
         self.assertIn("page=2", asked[-1])
 
     def test_every_history_page_is_pinned_to_the_tip_it_judged(self):
@@ -1862,6 +1877,8 @@ class Reads(unittest.TestCase):
 
         def api(_repo, path, _token=None):
             asked.append(path)
+            if "/statuses" in path:
+                return []
             if path == "/commits/main":
                 return {
                     "sha": "abc123",
@@ -1911,6 +1928,8 @@ class Reads(unittest.TestCase):
 
         def api(_repo, path, _token=None):
             asked.append(path)
+            if "/statuses" in path:
+                return []
             return {"check_runs": pages[int(path.rsplit("page=", 1)[1])]}
 
         with mock.patch.object(main_health, "api", api):
@@ -1926,9 +1945,10 @@ class Reads(unittest.TestCase):
         self.assertEqual([], repeated)
         self.assertEqual("abc123", tip.sha)
         self.assertEqual(["passed"] * len(REQUIRED), [o.state for o in outcomes])
-        self.assertEqual(2, len(asked), asked)
+        self.assertEqual(3, len(asked), asked)
         self.assertIn("page=1", asked[0])
         self.assertIn("page=2", asked[1])
+        self.assertIn("/statuses", asked[2])
 
     def test_a_tip_with_no_sha_is_not_judged(self):
         with mock.patch.object(main_health, "api", lambda *a, **k: {"message": "Not Found"}):

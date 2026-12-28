@@ -2,7 +2,8 @@
 """Fail when the ruleset that blocks merges no longer requires the checks `main` pins.
 
 `REQUIRED_CONTEXTS` in `Tools/check-workflows.py` says which checks `ci.yml` must report
-on every pull request, and `REVIEW_CHECK` names the pin review the same file pins. The
+on every pull request, `REVIEW_CHECK` names the pin review the same file pins, and
+`QLTY_CHECK` names qlty's `qlty check` status from app `890766`. The
 ruleset is what makes them block, and it is stored in GitHub
 rather than in the tree: a context removed from it, or replaced by a name no workflow
 reports, leaves every check in this repository green and the merge button back. Nothing
@@ -15,9 +16,10 @@ Two failures are reported for that reason, and they are opposites:
   merge, which is the hand edit this exists to catch;
 - a context the ruleset requires that `REQUIRED_CONTEXTS` does not name has nothing held
   to report it, so it can wait forever and block every merge instead;
-- a required context the ruleset does not pin to app `15368` — GitHub Actions — is
-  satisfied by a run any app posts under that name, so a stranger's run stands in for the
-  app's own while every other rule here passes, because the contexts are all present;
+- a required context the ruleset does not pin to its own app — `15368` for GitHub
+  Actions and `890766` for qlty's status — is satisfied by a run any app posts under that
+  name, so a stranger's run stands in for the app's own while every other rule here
+  passes, because the contexts are all present;
 - an entry in `bypass_actors` can merge past the ruleset, and a `ref_name` condition that
   no longer covers `~DEFAULT_BRANCH` applies the checks to some other branch, so both are
   reported — as is a missing condition, which nothing else would confirm;
@@ -120,9 +122,10 @@ WORKFLOW_RULE = HERE / "check-workflows.py"
 # The ruleset this repository keeps `main` behind. The API has no notion of "the one that
 # matters", so the id is named here and the workflow passes nothing.
 DEFAULT_RULESET = 27486599
-# The app every required context is pinned to: GitHub Actions' own id. A context without
-# it is satisfied by a run any app posts under that name, which is the hole the pin closes.
-# The numeric id rather than the slug because that is what the ruleset stores.
+# The app the `ci.yml` checks and the pin review are pinned to: GitHub Actions' own id.
+# A context without its app id is satisfied by a run any app posts under that name, which
+# is the hole the pin closes. The numeric id rather than the slug because that is what the
+# ruleset stores. qlty's check is pinned to its own app id from `check-workflows.py`.
 REQUIRED_APP_ID = 15368
 API = "https://api.github.com/repos/{repo}/rulesets/{ruleset}"
 TIMEOUT = 30
@@ -134,19 +137,47 @@ RETRY_DELAY = 5.0
 RETRY_STATUSES = frozenset({400, 408, 425, 429, 500, 502, 503, 504})
 
 
+def workflow_rules(tool=WORKFLOW_RULE):
+    """`Tools/check-workflows.py`, loaded by path for the names it pins."""
+    spec = importlib.util.spec_from_file_location("check_workflows", tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def expected_contexts(tool=WORKFLOW_RULE):
     """The checks `main` pins, from `Tools/check-workflows.py`, in one list.
 
     That is `REQUIRED_CONTEXTS` — the checks `ci.yml` reports — plus `REVIEW_CHECK`, the
-    pin review. The review is required on `main` as well, but its name is held by its own
-    rule and by `pin-review.yml`'s job rather than by `REQUIRED_CONTEXTS`, which only
-    `ci.yml` can satisfy. The ruleset requires both, so this comparison must too: a
-    pin-review check dropped from the ruleset stops blocking merges just as quietly.
+    pin review, and `QLTY_CHECK`, qlty's commit status. The review and qlty check are
+    required on `main` as well, but their names are held outside `REQUIRED_CONTEXTS`,
+    which only `ci.yml` can satisfy. The ruleset requires all three, so this comparison
+    must too: a check dropped from the ruleset stops blocking merges just as quietly.
     """
-    spec = importlib.util.spec_from_file_location("check_workflows", tool)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return tuple(dict.fromkeys((*module.REQUIRED_CONTEXTS, module.REVIEW_CHECK)))
+    module = workflow_rules(tool)
+    return tuple(
+        dict.fromkeys((*module.REQUIRED_CONTEXTS, module.REVIEW_CHECK, module.QLTY_CHECK))
+    )
+
+
+def expected_apps(tool=WORKFLOW_RULE):
+    """The app id each required context is pinned to, by context name."""
+    module = workflow_rules(tool)
+    return {
+        context: (
+            module.QLTY_APP_ID if context == module.QLTY_CHECK else REQUIRED_APP_ID
+        )
+        for context in expected_contexts(tool)
+    }
+
+
+def expected_app_slugs(tool=WORKFLOW_RULE):
+    """The app slug or bot login each required context must come from, by context."""
+    module = workflow_rules(tool)
+    return {
+        context: (module.QLTY_APP if context == module.QLTY_CHECK else "github-actions")
+        for context in expected_contexts(tool)
+    }
 
 
 def bypasses(data):
@@ -207,9 +238,18 @@ def contexts_in(data):
     return None if entries is None else [entry.get("context") for entry in entries]
 
 
-def compare(data, required):
+def compare(data, required, apps=None):
     """Every way this ruleset stops `required` from blocking a merge, as messages."""
     messages = []
+    module = workflow_rules()
+    if apps is None:
+        apps = expected_apps()
+    elif not isinstance(apps, dict):
+        apps = dict(apps)
+    app_names = {
+        REQUIRED_APP_ID: "GitHub Actions",
+        module.QLTY_APP_ID: "qlty",
+    }
     target = data.get("target")
     if target != "branch":
         messages.append(
@@ -276,7 +316,7 @@ def compare(data, required):
     pinned = {
         entry.get("context")
         for entry in entries_in(data) or []
-        if entry.get("integration_id") == REQUIRED_APP_ID
+        if entry.get("integration_id") == apps.get(entry.get("context"), REQUIRED_APP_ID)
     }
     reported = set()
     for entry in entries_in(data) or []:
@@ -284,13 +324,15 @@ def compare(data, required):
         if context not in required or context in pinned or context in reported:
             continue
         reported.add(context)
+        expected_app = apps.get(context, REQUIRED_APP_ID)
+        app_name = app_names.get(expected_app, f"app {expected_app}")
         app = entry.get("integration_id")
         source = "any app" if app is None else f"app {app}"
         messages.append(
             f"the ruleset requires {context!r} from {source}, not from app "
-            f"{REQUIRED_APP_ID} (GitHub Actions), so a run another app posts under that "
+            f"{expected_app} ({app_name}), so a run another app posts under that "
             "name can stand in for the app's own and decide the merge; set "
-            f"integration_id to {REQUIRED_APP_ID} on that context"
+            f"integration_id to {expected_app} on that context"
         )
     return messages
 
@@ -470,11 +512,12 @@ def main(argv=None):
         print(f"{len(problems)} ruleset check(s) failed", file=sys.stderr)
         return 1
 
+    module = workflow_rules()
     print(
         f"ok ruleset {args.ruleset} on {args.repo} targets branches, requires exactly the "
-        f"{len(expected_contexts())} check(s) main pins from app {REQUIRED_APP_ID} (GitHub "
-        "Actions) and a pull request before merging, is enforced, covers the default "
-        "branch and has no bypass actor"
+        f"{len(expected_contexts())} check(s) main pins from apps {REQUIRED_APP_ID} "
+        f"(GitHub Actions) and {module.QLTY_APP_ID} (qlty) and a pull request before "
+        "merging, is enforced, covers the default branch and has no bypass actor"
     )
     return 0
 

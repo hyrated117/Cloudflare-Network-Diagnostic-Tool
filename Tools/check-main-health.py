@@ -9,7 +9,7 @@ merge, is a red `main` until somebody pushes a repair. On 2026-12-03 it happened
 thing that noticed either was a reader of the Actions tab.
 
 This asks GitHub what the tip of `main` reports, one check at a time, and fails when a
-check named in `REQUIRED_CONTEXTS` or `REVIEW_CHECK` — the one list
+check named in `REQUIRED_CONTEXTS`, `REVIEW_CHECK` or `QLTY_CHECK` — the one list
 `Tools/check-workflows.py` holds and `Tools/check-ruleset.py` already compares the stored
 ruleset with — concluded in a failure state:
 
@@ -22,12 +22,14 @@ ruleset with — concluded in a failure state:
 - any other completed conclusion is red as well: an unrecognised word is not a pass, and
   an audit that guessed at one would be the silence this exists to break.
 
-Every required context is a job in `ci.yml` or `pin-review.yml`, so GitHub Actions reports
-all of them, and only a run whose `app.slug` is `github-actions` is judged. A check run is
-named by the app that posted it, and another app can post one under a required name, so a
-stranger's newer run must not decide the verdict in either direction: hiding a red or
-faking a green. A context whose only run came from another app is missing, and the finding
-names that app, so a wrong slug shows itself rather than reading as a check nobody reports.
+The `ci.yml` and `pin-review.yml` contexts are jobs GitHub Actions reports, so only a run
+whose `app.slug` is `github-actions` is judged for them. `qlty check` is a commit status
+from app `890766`, whose creator login is `qltysh[bot]`, so the audit reads the statuses
+endpoint too and judges it only from that login. A check run or status is named by the app
+that posted it, and another app can post one under a required name, so a stranger's newer
+run must not decide the verdict in either direction: hiding a red or faking a green. A
+context whose only run came from another app is missing, and the finding names that app, so
+a wrong slug shows itself rather than reading as a check nobody reports.
 
 It reads the tip for the required judgment: a tip that is green now is not the fault this
 audit is for. The streak notice below is the one part that reads a window of commits, and
@@ -275,6 +277,8 @@ class Outcome(NamedTuple):
     # finding can name it; empty when the run judged is the pinned one, the name has no
     # run at all, or the state is not "missing".
     reported_by: str = ""
+    # The app slug or bot login this context must come from, named in a missing finding.
+    expected: str = REQUIRED_APP
 
 
 class Repeated(NamedTuple):
@@ -354,7 +358,7 @@ def read_seconds(tool=RULESET_AUDIT):
 
 
 def required_contexts(tool=RULESET_AUDIT):
-    """The checks `main` requires: `REQUIRED_CONTEXTS` plus the pin review."""
+    """The checks `main` requires: `REQUIRED_CONTEXTS`, the pin review and qlty check."""
     try:
         contexts = support(tool).expected_contexts()
     except AttributeError as error:
@@ -371,6 +375,17 @@ def required_contexts(tool=RULESET_AUDIT):
     return contexts
 
 
+def required_apps(tool=RULESET_AUDIT):
+    """The app slug or login each required context is expected to come from."""
+    try:
+        return dict(support(tool).expected_app_slugs())
+    except (AttributeError, TypeError, ValueError) as error:
+        raise ReadError(
+            f"{Path(tool).name} no longer answers expected_app_slugs(), so the app "
+            f"each required check must come from cannot be read: {error}"
+        ) from error
+
+
 def identity(run):
     """A check run's id as a number, so two runs of one name can be ordered."""
     try:
@@ -385,6 +400,27 @@ def app_slug(run):
     if not isinstance(app, dict):
         return ""
     return str(app.get("slug") or "")
+
+
+def status_run(status):
+    """A commit status shaped like a check run, so both APIs share one judge.
+
+    qlty reports `qlty check` as a commit status, not a check run. Its state maps to a
+    completed conclusion or a still-pending run, and its creator login names the app.
+    """
+    state = str(status.get("state") or "")
+    completed = state in ("success", "failure", "error")
+    conclusions = {"success": "success", "failure": "failure", "error": "failure"}
+    creator = status.get("creator") if isinstance(status.get("creator"), dict) else {}
+    login = str(creator.get("login") or "")
+    return {
+        "id": status.get("id") or 0,
+        "name": status.get("context") or "",
+        "status": COMPLETED if completed else "in_progress",
+        "conclusion": conclusions.get(state, state) if completed else "",
+        "html_url": status.get("target_url") or "",
+        "app": {"name": login or "an unnamed app", "slug": login},
+    }
 
 
 def latest_runs(runs, app=None):
@@ -856,35 +892,56 @@ def step_summary(repeated, findings, counts="", escalated=(), deadline=DEADLINE_
     return True
 
 
-def judge(runs, required):
+def judge(runs, required, apps=None):
     """One `Outcome` per required context, in the order the list gives them.
 
-    A context is judged only from a run the app that reports it posted: every required
-    context is a `ci.yml` or `pin-review.yml` job, so GitHub Actions reports all of them,
-    and a run another app posts under the same name is not the gate. A context whose only
-    run came from another app is missing, and names that app in `reported_by`, so a wrong
+    A context is judged only from a run the app that reports it posted: the `ci.yml` and
+    `pin-review.yml` contexts come from GitHub Actions and `qlty check` from qltysh, so a
+    run another app posts under the same name is not the gate. A context whose only run
+    came from another app is missing, and names that app in `reported_by`, so a wrong
     slug is visible in the finding rather than reading as a check nobody reports.
     """
-    pinned = latest_runs(runs, REQUIRED_APP)
+    if apps is None:
+        apps = required_apps()
+    elif not isinstance(apps, dict):
+        apps = dict(apps)
     newest = latest_runs(runs)
     outcomes = []
     for context in required:
-        run = pinned.get(context)
+        expected = apps.get(context, REQUIRED_APP)
+        run = latest_runs(runs, expected).get(context)
         if run is None:
             other = newest.get(context)
             outcomes.append(
-                Outcome(context, "missing", "", "", app_of(other) if other else "")
+                Outcome(
+                    context,
+                    "missing",
+                    "",
+                    "",
+                    app_of(other) if other else "",
+                    expected,
+                )
             )
             continue
         url = str(run.get("html_url") or "")
         status = str(run.get("status") or "")
         conclusion = str(run.get("conclusion") or "")
         if status != COMPLETED:
-            outcomes.append(Outcome(context, "pending", status, url))
+            outcomes.append(Outcome(context, "pending", status, url, expected=expected))
         elif conclusion in PASSING_CONCLUSIONS:
-            outcomes.append(Outcome(context, "passed", conclusion, url))
+            outcomes.append(
+                Outcome(context, "passed", conclusion, url, expected=expected)
+            )
         else:
-            outcomes.append(Outcome(context, "failed", conclusion or "no conclusion", url))
+            outcomes.append(
+                Outcome(
+                    context,
+                    "failed",
+                    conclusion or "no conclusion",
+                    url,
+                    expected=expected,
+                )
+            )
     return outcomes
 
 
@@ -1021,6 +1078,31 @@ def check_runs_on(repo, sha, token=None, until=None):
     return runs
 
 
+def commit_statuses_on(repo, sha, token=None):
+    """Every commit status the API reports for one commit, page by page.
+
+    qlty's `qlty check` is a commit status rather than a check run, so the check-runs
+    endpoint never carries it. The statuses endpoint lists one commit's statuses newest
+    first; taking the newest run of each context keeps the same rule as check runs.
+    """
+    statuses = []
+    for page in range(1, MAX_PAGES + 1):
+        answer = api(
+            repo,
+            f"/commits/{sha}/statuses?per_page={PAGE_SIZE}&page={page}",
+            token,
+        )
+        if not isinstance(answer, list):
+            raise ReadError(
+                f"the API answered for {sha} with no status list on page {page}, so the "
+                "commit statuses on the tip of `main` were not read"
+            )
+        statuses.extend(item for item in answer if isinstance(item, dict))
+        if len(answer) < PAGE_SIZE:
+            break
+    return statuses
+
+
 def recent_commits(repo, token=None, page=1, at=None):
     """One page of commits and when each landed, newest first.
 
@@ -1085,6 +1167,7 @@ def audit(
     read_runs=None,
     read_history=None,
     required=None,
+    read_statuses=None,
 ):
     """(tip, outcomes, repeated, problems); a read that fails leaves the rest empty.
 
@@ -1105,8 +1188,15 @@ def audit(
     less the worst case of one read, so the read it starts last still lands inside the job.
     """
     read_tip = read_tip or tip_of
+    custom_runs = read_runs is not None
     read_runs = read_runs or check_runs_on
     read_history = read_history or recent_commits
+    if read_statuses is None:
+        read_statuses = (
+            commit_statuses_on
+            if not custom_runs
+            else (lambda *_args, **_kwargs: [])
+        )
     started = now()
     try:
         contexts = required_contexts() if required is None else tuple(required)
@@ -1121,9 +1211,11 @@ def audit(
         if tip.sha not in shas:
             shas.insert(0, tip.sha)
         window = shas[:HISTORY]
-        runs = read_runs(repo, tip.sha, token)
+        raw_runs = read_runs(repo, tip.sha, token)
+        statuses = read_statuses(repo, tip.sha, token)
+        runs = raw_runs + [status_run(status) for status in statuses]
         history = [
-            (sha, runs if sha == tip.sha else read_runs(repo, sha, token))
+            (sha, raw_runs if sha == tip.sha else read_runs(repo, sha, token))
             for sha in window
         ]
         repeated = repeated_failures(history, contexts)
@@ -1236,13 +1328,13 @@ def report(
                 late += 1
                 elsewhere = (
                     f"the newest run of that name came from {outcome.reported_by}, not "
-                    f"from `{REQUIRED_APP}`, and a run another app reports is not the "
+                    f"from `{outcome.expected}`, and a run another app reports is not the "
                     "gate; "
                     if outcome.reported_by
                     else ""
                 )
                 message = (
-                    f"{outcome.context} has no check run from `{REQUIRED_APP}` on the "
+                    f"{outcome.context} has no check run from `{outcome.expected}` on the "
                     f"tip of `{DEFAULT_BRANCH}` ({shown}) {minutes} minutes after it "
                     f"landed: {elsewhere}a required context that nothing reports leaves "
                     "every merge waiting on a status that never comes"
@@ -1257,7 +1349,7 @@ def report(
                     else ""
                 )
                 print(
-                    f"missing {outcome.context}: no check run from `{REQUIRED_APP}` on "
+                    f"missing {outcome.context}: no check run from `{outcome.expected}` on "
                     f"the tip of `{DEFAULT_BRANCH}` at all{noted}, {minutes} minute(s) "
                     "after it landed"
                 )

@@ -745,6 +745,12 @@ REQUIRED_CONTEXTS = (
     "Validate Windows installers",
     "Lint workflows and shell",
 )
+# The one required check outside `ci.yml` and the pin review: qlty's `qlty check` commit
+# status from the `qltysh` app. Its name, app id and bot login are pinned here so the
+# ruleset and main-health audits expect the same context and recognize its writer.
+QLTY_CHECK = "qlty check"
+QLTY_APP_ID = 890766
+QLTY_APP = "qltysh[bot]"
 # The jobs those checks come from, by id, and the trigger parameters that would stop
 # GitHub creating them for a pull request. `windows` needs `package`, so a failed
 # `package` reports it `skipped`, which GitHub counts as a success; that is not a way

@@ -451,14 +451,15 @@ ruleset is what makes a check block: it lives in GitHub, not in the tree, so a c
 removed from it — or replaced by a name no workflow reports — leaves every check here green
 and the merge button back. The script reads the checks `main` pins from
 `Tools/check-workflows.py` — `REQUIRED_CONTEXTS`, the checks `ci.yml` reports, plus the pin
-review `REVIEW_CHECK`, which only `pin-review.yml` reports — and compares them with the
-ruleset the API returns, failing on a context the ruleset drops (it no longer blocks), a
-context it carries that nothing pins (it can wait forever and block every merge), a required
-context it does not pin to app `15368` (a run any app posts under that name would satisfy
-it), a missing `required_status_checks` rule, a missing `pull_request` rule — which reopens
-direct pushes, where a commit never becomes a pull request and the review and checks never
-run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch` (it
-then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
+review `REVIEW_CHECK`, which only `pin-review.yml` reports, and qlty's `qlty check` commit
+status `QLTY_CHECK` — and compares them with the ruleset the API returns, failing on a
+context the ruleset drops (it no longer blocks), a context it carries that nothing pins (it
+can wait forever and block every merge), a required context it does not pin to its app
+(`15368` for GitHub Actions, `890766` for qlty; a run any app posts under that name would
+satisfy it), a missing `required_status_checks` rule, a missing `pull_request` rule — which
+reopens direct pushes, where a commit never becomes a pull request and the review and checks
+never run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch`
+(it then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
 `ref_name` condition that no longer covers the default branch or excludes it. The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
@@ -898,18 +899,21 @@ The required checks block a pull request,
 but nothing watched the branch they land on: `main` carried both `Validate` legs red at
 `68811c5` and `Lint` red at `b01f932` on 2026-12-03 and no run said so. The audit reads
 the tip of `main` and judges its check runs against the same list the ruleset audit
-compares the ruleset with — `REQUIRED_CONTEXTS` plus `REVIEW_CHECK`, imported from
-`Tools/check-ruleset.py` rather than copied, and with it the retry and the rate-limit test
-— failing on `failure`, `cancelled`, `timed_out`, `action_required`, `startup_failure`,
+compares the ruleset with — `REQUIRED_CONTEXTS` plus `REVIEW_CHECK` and `QLTY_CHECK`,
+imported from `Tools/check-ruleset.py` rather than copied, and with it the retry and the
+rate-limit test — failing on `failure`, `cancelled`, `timed_out`, `action_required`,
+`startup_failure`,
 `stale` and any completed conclusion it does not know as a pass (`success`, `neutral` and
 `skipped` are passes, since GitHub counts `skipped` as a success for a required check).
-Each context is judged only from a run the GitHub Actions app reported: a check run is
-named by the app that posted it, and another app can post one under a required name, so a
-newer run from elsewhere cannot turn a red green or a green red. A context whose only run
-came from another app is missing, and the finding names that app, so a wrong slug reads as
-the app it refused rather than as a check nobody reports. The read asks for every check
-run rather than the latest of each name, because GitHub's `latest` keeps one run per name
-and a stranger's newer run would push the app's own run out of the answer. A context with
+Each context is judged only from the app that reports it: GitHub Actions for the
+`ci.yml` and pin-review checks, and the `qltysh[bot]` login for qlty's `qlty check` commit
+status. A check run or status is named by the app that posted it, and another app can post
+one under a required name, so a newer run from elsewhere cannot turn a red green or a green
+red. A context whose only run came from another app is missing, and the finding names that
+app, so a wrong slug reads as the app it refused rather than as a check nobody reports. The
+read asks for every check run rather than the latest of each name, because GitHub's `latest`
+keeps one run per name and a stranger's newer run would push the app's own run out of the
+answer. A context with
 no check run from GitHub Actions, or one still queued, is printed and counted, and fails
 the run once the tip is older than thirty minutes: a push spends its first minutes there,
 but a required context that nothing reports waits forever, which is the other half of a

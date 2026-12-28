@@ -5,7 +5,6 @@ import json
 import os
 import pathlib
 import shutil
-# qlty-ignore(bandit:B404): the test starts each server as a child process.
 import subprocess
 import sys
 import tempfile
@@ -38,9 +37,7 @@ def main():
                 node = shutil.which("node")
                 if node is None:
                     raise SystemExit("node is not on PATH")
-                # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
                 executable = subprocess.check_output([node, "-p", "process.execPath"], text=True, encoding="utf-8").strip()
-            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             done = subprocess.run([executable, str(work / copy)], input=REQUEST, capture_output=True, text=True, encoding="utf-8", env=env, timeout=30, check=True)
             result = json.loads(done.stdout)["result"]["structuredContent"]
             if result["status"] != "error":

@@ -5,7 +5,6 @@ import importlib.util
 import json
 import pathlib
 import shutil
-# qlty-ignore(bandit:B404): the test starts the server as a child process.
 import subprocess
 import sys
 import tempfile
@@ -158,7 +157,6 @@ def node_results():
     with tempfile.TemporaryDirectory() as folder:
         script = pathlib.Path(folder) / "harness.mjs"
         script.write_text(harness, encoding="utf-8")
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         done = subprocess.run(
             [node, str(script)],
             capture_output=True,

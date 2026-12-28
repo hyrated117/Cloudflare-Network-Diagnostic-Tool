@@ -50,7 +50,6 @@ import os
 import shutil
 import socket
 import ssl
-# qlty-ignore(bandit:B404): the test starts the server as a child process.
 import subprocess
 import tempfile
 import threading
@@ -819,7 +818,6 @@ def node_doh(node, env, request_id, url):
         "params": {"name": "doh_test", "arguments": {"url": url}},
     }
     try:
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         done = subprocess.run(
             [node, str(NODE_SERVER)],
             input=json.dumps(request) + "\n",

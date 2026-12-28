@@ -37,7 +37,6 @@ import json
 import os
 import re
 import shutil
-# qlty-ignore(bandit:B404): the test runs the Worker's signer in Node.js.
 import subprocess
 import tempfile
 import unittest
@@ -352,7 +351,6 @@ class WorkerSignerTest(unittest.TestCase):
                 "__WORKER__", json.dumps(worker.as_uri())
             ).replace("__HEARTBEAT__", json.dumps(secret))
             node = shutil.which("node")
-            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             completed = subprocess.run(
                 [node, "--input-type=module", "--eval", script],
                 cwd=str(HERE.parent),

@@ -515,7 +515,6 @@ def debug_stderr(env):
         closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
     closed_env = dict(env, CNDT_DEBUG="1", CNDT_DOH_TEST_ORIGIN=closed)
     for label, command in servers:
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=closed_env)
         process.stderr.close()
         process.stdin.write(doh(1, closed) + ping)
@@ -569,7 +568,6 @@ def debug_stderr(env):
 
     for label, command in servers:
         read_end, write_end = full_stderr_pipe()
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=write_end, env=closed_env)
         os.close(write_end)
         try:
@@ -616,7 +614,6 @@ if (marker && release) {
             CNDT_TEST_DEBUG_RELEASE=str(release),
             NODE_OPTIONS=f'--require "{preload.as_posix()}"',
         )
-        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         process = subprocess.Popen(
             dict(servers)["node"],
             stdin=subprocess.PIPE,
@@ -701,7 +698,6 @@ module.write_debug("writable pipe probe")
 after = fcntl.fcntl(2, fcntl.F_GETFL)
 print("ok" if before == after else "flags changed")
 """
-    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     process = subprocess.Popen(
         [sys.executable, "-c", probe, str(SERVER_PY)],
         stdin=subprocess.DEVNULL,

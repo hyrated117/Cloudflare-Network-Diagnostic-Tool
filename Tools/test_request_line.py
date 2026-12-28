@@ -21,6 +21,7 @@ Usage: python3 Tools/test_request_line.py
 
 import json
 import shutil
+# qlty-ignore(bandit:B404): the test starts each server as a child process.
 import subprocess
 import sys
 from pathlib import Path
@@ -84,6 +85,7 @@ def payload():
 def run_no_newline(command):
     """A line over the cap whose newline arrives in a later write, then a ping."""
     over = padded(ping("no-newline"), CAP + 2)
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     process = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -107,6 +109,7 @@ def run_no_newline(command):
 
 
 def run_server(command, stdin):
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     return subprocess.run(
         command,
         input=stdin,

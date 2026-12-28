@@ -37,7 +37,7 @@ import json
 import os
 import re
 import shutil
-# qlty-ignore(bandit:B404): the test starts the Worker's signer in Node.js as a child process.
+# qlty-ignore(bandit:B404): the test runs the Worker's signer in Node.js.
 import subprocess
 import tempfile
 import unittest

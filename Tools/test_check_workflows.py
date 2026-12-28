@@ -5205,6 +5205,31 @@ class ScheduledAuditRule:
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("posts no run-id comment", problems[0])
 
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_direct_repeat_comment_instead_of_the_guard_fails(self):
+        data, step = self.shipped_reporter()
+        step["run"] = step["run"].replace(
+            check_workflows.ISSUE_REPEAT_COMMENT,
+            'gh issue comment "$number" --body '
+            '"Repeated unchanged failure on run $run_url."',
+            1,
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("comments outside the comparison's else branch", problems[0])
+
+    @unittest.skipUnless(HAVE_YAML, "check-workflows.py imports PyYAML inside main()")
+    def test_a_repeat_comment_with_the_wrong_source_fails(self):
+        data, step = self.shipped_reporter()
+        step["run"] = step["run"].replace(
+            "--source body-comments --action comment",
+            "--source body --action comment",
+            1,
+        )
+        problems = self.failures(data)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("bypasses the pinned guard call", problems[0])
+
     def test_missing_file_fails(self):
         problems = self.failures(None)
         self.assertEqual(len(problems), 1, problems)
@@ -6369,6 +6394,67 @@ class IssueLookupOldestTest(unittest.TestCase):
         lookup = check_workflows.ISSUE_LOOKUP
         self.assertIn('.number" | sort -n | head -1)', lookup)
         self.assertLess(lookup.index("sort -n"), lookup.index("head -1"))
+
+
+class BranchElseAtTest(unittest.TestCase):
+    """The else-branch reader keeps its boundaries after the helper simplification."""
+
+    def at_if(self, script):
+        return check_workflows.branch_else_at(script, script.find("if ["))
+
+    def test_it_reads_the_lines_after_else_before_the_closing_fi(self):
+        script = 'if [ "$open" != "$findings" ]; then\n  edit\nelse\n  comment\nfi\n'
+        self.assertEqual(self.at_if(script), "  comment\n")
+
+    def test_an_if_without_an_else_returns_none(self):
+        script = 'if [ "$open" != "$findings" ]; then\n  edit\nfi\n'
+        self.assertIsNone(self.at_if(script))
+
+    def test_a_closing_fi_before_else_returns_none(self):
+        script = "if [ x ]; then\n  edit\nfi\nelse\n  comment\nfi\n"
+        self.assertIsNone(self.at_if(script))
+
+    def test_an_unclosed_else_returns_the_remaining_lines(self):
+        script = "if [ x ]; then\n  edit\nelse\n  comment\n"
+        self.assertEqual(self.at_if(script), "  comment\n")
+
+    def test_a_nested_else_at_deeper_indent_stays_in_the_branch(self):
+        script = (
+            "if [ x ]; then\n"
+            "  edit\n"
+            "else\n"
+            "  if [ y ]; then\n"
+            "    inner\n"
+            "  else\n"
+            "    other\n"
+            "  fi\n"
+            "  comment\n"
+            "fi\n"
+        )
+        expected = (
+            "  if [ y ]; then\n"
+            "    inner\n"
+            "  else\n"
+            "    other\n"
+            "  fi\n"
+            "  comment\n"
+        )
+        self.assertEqual(self.at_if(script), expected)
+
+    def test_the_else_line_itself_is_not_part_of_the_body(self):
+        script = "if [ x ]; then\n  edit\nelse # note\n  comment\nfi\n"
+        self.assertEqual(self.at_if(script), "  comment\n")
+
+    def test_a_negative_offset_returns_none(self):
+        self.assertIsNone(
+            check_workflows.branch_else_at("else\nfi\n", -1)
+        )
+
+    def test_the_direct_comment_phrase_is_shared(self):
+        self.assertEqual(
+            check_workflows.ISSUE_COMMENT_COMMAND,
+            "gh " + check_workflows.ISSUE_COMMENT_PHRASE,
+        )
 
 
 class KeyAuditNewestReportRule(unittest.TestCase):

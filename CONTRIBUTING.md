@@ -329,10 +329,12 @@ finishes after a newer revision reported a failure cannot take that report away.
 bot's comments count: the issue lookup checks the issue author, but a participant can
 comment on that issue, and the shared guard reads comments only through a paged
 `--jq` filter that selects that login. Run ids longer than 18 digits are ignored, so an
-oversized number in a link cannot become the newest report. Every issue edit or close
-calls `Tools/issue-newest.py` through the pinned shape in `Tools/check-workflows.py`,
+oversized number in a link cannot become the newest report. Every issue edit, repeat
+comment or close calls `Tools/issue-newest.py` through the pinned shape in
+`Tools/check-workflows.py`,
 with this run's id and the issue's `--source`: the helper compares ids as numbers and
-writes only when this run is newest, and a direct `gh issue edit` or `gh issue close`
+writes only when this run is newest, edits one existing bot repeat comment in place or
+posts the first one, and a direct `gh issue edit`, `gh issue comment` or `gh issue close`
 fails `Validate`. All five `SCHEDULED_AUDITS` entries declare `newest`, so an audit
 added without the guard fails `Validate`, and `Tools/test_issue_newest.py` tests the
 helper directly. The rule holds every step whose script can edit or close an issue,
@@ -996,15 +998,19 @@ plus the drill issues, because a second finding filed as a comment sat below a b
 named only the first. The pin, ruleset and verify-release reporters compare the lines
 their body quotes with the open body's own, and rewrite the body only when the two differ;
 main-health's deadline and pull-request steps compare the bullets they compose with the
-open body's. A set that did not change posts one short comment naming its run, so a later
-pass can see a newer report and leaves the issue open instead of closing over it.
-Main-health's failure reporter and dispatcher step replace the body on every newer
-failure instead. `Tools/check-workflows.py` names the form in each audit's
-`SCHEDULED_AUDITS` entry, holds each reporter to it and fails the other one; it holds a
-body reporter's rewrite inside the `if [ "$open" != "$<name>" ]; then` comparison, allows
-the pinned run-id comment only in that comparison's else branch and requires it there,
-and fails a comment outside it. `Tools/test_check_workflows.py` covers the outside,
-inside-rewrite and missing-comment cases. Main-health's closers read the body and the
+open body's. A set that did not change updates one short bot comment in place through
+`Tools/issue-newest.py --action comment` to name its run, so a later pass can see a newer
+report and leaves the issue open instead of closing over it, and a long-open issue keeps
+one repeat comment instead of one per run. The helper writes only when this run is newest,
+so an older run cannot post after a newer report. Main-health's failure reporter and
+dispatcher step replace the body on every newer failure instead.
+`Tools/check-workflows.py` names the form in each audit's `SCHEDULED_AUDITS` entry, holds
+each reporter to it and fails the other one; it holds a body reporter's rewrite inside the
+`if [ "$open" != "$<name>" ]; then` comparison, requires the pinned guard call in that
+comparison's else branch and allows no direct comment there or elsewhere. A guard call
+outside the else branch, a direct `gh issue comment`, or a missing repeat call fails.
+`Tools/test_check_workflows.py` covers the outside, inside-rewrite, missing-comment,
+direct-comment and wrong-source cases. Main-health's closers read the body and the
 comments `github-actions[bot]` wrote, so a repeat comment advances the newest run they
 see.
 `Tools/test_check_main_health.py` pins the audit itself offline.

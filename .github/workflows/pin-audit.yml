@@ -190,12 +190,12 @@ jobs:
             AUDIT_ISSUE="$AUDIT_DRILL_ISSUE"
           fi
           # The quoted lines are the findings, so the body is replaced only when they
-          # differ from the open body. A set that did not change posts one short comment
-          # naming this run, so the closer still sees that a newer run reported and the
-          # body that already names the set stays as it is. The helper replaces the body
-          # only when this run is newest, reading the run named by the opening sentence.
-          # An older run that finishes late leaves a newer report alone, and the closer
-          # reads only bot-authored comments.
+          # differ from the open body. A set that did not change updates one short bot
+          # comment in place to name this run, through the same helper, so the issue keeps
+          # one repeat comment instead of one per run while the closer still sees that a
+          # newer run reported. The helper writes only when this run is newest, reading the
+          # run named by the opening sentence and the bot comments; an older run that
+          # finishes late leaves a newer report alone.
           run_id=${{ github.run_id }}
           number=$(gh issue list --state open --limit 1000 --json number,title,author --jq ".[] | select(.title == \"$AUDIT_ISSUE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\" or .author.login == \"github-actions\")) | .number" | sort -n | head -1)
           if [ -z "$number" ]; then
@@ -206,7 +206,7 @@ jobs:
             if [ "$open" != "$findings" ]; then
               python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body-file pin-audit-issue.md
             else
-              gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+              python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action comment --comment "Repeated unchanged failure on run $run_url."
             fi
           else
             echo "::warning::Tools/issue-newest.py is missing, so this run cannot safely update issue #$number"

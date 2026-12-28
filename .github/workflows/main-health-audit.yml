@@ -581,8 +581,9 @@ jobs:
           if [ -n "$escalated" ]; then
             # One issue, not one per run, and no body rewrite when the set did not change:
             # the body is rewritten when the bullets it carries differ, and an unchanged
-            # set posts one short comment naming this run, so the closer can see that a
-            # newer run reported. A closed issue is a streak that cleared, so the next one
+            # set updates one short bot comment in place through the guard to name this
+            # run, so the closer can see that a newer run reported and the issue keeps one
+            # repeat comment. A closed issue is a streak that cleared, so the next one
             # files a fresh issue.
             list=$(printf '%s\n' "$escalated" | sed 's/^escalate: /- /')
             body=$(printf 'The main health audit on run %s found a check no merge waits on that has stayed red on every recent commit past the deadline this audit gives one. No push to this repository repairs a build that fails before it reads the tree, which is why this is one issue rather than a failing run.\n\n%s\n\nThe lines came from %s, which is where the checks behind them are read.' "$run_url" "$list" "$run_url")
@@ -596,7 +597,7 @@ jobs:
               if [ "$open" != "$list" ]; then
                 python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
               else
-                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action comment --comment "Repeated unchanged failure on run $run_url."
               fi
             fi
           elif [ -n "$number" ]; then
@@ -690,9 +691,10 @@ jobs:
           if [ -n "$stalled" ]; then
             # One issue, not one per run, and no body rewrite when the set did not change:
             # the body is rewritten when the bullets it carries differ, and an unchanged
-            # set posts one short comment naming this run, so the closer can see that a
-            # newer run reported. A closed issue is a set that cleared, so the next one
-            # files a fresh issue.
+            # set updates one short bot comment in place through the guard to name this
+            # run, so the closer can see that a newer run reported and the issue keeps one
+            # repeat comment. A closed issue is a set that cleared, so the next one files
+            # a fresh issue.
             list=$(printf '%s\n' "$stalled" | sed 's/^stalled: /- /')
             # A staged finding judged nothing, so the sentence saying so goes first; the
             # body is otherwise the one a real finding files, which is what the drill is
@@ -717,7 +719,7 @@ jobs:
               if [ "$open" != "$list" ]; then
                 python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action edit --body "$body"
               else
-                gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action comment --comment "Repeated unchanged failure on run $run_url."
               fi
             fi
           elif [ -n "$number" ]; then

@@ -231,9 +231,10 @@ reported on the same issue rather than a new one each — by a comment, or by re
 body, which is what every audit here does and what its entry's `refresh` names. A body
 reporter compares the open body's findings with this run's and replaces the body only
 when they differ, with the replacement inside the branch that comparison opens; the
-comparison's else branch posts one pinned run-id comment so an unchanged failure still
-names its run, and that is the only comment the step may post. Any other comment, or a
-comparison whose else branch lacks it, fails — and a step
+comparison's else branch calls the shared guard to update one pinned run-id comment in
+place so an unchanged failure still names its run, and that is the only comment the step
+may post. Any direct comment, a guard comment outside that else branch, or a comparison
+whose else branch lacks it, fails — and a step
 guarded by `if: success()` must close it
 again, or the issue outlives the fault it describes. Both steps find the issue by one
 title, kept in a job-level `AUDIT_ISSUE` each step must read: a copy in a step is a second
@@ -610,7 +611,9 @@ ISSUE_REOPEN_COMMAND = "gh issue reopen"
 ISSUE_CREATE_COMMAND = "gh issue create"
 ISSUE_LIST_COMMAND = "gh issue list"
 ISSUE_CLOSE_COMMAND = "gh issue close"
-ISSUE_COMMENT_COMMAND = "gh issue comment"
+# The shared phrase behind the direct comment command and the checks that look for it.
+ISSUE_COMMENT_PHRASE = "issue comment"
+ISSUE_COMMENT_COMMAND = "gh " + ISSUE_COMMENT_PHRASE
 EXIT_FAILURE_COMMAND = "exit 1"
 RUN_ID_EXPRESSION = "github.run_id"
 DEFAULT_BRANCH_ENV = "DEFAULT_BRANCH"
@@ -1028,9 +1031,10 @@ DRILL_TITLE = "AUDIT_DRILL_ISSUE"
 # main-health's staged pass closes the drill's issue, and it carries an input of its own, so
 # a body that promises a run "without the input" closes it names a run that may never come.
 DRILL_PASS_CLAIM = "A run that passes closes this issue."
-# Shared issue guard. Every issue edit or close calls Tools/issue-newest.py, which reads
-# the newest run the issue names and writes only when this run is newest. The checker
-# pins the call shape and holds each workflow to it, instead of parsing shell branches.
+# Shared issue guard. Every issue edit, repeat comment or close calls
+# Tools/issue-newest.py, which reads the newest run the issue names and writes only when
+# this run is newest. The checker pins the call shape and holds each workflow to it,
+# instead of parsing shell branches.
 ISSUE_GUARD_SCRIPT = "Tools/issue-newest.py"
 ISSUE_GUARD_TEST = "Tools/test_issue_newest.py"
 ISSUE_GUARD_COMMAND = "python3 Tools/issue-newest.py"
@@ -1723,7 +1727,9 @@ def issue_guard_call(script, source, action, tail=None):
         rest = stripped[len(prefix) :]
         if action == "edit" and not re.match(r"--body(?:-file)?\s", rest):
             continue
-        if action == "close" and not re.match(r"--comment(?:-file)?\s", rest):
+        if action in ("close", "comment") and not re.match(
+            r"--comment(?:-file)?\s", rest
+        ):
             continue
         if tail is not None and tail not in rest:
             continue
@@ -1744,7 +1750,11 @@ def issue_guard_problems(script, who, source, action):
             f"{who} does not call the pinned issue guard `"
             f"{issue_guard_prefix(source, action).rstrip()}`"
         )
-    direct = ISSUE_CLOSE_COMMAND if action == "close" else "gh issue edit"
+    direct = {
+        "close": ISSUE_CLOSE_COMMAND,
+        "edit": "gh issue edit",
+        "comment": ISSUE_COMMENT_COMMAND,
+    }[action]
     if command_count(script, direct):
         problems.append(
             f"{who} runs `{direct}` directly instead of through {ISSUE_GUARD_SCRIPT}"
@@ -1781,10 +1791,11 @@ ISSUE_CAP_LINES = (
 # An open body that is replaced names the findings of the run that replaced it, and the
 # opening line carries that run's URL. A comparison of the open body's findings with this
 # run's rewrites the body only when the two differ, with the rewrite inside the branch the
-# comparison opens rather than beside it. The comparison's else branch posts one pinned
-# comment naming the run, and that is the only comment the step may post: the closer reads
-# the newest run id the issue's body and comments name, so an unchanged failure that wrote
-# nothing would leave a later pass blind to it.
+# comparison opens rather than beside it. The comparison's else branch calls the shared
+# guard to update one pinned run-id comment in place naming the run, and that is the only
+# comment the step may post: the closer reads the newest run id the issue's body and
+# comments name, so an unchanged failure that wrote nothing would leave a later pass blind
+# to it, while a direct comment or one per run would stack over a long-open issue.
 ISSUE_BODY_READ = "body=$(gh issue view \"$number\" --json body --jq '.body')"
 ISSUE_OPEN_BODY = "open=$(printf '%s\\n' \"$body\" | sed -n 's/^    //p')"
 ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
@@ -1793,11 +1804,13 @@ ISSUE_BODY_DIFFERS = 'if [ "$open" != "$findings" ]; then'
 ISSUE_LIST_DIFFERS = 'if [ "$open" != "$list" ]; then'
 # A failure whose findings match the open body rewrites nothing, so the closer would know
 # no newer run reported and could close over that report. The comparison's else branch
-# posts this one short comment naming the run instead, and nowhere else: inside the branch
-# that rewrites the body, or beside the comparison, it would post on every failing run over
-# a body that already names the same set.
+# calls the shared guard to update one short bot comment naming the run in place, and
+# nowhere else: a direct comment, or one inside the branch that rewrites the body, would
+# post on every failing run over a body that already names the same set and could let an
+# older run post after a newer report. The pin holds the exact guard call, source included.
 ISSUE_REPEAT_COMMENT = (
-    'gh issue comment "$number" --body "Repeated unchanged failure on run $run_url."'
+    issue_guard_prefix("body-comments", "comment")
+    + '--comment "Repeated unchanged failure on run $run_url."'
 )
 # Any comparison of the open body's bullets with this run's list that wraps the body
 # edit skips the refresh when the two match: `$open` against `$findings`, `$list` or
@@ -1828,28 +1841,35 @@ def skips_body_update(script, edit_form):
 def branch_else_at(script, at):
     """The lines of the else branch of the `if` at offset `at`, or None.
 
-    A repeated unchanged failure writes no body, so the comparison's else branch posts
-    one short comment naming the run. That comment is allowed there and nowhere else:
-    inside the branch that rewrites the body, or beside the comparison, it would post on
-    a run whose findings differ and add one comment per run over a body that already
-    names the set. None when the `if` has no else, or is not closed.
+    A repeated unchanged failure writes no body, so the comparison's else branch calls
+    the shared guard to update one short bot comment in place. That call is allowed
+    there and nowhere else: inside the branch that rewrites the body, or beside the
+    comparison, it would write on a run whose findings differ and let an older run post
+    after a newer report. None when the `if` has no else or closes before one.
     """
-    if at < 0:
-        return None
-    start = script.rfind("\n", 0, at) + 1
-    lines = script[start:].splitlines(keepends=True)
-    if not lines:
-        return None
-    indent = lines[0][: len(lines[0]) - len(lines[0].lstrip())]
-    for index, line in enumerate(lines[1:], start=1):
-        if re.match(r"^" + re.escape(indent) + r"else\b", line):
-            for end in range(index + 1, len(lines)):
-                if re.match(r"^" + re.escape(indent) + r"fi\b", lines[end]):
-                    return "".join(lines[index + 1 : end])
-            return "".join(lines[index + 1 :])
-        if re.match(r"^" + re.escape(indent) + r"fi\b", line):
-            return None
-    return None
+    result = None
+    if at >= 0:
+        start = script.rfind("\n", 0, at) + 1
+        lines = script[start:].splitlines(keepends=True)
+        if lines:
+            indent = re.escape(
+                lines[0][: len(lines[0]) - len(lines[0].lstrip())]
+            )
+            after_if = "".join(lines[1:])
+            branch = re.search(
+                r"^" + indent + r"(else|fi)\b[^\n]*(?:\n|$)",
+                after_if,
+                re.MULTILINE,
+            )
+            if branch is not None and branch.group(1) == "else":
+                after_else = after_if[branch.end() :]
+                close = re.search(
+                    r"^" + indent + r"fi\b", after_else, re.MULTILINE
+                )
+                result = (
+                    after_else[: close.start()] if close else after_else
+                )
+    return result
 
 
 def branch_else(script, marker):
@@ -1858,14 +1878,20 @@ def branch_else(script, marker):
 
 
 def repeat_comment_only_in_else(script, comparison, at=None):
-    """Whether `script` posts the pinned run-id comment only in `comparison`'s else."""
+    """Whether `script` updates the pinned repeat comment only in `comparison`'s else."""
     if comparison is None:
         return False
     else_body = branch_else_at(script, script.find(comparison) if at is None else at)
+    if else_body is None:
+        return False
+    calls = issue_guard_calls(script, "comment")
+    else_calls = issue_guard_calls(else_body, "comment")
     return (
-        else_body is not None
-        and ISSUE_REPEAT_COMMENT in else_body
-        and script.count("issue comment") == else_body.count("issue comment")
+        ISSUE_REPEAT_COMMENT in else_body
+        and bool(calls)
+        and len(calls) == len(else_calls)
+        and all(call == ISSUE_REPEAT_COMMENT for call in calls)
+        and not command_count(script, ISSUE_COMMENT_COMMAND)
     )
 
 
@@ -3900,7 +3926,7 @@ def check_verify_report(label, data):
             f"{label}: the failure step must record passes, reconcile superseded "
             "alerts, and skip superseded reports"
         )
-    if 'gh issue comment "$number" --body "$pass_marker"' not in suppressed:
+    if ISSUE_COMMENT_COMMAND + ' "$number" --body "$pass_marker"' not in suppressed:
         return fail(
             f"{label}: the failure step does not save a mixed run's pass to the "
             "open alert when the verification history cannot store it"
@@ -6097,10 +6123,12 @@ past 65,536 characters is refused with a 422 that files nothing.
     neither drifts into the other's way of writing without a case saying so. A body
     reporter compares the open body's findings with this run's and replaces the body only
     when they differ, with the replacement inside the branch the comparison opens. The
-    comparison's else branch posts one pinned comment naming the run, and that is the only
-    comment the step may post: a repeated unchanged failure that wrote nothing would leave
-    a later pass blind to it, while a comment beside the comparison or inside the rewrite
-    branch would add one per run over a body that already names the set.
+    comparison's else branch calls the shared guard to update one pinned run-id comment in
+    place naming the run, and that is the only comment the step may post: a repeated
+    unchanged failure that wrote nothing would leave a later pass blind to it, while a
+    direct comment or one beside the comparison or inside the rewrite branch would add
+    one per run over a body that already names the set or let an older run post after a
+    newer report.
 
     Either way the body has to be written before it is posted, and the rule holds that
     on its own: every `--body-file` the reporter hands `gh` must name a file the same
@@ -6226,7 +6254,10 @@ past 65,536 characters is refused with a 422 that files nothing.
     writers = [
         entry
         for entry in reports
-        if "issue create" in entry["script"] or "issue comment" in entry["script"]
+        if (
+            "issue create" in entry["script"]
+            or ISSUE_COMMENT_PHRASE in entry["script"]
+        )
     ]
     if not writers:
         fail(
@@ -6268,37 +6299,32 @@ past 65,536 characters is refused with a 422 that files nothing.
         repeat_ok = bool(comparisons) and all(
             repeat_comment_only_in_else(script, marker, at) for marker, at in comparisons
         )
-        comments_in_else = False
-        if comparisons and "issue comment" in script and not repeat_ok:
-            for marker, at in comparisons:
-                else_body = branch_else_at(script, at)
-                if else_body is not None and "issue comment" in else_body:
-                    comments_in_else = True
-                body_start = script.rfind("\n", 0, at) + 1
-                if ISSUE_REPEAT_COMMENT in branch_body(script[body_start:], marker):
-                    outside_comment = True
-                    break
+        direct_comment = command_count(script, ISSUE_COMMENT_COMMAND) > 0
+        guard_comment_calls = issue_guard_calls(script, "comment")
+        if comparisons and not repeat_ok:
+            for _marker, at in comparisons:
+                else_body = branch_else_at(script, at) or ""
+                else_calls = issue_guard_calls(else_body, "comment")
                 if (
-                    else_body is not None
-                    and ISSUE_REPEAT_COMMENT in else_body
-                    and script.count("issue comment") > else_body.count("issue comment")
+                    direct_comment
+                    or len(else_calls) != len(guard_comment_calls)
+                    or any(
+                        call != ISSUE_REPEAT_COMMENT for call in guard_comment_calls
+                    )
                 ):
                     outside_comment = True
                     break
-        other_form = (
-            "issue comment" in script
-            and not repeat_ok
-            and not outside_comment
-            and not comments_in_else
-        )
+        other_form = direct_comment and not repeat_ok and not outside_comment
         gone = (
             f"does not call the pinned issue guard `{ISSUE_GUARD_SCRIPT}` to refresh the "
             "issue"
         )
     else:
-        refreshes = "issue comment" in script
+        refreshes = ISSUE_COMMENT_PHRASE in script
         other_form = bool(issue_guard_calls(script, "edit")) or "gh issue edit" in script
-        gone = "cannot comment on the issue, since `gh issue comment` is gone"
+        gone = (
+            f"cannot comment on the issue, since `{ISSUE_COMMENT_COMMAND}` is gone"
+        )
     if not refreshes:
         fail(
             f"{label}: the failure report {gone}; {audit['unrefreshed']}"
@@ -6311,8 +6337,8 @@ past 65,536 characters is refused with a 422 that files nothing.
     elif outside_comment:
         fail(
             f"{label}: the failure report comments outside the comparison's else "
-            "branch, so a run whose findings differ adds a comment per run over a body "
-            "that already names the same set"
+            "branch or bypasses the pinned guard call, so a run whose findings differ "
+            "adds a comment per run over a body that already names the same set"
         )
     if "issue create" not in script or not refreshes or other_form or outside_comment:
         return
@@ -7385,14 +7411,26 @@ past 65,536 characters is refused with a 422 that files nothing.
             if comparisons:
                 missing_repeat = False
                 outside = False
-                for marker, at in comparisons:
+                guard_comment_calls = issue_guard_calls(entry["script"], "comment")
+                direct_comment = (
+                    command_count(entry["script"], ISSUE_COMMENT_COMMAND) > 0
+                )
+                else_calls = 0
+                for _marker, at in comparisons:
                     else_body = branch_else_at(entry["script"], at)
                     if else_body is None or ISSUE_REPEAT_COMMENT not in else_body:
                         missing_repeat = True
-                    elif entry["script"].count("issue comment") != else_body.count(
-                        "issue comment"
-                    ):
-                        outside = True
+                    else:
+                        else_calls += len(
+                            issue_guard_calls(else_body, "comment")
+                        )
+                outside = (
+                    direct_comment
+                    or any(
+                        call != ISSUE_REPEAT_COMMENT for call in guard_comment_calls
+                    )
+                    or len(guard_comment_calls) != else_calls
+                )
                 if missing_repeat:
                     fail(
                         f"{label}: {who} skips the body update when the findings match "
@@ -7402,9 +7440,10 @@ past 65,536 characters is refused with a 422 that files nothing.
                     )
                 elif outside:
                     fail(
-                        f"{label}: {who} comments outside the comparison's else branch, "
-                        "so a run whose findings differ adds a comment per run over a body "
-                        "that already names the same set"
+                        f"{label}: {who} comments outside the comparison's else branch "
+                        "or bypasses the pinned guard call, so a run whose findings "
+                        "differ adds a comment per run over a body that already names "
+                        "the same set"
                     )
     # Every audit's issue steps must take turns: a pass closer can read the issue and
     # close it while a newer failure is reporting, and a reporter can read the open body

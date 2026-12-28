@@ -260,10 +260,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   and fails the other one. A body reporter compares the findings the body quotes or the
   bullets the deadline and pull-request steps compose with the open body's own and
   replaces the body only when the two differ, with the write inside the branch the
-  comparison opens. The comparison's else branch posts one short comment naming the run,
-  which the guard allows there and nowhere else and requires there, so an unchanged
-  failure still names the newer run the closer reads; a comment beside the comparison or
-  inside the rewrite branch fails.
+  comparison opens. The comparison's else branch calls the shared guard to update one
+  short bot comment in place naming the run, which the guard allows there and nowhere
+  else and requires there, so an unchanged failure still names the newer run the closer
+  reads and the issue keeps one repeat comment. A direct comment, a comment beside the
+  comparison, or a guard call inside the rewrite branch fails, and the guard writes only
+  when this run is newest so an older run cannot post after a newer report.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

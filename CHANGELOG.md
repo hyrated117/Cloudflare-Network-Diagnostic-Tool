@@ -35,18 +35,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
-- A repeated unchanged audit failure now posts one short comment naming its run, so a
-  later passing run sees a newer report and leaves the issue open instead of closing over
-  it. The pin, ruleset and verify-release reporters compare the findings their body quotes
-  with the open body's own, and main-health's deadline and pull-request steps compare the
-  bullets they compose, rewriting the body only when the two differ and posting the pinned
-  run-id comment in the comparison's else branch otherwise. The comment carries a run link
-  and no finding text. `Tools/check-workflows.py` allows that pinned comment only inside
-  the else branch and requires it there, and `Tools/test_check_workflows.py` covers a
-  comment outside the branch, one inside the rewrite branch, and a missing comment.
-  Main-health's closers now read bot-authored comments too so they see the repeated
-  failure's run id. The tradeoff is one run-id comment per repeated unchanged failure,
-  while the body keeps the current set.
+- A repeated unchanged audit failure now updates one short bot comment in place to name
+  its run, instead of adding a comment per run or rewriting the body. The pin, ruleset
+  and verify-release reporters compare the findings their body quotes with the open
+  body's own, and main-health's deadline and pull-request steps compare the bullets they
+  compose. They rewrite the body only when the two differ; otherwise they call
+  `Tools/issue-newest.py --action comment`, which edits the one repeat comment (found by
+  its opening line among bot comments) or creates it on the first repeat, and writes
+  nothing when a newer report exists. The comment carries a run link and no finding text.
+  `Tools/check-workflows.py` requires the pinned guard call in the comparison's else
+  branch and allows no other comment, and `Tools/test_check_workflows.py` covers a
+  comment outside the branch, one inside the rewrite branch, a missing comment and a
+  direct `gh issue comment`. Main-health's closers read bot-authored comments too, so
+  they see the repeat comment's run id. An older run can no longer post a repeat comment
+  after a newer report, and a long-open issue keeps one repeat comment.
 
 ## [1.1.1] - 2026-12-24
 

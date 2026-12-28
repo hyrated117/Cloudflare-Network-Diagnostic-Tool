@@ -183,9 +183,13 @@ run-name: "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && inpu
 # title choice and that cleanup in place.
 #
 # The pull-request watch has two branches of its own, and neither is reachable on a settled
-# repository: a head that did not start both `ci.yml` and `pin-review.yml`, or whose gate
-# run GitHub holds for approval, is the fault, and a clear is what the next run gets after a
-# repair. So it carries a drill for each, `simulate_pr_stall` and
+# repository: a head that does not pass every required check, or whose gate run GitHub holds
+# for approval, is the fault, and a clear is what the next run gets after a repair. Its grace
+# starts at the push or first sighting of the head, read from its workflow runs or
+# `github-actions` check runs, with the earliest check suite as fallback when neither has a
+# readable time, then the pull request creation time when no check suite time exists; the
+# commit date is never used. So it carries a drill for each,
+# `simulate_pr_stall` and
 # `simulate_pr_clear`, which stage the log the issue step reads, after the read and with no
 # failure, and file under a drill title of its own. Run back-to-back, the first files the
 # drill's issue and the second closes it; a later run that is not a drill closes one left
@@ -259,9 +263,9 @@ on:
 permissions:
   contents: read
   checks: read
-  # The pull-request watch below lists the open pull requests, which a private
-  # repository refuses without this scope, and reads the workflow runs on each head,
-  # which needs this one; `checks: read` is what reads the runs' conclusions.
+  # The pull-request watch lists the open pull requests, which a private repository
+  # refuses without this scope; `actions: read` reads the workflow runs that explain
+  # approval holds, and `checks: read` reads the head's check runs and check suites.
   actions: read
   pull-requests: read
   issues: write
@@ -609,17 +613,22 @@ jobs:
             fi
           fi
 
-      # A required check that is never created is the one gate no red row reports: the
-      # pull request reads "Expected - waiting for status to be reported" for as long as
-      # it stays open, and nothing fails. Two heads here have done that (`584658e` and
-      # `f513254`), so this reads every open pull request's head and names one that did not
-      # start both `ci.yml` and `pin-review.yml`, or whose run waits for approval on a fork.
-      # Any other workflow's run posts check runs from the same app, so the app alone says
-      # nothing about the gate. It runs on a pass alone: a failed audit already files its
-      # own issue, and one run with two issues is two places to read. The read never fails
-      # this job — a gate waiting on a status is a fault to report, not a fault in the
+      # A required check that never reports is the one gate no red row shows: the pull
+      # request reads "Expected - waiting for status to be reported" for as long as it
+      # stays open, and nothing fails. Two heads here have done that (`584658e` and
+      # `f513254`), so this reads every open pull request's head and judges its check runs
+      # against the checks `main` requires: a missing, failed or pending check is named,
+      # and workflow runs explain a run GitHub holds for approval on a fork. A head whose
+      # checks have not appeared inside the grace from its push or first sighting is left
+      # to a later run. That grace starts at the earliest server time on the head's runs
+      # or `github-actions` check runs, falls back to its earliest check suite when none
+      # of those can be read, then to the pull request creation time when no check suite
+      # time exists, and never uses the commit date. It runs on a pass alone:
+      # a failed audit already files its own
+      # issue, and one run with two issues is two places to read. The read never fails
+      # this job — a check waiting on a status is a fault to report, not a fault in the
       # tree — so its last line says whether every head was read.
-      - name: Find open pull requests whose head has no run of the gate
+      - name: Find open pull requests whose head is missing required checks
         if: success()
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -637,7 +646,7 @@ jobs:
         if: ${{ inputs.simulate_pr_stall }}
         run: |
           # canned pull-request stall: this line is staged, not read from any head
-          printf 'stalled: pull request #0 (canned-branch) at 0000000 has no run of ci.yml or pin-review.yml 1.0h after that head landed (2026-01-01T00:00:00Z): it has no workflow run at all, so the required checks on it will wait for a status nothing sends; this line was asked for with workflow_dispatch, no head was read\nstate: complete\n' > pr-runs.log
+          printf 'stalled: pull request #0 (canned-branch) at 0000000 has no run of ci.yml or pin-review.yml 1.0h after that head was pushed or first seen (2026-01-01T00:00:00Z): it has no workflow run at all, so the required checks on it will wait for a status nothing sends; this line was asked for with workflow_dispatch, no head was read\nstate: complete\n' > pr-runs.log
 
       - name: Stage a clear for the pull-request issue
         if: ${{ inputs.simulate_pr_clear }}
@@ -650,12 +659,12 @@ jobs:
       # A run that names no head closes the issue, so one left behind does not read as
       # current. A read that could not answer is not a clear, so `state: incomplete`
       # leaves it open for a run that can judge every head.
-      - name: File one issue for a head with no Actions run
+      - name: File one issue for a pull request missing required checks
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          PR_RUNS_ISSUE: 'Main health: an open pull request has no run of ci.yml or pin-review.yml'
+          PR_RUNS_ISSUE: 'Main health: an open pull request has not passed every required check'
         run: |
           set -o errexit
           # The lookup pipes `gh` into `head`, and a pipeline reports the status of its
@@ -698,7 +707,7 @@ jobs:
               canned=$(printf 'The main health audit was drilled with simulate_pr_stall on run %s. No head of any pull request was read, so nothing here is known to be stalled: the line below is canned, and it is the one a real finding files.\n\n ' "$run_url")
               canned=${canned% }
             fi
-            body=$(printf '%sThe main health audit on run %s found an open pull request whose required checks cannot report: its head did not start both ci.yml and pin-review.yml, or GitHub holds one of those runs for approval on a fork. Every required check is a job in one of the two.\n\n%s\n\nThe lines came from %s, where the heads are read. A branch with merge conflicts with main does not start pull_request workflows, so resolve its conflicts first (merge main into the branch or rebase it); once it merges cleanly, an empty commit starts both workflows, since both trigger on pull_request. A dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; and a held run starts when a maintainer approves it on the Checks page of the pull request.' "$canned" "$run_url" "$list" "$run_url")
+            body=$(printf '%sThe main health audit on run %s found an open pull request whose head has not passed every required check: a required check is missing, concluded red, or is still pending after the grace from the head push or first sighting, or GitHub holds a gate run for approval on a fork. The lines below name each head and what it lacks.\n\n%s\n\nThe lines came from %s, where the heads are read against the checks main requires. A branch with merge conflicts with main does not start pull_request workflows, so resolve its conflicts first (merge main into the branch or rebase it); once it merges cleanly, an empty commit starts both workflows, since both trigger on pull_request. A dispatch of ci.yml on it starts that one only, because pin-review.yml has no workflow_dispatch; a held run starts when a maintainer approves it on the Checks page of the pull request; a failed required check is fixed and pushed; and a check still pending past the grace is checked or restarted. The grace starts at the earliest time GitHub wrote for the head workflow runs or github-actions check runs, which is when the head was pushed or first seen. When none of those times can be read, it starts at the earliest check suite GitHub wrote for the head. When no check suite time exists, it starts at the pull request creation time GitHub wrote. It never uses the commit date.' "$canned" "$run_url" "$list" "$run_url")
             if [ -z "$number" ]; then
               gh issue create --title "$PR_RUNS_ISSUE" --body "$body"
             else
@@ -711,7 +720,7 @@ jobs:
               if [ "$drilled" = 'true' ]; then
                 python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit was drilled with simulate_pr_clear on run $run_url: the stalled line it staged was cleared, so the drill's issue closes. No head of any pull request was read by that drill."
               else
-                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit on run $run_url found no open pull request that is missing a run of ci.yml or pin-review.yml or waiting on an approval, so this issue closes. Another one that appears files a new issue."
+                python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body --action close --comment "The main health audit on run $run_url found no open pull request missing a required check, failing one, or still waiting on one past the grace from its push or first sighting (or from its earliest check suite or pull request creation time when no run or check time can be read), and no gate run held for approval, so this issue closes. Another head that does not pass every required check files a new issue."
               fi
             fi
           fi

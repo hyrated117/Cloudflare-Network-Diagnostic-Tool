@@ -6491,7 +6491,7 @@ class MainHealthNewestReportRule(unittest.TestCase):
     STEPS = (
         "Close the audit issue when the audit passes",
         "File one issue for a non-required check past its deadline",
-        "File one issue for a head with no Actions run",
+        "File one issue for a pull request missing required checks",
         "File or close the dispatcher issue",
     )
     PATTERN = "check-workflows.py imports PyYAML inside main()"

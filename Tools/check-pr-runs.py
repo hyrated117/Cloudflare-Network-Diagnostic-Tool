@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report an open pull request whose head cannot report every required check.
+"""Report an open pull request whose head has not passed every required check.
 
 A pull request merges only when the checks its head requires conclude green, and nothing
 fails when they are never created. Every one of those checks is a job in `ci.yml` or
@@ -9,27 +9,34 @@ request stays open, and no red row, no annotation and no issue says so. This rep
 had two of them - `584658e` on #318 and `f513254` on #315 - and the only thing that noticed
 either was a reader scrolling the list.
 
-So this lists the open pull requests and asks each head which workflow runs it carries,
-through the Actions runs API filtered by that head's SHA. A run of `ci.yml` and a run of
-`pin-review.yml` are the gate working. A head that started only one of the two is reported
-too: the checks in the other wait for a status nothing sends, and the repair the first
-wording gave - a dispatch of `ci.yml` - starts that half only, since `pin-review.yml` has no
-`workflow_dispatch`. A run of any other workflow is not the gate either: a head whose runs
-are all from `codeql.yml`, `security-scan.yml` or an audit still has no required context,
-so it is reported like a head with no run at all. Judging the check runs alone could not
-see that, because every workflow run posts check runs from the same `github-actions` app,
-and the app says nothing about which workflow started the run.
+So this lists the open pull requests and judges each head's check runs against the checks
+`main` requires: the list `Tools/check-ruleset.py` reads from `Tools/check-workflows.py`
+and `Tools/check-main-health.py` also uses. Only a check run the `github-actions` app
+posted under a required context's exact name counts, so a run of another app or another
+workflow cannot stand in for the gate. A required check is passed when it concluded in a
+passing state (`success`, `neutral` or `skipped`), failed when it concluded otherwise,
+pending while it has not concluded, and missing when no such run exists. Judging the
+required contexts rather than only the presence of a `ci.yml` or `pin-review.yml` run
+catches a workflow that started and failed before its jobs, or a required job renamed or
+removed, which leaves the context waiting just as no run does.
 
-A run can also exist and never start. GitHub holds every workflow on a pull request from a
-fork until a maintainer approves it, and records the run as completed with the conclusion
-`action_required`: it posts no check run, so the required checks wait just as they do when
-no run exists, and the only repair is an approval, not a commit. Such a head is reported
-with the approval named instead.
+Workflow runs on the head are still read, to explain approval holds. GitHub holds every
+workflow on a pull request from a fork until a maintainer approves it, and records the
+run as completed with the conclusion `action_required`: it posts no check run, so its
+required checks are missing, and the only repair is an approval, not a commit. Such a
+head is reported with the approval named instead.
 
-A head that landed a moment ago is the one way this is wrong: GitHub writes the run a few
-seconds after the push that creates it. So a head younger than `--grace-minutes` (30 by
-default) is printed as `early:` and not reported, and a later run judges the same commit,
-which does not move.
+A head that was pushed a moment ago is the one way this is wrong: GitHub writes its runs
+and check runs a few seconds after the push that creates them. So a head pushed or first
+seen younger than `--grace-minutes` (30 by default) whose checks are only missing or
+pending is printed as `early:` and not reported, and a later run judges the same commit,
+which does not move. The grace starts at the earliest server-side time GitHub wrote for
+the head's workflow runs or `github-actions` check runs, which is when the head was pushed
+or first seen. When none of those times can be read, it starts at the earliest check suite
+GitHub wrote for the head, then at the pull request creation time when there is no readable
+check suite time. It never uses the commit's committer date: an old commit pushed now is not
+reported at once, and a commit dated in the future cannot hide a missing check. A check that
+already concluded not passing is a finding at once.
 
 Drafts are left out. A draft is not waiting to merge, so one nobody has asked to merge yet
 would spend the issue on a state its author chose.
@@ -41,16 +48,19 @@ either: a pull request on a gate that never reports is a fault to tell someone a
 fault in the tree, so the last line is `state: complete` or `state: incomplete` and
 `.github/workflows/main-health-audit.yml` files one issue from the `stalled: ` lines.
 
-A head past the grace that did not start the gate is reported with the repair. A pull
-request with merge conflicts is repaired first: GitHub does not start `pull_request`
-workflows while the branch conflicts with `main`, so the finding says to merge `main`
-into the branch or rebase it, not to push an empty commit. Once the branch merges
-cleanly, a new pull request event starts both workflows, which an empty commit makes
-because `ci.yml` and `pin-review.yml` both trigger on `pull_request` with no path filter.
-A dispatch of `ci.yml` on the branch is named too, but it creates that half only:
-`pin-review.yml` has no `workflow_dispatch`, so no hand start can create its run on an
-existing head. A run held for approval is repaired by approving it instead: a
-maintainer's approval starts it, and later runs on that branch start without one.
+A finding names the repair. A pull request with merge conflicts is repaired first: GitHub
+does not start `pull_request` workflows while the branch conflicts with `main`, so the
+finding says to merge `main` into the branch or rebase it, not to push an empty commit.
+Once the branch merges cleanly, a new pull request event starts both workflows, which an
+empty commit makes because neither trigger has a path filter. A dispatch of `ci.yml` on
+the branch is named too, but it creates that half only: `pin-review.yml` has no
+`workflow_dispatch`, so no hand start can create its run on an existing head. A run held
+for approval is repaired by approving it instead: a maintainer's approval starts it, and
+later runs on that branch start without one. A head with one gate run held for approval
+and the other missing needs both repairs: approve the held run, and push a commit to
+start the missing workflow. A required check that concluded red is repaired by fixing it
+and pushing; one still pending past the grace is repaired by checking or restarting its
+run.
 
 Usage:
     python Tools/check-pr-runs.py [--repo owner/name] [--grace-minutes 30]
@@ -65,6 +75,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 # The ruleset audit owns the retry, the rate-limit test and the refusal wording this read
@@ -81,6 +92,18 @@ GATE_WORKFLOWS = (
     ".github/workflows/ci.yml",
     ".github/workflows/pin-review.yml",
 )
+CI_WORKFLOW = GATE_WORKFLOWS[0]
+REVIEW_WORKFLOW = GATE_WORKFLOWS[1]
+# The tool that owns the required job names and which of them is the pin review.
+WORKFLOW_RULE = HERE / "check-workflows.py"
+# What a required check has to have concluded to count as green. Everything else that is
+# completed is red, a conclusion this file has never seen included.
+PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+# The app every required context is reported by; a run another app posts under the same
+# name is not the gate.
+REQUIRED_APP = "github-actions"
+# The one status whose conclusion means anything; everything else is still running.
+COMPLETED = "completed"
 # What GitHub records on a workflow run it holds until a maintainer approves it. The run is
 # `completed` and posts no check run, so a head whose only gate run carries this conclusion
 # is in the same state as one with no run at all: its required checks wait.
@@ -104,7 +127,20 @@ _LOADED = {}
 
 
 class ReadError(Exception):
-    """A read that could not say which workflows a pull request's head ran."""
+    """A read that could not say which required checks a pull request's head reports."""
+
+
+class CheckOutcome(NamedTuple):
+    """One required check on a pull request head and what GitHub reports for it."""
+
+    context: str
+    # "passed", "failed", "pending" (not completed yet) or "missing" (no run from the
+    # app required checks are pinned to, whether or not another app posted one).
+    state: str
+    detail: str = ""
+    # The app that posted a run of this name when it is not the pinned app, so a
+    # finding can say which app stood in for the gate; empty otherwise.
+    reported_by: str = ""
 
 
 def now():
@@ -159,9 +195,9 @@ def refused(url, error, support_module):
     if error.code in (403, 404):
         return (
             f"HTTP {error.code} reading {url}: {detail or 'refused'}. This read needs "
-            "`actions: read` for the workflow runs and `pull-requests: read` for the open "
-            "pull requests; a token without them is refused, and a private repository "
-            "needs one that can see it"
+            "`checks: read` for the check runs and check suites, `actions: read` for the "
+            "workflow runs and `pull-requests: read` for the open pull requests; a token "
+            "without them is refused, and a private repository needs one that can see it"
         )
     return f"HTTP {error.code} reading {url}: {detail or 'no body'}"
 
@@ -194,10 +230,11 @@ def api(repo, path, token=None):
 def open_pulls(repo, token=None):
     """Every open pull request the API lists, page by page, drafts included.
 
-    Drafts are left out by `audit()` rather than here, so this answer is what the API said
-    and the count the report prints is the list a reader sees. A page past the end is an
-    empty list rather than an error, which is how the read learns it has reached the end;
-    `MAX_PAGES` bounds a repository that keeps answering full pages.
+    Drafts are left out by `audit()` rather than here, and `audit()` counts only the
+    non-draft pull requests whose head it can read, so the count the report prints is not
+    every row this lists. A page past the end is an empty list rather than an error, which
+    is how the read learns it has reached the end; `MAX_PAGES` bounds a repository that
+    keeps answering full pages.
     """
     pulls = []
     for page in range(1, MAX_PAGES + 1):
@@ -260,6 +297,35 @@ def runs_on(repo, sha, token=None):
     return runs
 
 
+def check_runs_on(repo, sha, token=None):
+    """Every check run the API reports for one commit, page by page.
+
+    One page is not every run: enough apps reporting on a commit fill a page, and a
+    required context left on page two would be judged missing. The read asks for
+    `filter=all` rather than `latest`, because `latest` keeps one run per name across
+    apps, and a newer run another app posted under a required name would push GitHub
+    Actions' own run out of the answer. Runs come newest first, so a push's required
+    jobs sit on the first pages and `newest_checks()` takes the newest run of each name.
+    """
+    runs = []
+    for page in range(1, MAX_PAGES + 1):
+        answer = api(
+            repo,
+            f"/commits/{sha}/check-runs?filter=all&per_page={PAGE_SIZE}&page={page}",
+            token,
+        )
+        chunk = answer.get("check_runs") if isinstance(answer, dict) else None
+        if not isinstance(chunk, list):
+            raise ReadError(
+                f"the API answered for {sha} with no check_runs list on page {page}, "
+                "so its required checks were not judged"
+            )
+        runs.extend(run for run in chunk if isinstance(run, dict))
+        if len(chunk) < PAGE_SIZE:
+            break
+    return runs
+
+
 def run_path(run):
     """The workflow file that started a run, or "" when the answer carries none."""
     return str(run.get("path") or "")
@@ -306,137 +372,344 @@ def gate_state(runs):
     return started, waiting - started
 
 
-def head_date(repo, sha, token=None):
-    """When the head commit landed: its committer date, read from the commit itself.
+def app_slug(run):
+    """The slug GitHub records for the app that reported a check run, or ""."""
+    app = run.get("app")
+    if not isinstance(app, dict):
+        return ""
+    return str(app.get("slug") or "")
 
-    The date is what the grace is measured from, because a head with no run has no
-    timestamp of its own to be late by. It is the committer date rather than the PR's
-    `updated_at`, since a comment moves that and the commit does not.
-    """
-    answer = api(repo, f"/commits/{sha}", token)
-    commit = answer.get("commit") if isinstance(answer, dict) else None
-    committer = commit.get("committer") if isinstance(commit, dict) else None
-    stamp = str((committer or {}).get("date") or "")
+
+def app_name(run):
+    """The app that reported a check run, by name or slug, or as unnamed."""
+    app = run.get("app")
+    if not isinstance(app, dict):
+        return "an unnamed app"
+    return str(app.get("name") or app.get("slug") or "an unnamed app")
+
+
+def check_identity(run):
+    """A check run's id as a number, so two runs of one name can be ordered."""
     try:
-        return datetime.strptime(stamp, STAMP).replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError) as error:
+        return int(run.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def newest_checks(runs, app=None):
+    """The newest check run for each name, from `app` alone when one is named.
+
+    A re-run is a run of its own and ids grow with time, so the largest id is the
+    verdict that stands. `app` is the pin: a run another app posted under a required
+    name is not that context's verdict, so it is skipped rather than ordered.
+    """
+    newest = {}
+    for run in runs:
+        name = str(run.get("name") or "")
+        if not name or (app is not None and app_slug(run) != app):
+            continue
+        seen = newest.get(name)
+        if seen is None or check_identity(run) >= check_identity(seen):
+            newest[name] = run
+    return newest
+
+
+def judge_checks(runs, required):
+    """One `CheckOutcome` per required context, in the order the list gives them.
+
+    A context is judged only from a run the app that reports it posted: every required
+    context is a `ci.yml` or `pin-review.yml` job, so GitHub Actions reports all of them,
+    and a run another app posts under the same name is not the gate.
+    """
+    pinned = newest_checks(runs, REQUIRED_APP)
+    newest = newest_checks(runs)
+    outcomes = []
+    for context in required:
+        run = pinned.get(context)
+        if run is None:
+            other = newest.get(context)
+            outcomes.append(
+                CheckOutcome(
+                    context,
+                    "missing",
+                    "",
+                    app_name(other) if other else "",
+                )
+            )
+            continue
+        status = str(run.get("status") or "")
+        conclusion = str(run.get("conclusion") or "")
+        if status != COMPLETED:
+            outcomes.append(CheckOutcome(context, "pending", status or "no status"))
+        elif conclusion in PASSING_CONCLUSIONS:
+            outcomes.append(CheckOutcome(context, "passed", conclusion))
+        else:
+            outcomes.append(
+                CheckOutcome(context, "failed", conclusion or "no conclusion")
+            )
+    return outcomes
+
+
+def required_contexts():
+    """The checks `main` requires, from the same shared list main health judges."""
+    module = support()
+    try:
+        contexts = tuple(module.expected_contexts())
+    except AttributeError as error:
         raise ReadError(
-            f"the API answered for {sha} with no readable commit date "
-            f"({stamp or 'none'}), so a head whose run has not appeared cannot be told "
-            "from one whose run has not started"
+            f"{RULESET_AUDIT.name} no longer answers expected_contexts(), so the "
+            f"required checks cannot be read: {error}"
+        ) from error
+    if not contexts:
+        raise ReadError(
+            f"{RULESET_AUDIT.name} returned no required contexts, so there is nothing "
+            "to judge and every head would pass"
+        )
+    return contexts
+
+
+def review_context(tool=WORKFLOW_RULE):
+    """The required check name `pin-review.yml` reports, from check-workflows."""
+    try:
+        return str(support(tool).REVIEW_CHECK)
+    except AttributeError as error:
+        raise ReadError(
+            f"{Path(tool).name} no longer names REVIEW_CHECK, so a required check "
+            f"cannot be tied to its workflow: {error}"
         ) from error
 
 
-def audit_settings(options):
-    """The readers and timing for one audit, with the live API and clock as defaults."""
-    options = options or {}
-    return {
-        "at": options.get("at") or now(),
-        "read_pulls": options.get("read_pulls") or open_pulls,
-        "read_runs": options.get("read_runs") or runs_on,
-        "read_head": options.get("read_head") or head_date,
-        "read_pull": options.get("read_pull") or pull_details,
-        "grace": options.get("grace", GRACE_MINUTES),
-    }
+def workflow_of(context, review):
+    """The gate workflow that reports one required context."""
+    return REVIEW_WORKFLOW if context == review else CI_WORKFLOW
 
 
-def pull_identity(pull):
-    """(kind, value): skip a draft, report an unreadable head, or name one open pull."""
-    if not isinstance(pull, dict) or pull.get("draft"):
-        return "skip", None
-    head = pull.get("head")
-    if not isinstance(head, dict):
-        return "unknown", (
-            "the API answered with a pull request and no head, so one open pull "
-            "request was not judged"
+def stamp_of(value):
+    """A GitHub UTC timestamp as a datetime, or None when it is absent or unreadable."""
+    try:
+        return datetime.strptime(str(value or ""), STAMP).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def first_sighting(runs, checks):
+    """The earliest server-side time GitHub wrote for this head's runs or checks.
+
+    GitHub creates a workflow run at the push or pull request event, and a check run
+    when it first starts that check, so either time is a push or first-sighting bound
+    set by GitHub rather than by the commit's author. A commit's committer date can be
+    backdated or put in the future, so it is never used for the grace.
+    """
+    moments = []
+    for run in runs:
+        for key in ("created_at", "run_started_at"):
+            moment = stamp_of(run.get(key))
+            if moment is not None:
+                moments.append(moment)
+                break
+    for check in checks:
+        if app_slug(check) != REQUIRED_APP:
+            continue
+        for key in ("started_at", "completed_at"):
+            moment = stamp_of(check.get(key))
+            if moment is not None:
+                moments.append(moment)
+                break
+    return min(moments) if moments else None
+
+
+def head_date(repo, sha, token=None):
+    """The earliest check suite time GitHub wrote for the head, or None when there is none.
+
+    Check suites are created when the head is pushed or first seen by GitHub's checks
+    service, so their timestamps are server-side and cannot be backdated or dated into
+    the future by the commit author. The commit's committer date is never read here. A
+    head with no readable check suite time answers None, so the caller can use the pull
+    request creation time instead of leaving the head unknown.
+    """
+    moments = []
+    for page in range(1, MAX_PAGES + 1):
+        answer = api(
+            repo,
+            f"/commits/{sha}/check-suites?per_page={PAGE_SIZE}&page={page}",
+            token,
         )
-    sha = str(head.get("sha") or "")
-    number = pull.get("number")
-    branch = str(head.get("ref") or "")
-    if not sha or not isinstance(number, int):
-        return "unknown", (
-            f"the API answered with a pull request {number!r} and no readable head, "
-            "so it was not judged"
-        )
-    return "open", (number, branch, sha)
+        suites = answer.get("check_suites") if isinstance(answer, dict) else None
+        if not isinstance(suites, list):
+            raise ReadError(
+                f"the API answered for {sha} with no check_suites list on page {page}, "
+                "so the head's push or first-sighting time was not read"
+            )
+        for suite in suites:
+            if not isinstance(suite, dict):
+                continue
+            moment = stamp_of(suite.get("created_at")) or stamp_of(
+                suite.get("updated_at")
+            )
+            if moment is not None:
+                moments.append(moment)
+        if len(suites) < PAGE_SIZE:
+            break
+    return min(moments) if moments else None
+
+
+def pull_creation(pull):
+    """The server-side creation time GitHub wrote for a pull request, or None."""
+    if not isinstance(pull, dict):
+        return None
+    return stamp_of(pull.get("created_at"))
 
 
 def other_workflows(runs):
     """The workflows other than the gate that ran on one head."""
-    paths = {
-        run_path(run)
-        for run in runs
-        if run_path(run) and run_path(run) not in GATE_WORKFLOWS
-    }
+    paths = {run_path(run) for run in runs} - {*GATE_WORKFLOWS, ""}
     return tuple(sorted(paths))
 
 
-def judge_pull(repo, token, identity, settings):
-    """(outcome, value) for one open pull request, or (None, None) when both gates ran."""
-    number, branch, sha = identity
-    try:
-        runs = settings["read_runs"](repo, sha, token)
-        started, waiting = gate_state(runs)
-        missing = tuple(path for path in GATE_WORKFLOWS if path not in started)
-        if not missing:
-            return None, None
-        landed = settings["read_head"](repo, sha, token)
-        age = max((settings["at"] - landed).total_seconds(), 0.0) / 60.0
-        if age < settings["grace"]:
-            return "early", (number, branch, sha, age)
-        other = other_workflows(runs)
-        detail = settings["read_pull"](repo, number, token)
-    except ReadError as error:
-        return "unknown", str(error)
-    return "finding", {
-        "number": number,
-        "branch": branch,
-        "sha": sha,
-        "age": age,
-        "landed": landed,
-        "missing": missing,
-        "waiting": tuple(path for path in missing if path in waiting),
-        "other": other,
-        "conflict": has_conflicts(detail),
-    }
-
-
 def audit(repo, token=None, options=None):
-    """(open count, findings, early, unknown): what the open pull requests show.
+    """(counted pulls, findings, early, unknown): what the open pull requests report.
 
     `options` holds the optional readers and timing: `read_pulls`, `read_runs`,
-    `read_head`, `read_pull`, `grace` and `at`. The readers are options so the self-test
-    can hand it an answer without the network. A pull request is judged on the workflows
-    its head started: a run of `ci.yml` and a run of `pin-review.yml` are the gate
-    working, and either one missing is the finding once the head is past `grace`. A run
-    held for approval counts as not started, since it posts no check. A finding past the
-    grace also reads the pull request's merge state, so a branch with conflicts carries
-    `conflict: True` for the repair wording. A head inside the grace is `early` and
-    reported as such, because failing there would be this check racing GitHub. A read
-    that fails for one pull request leaves that one `unknown` and the rest judged, since
-    a fault is not less real for a second read that could not answer.
+    `read_checks`, `read_head`, `read_pull`, `required`, `review_check`, `grace` and
+    `at`. The readers are options so the self-test can hand it an answer without the
+    network. Each head is judged on the newest check run the `github-actions` app posted
+    for every required context: every context must have concluded in a passing state.
+    Workflow runs are read to explain approval holds, since a held gate run posts no
+    check. When no run or check time is readable, the grace starts at the earliest check
+    suite GitHub wrote for the head, then at the pull request creation time when no check
+    suite time exists. A finding also reads the pull request's merge state, so a branch
+    with conflicts carries `conflict: True` for the repair wording. A head inside the
+    grace whose checks are only missing or pending is `early` and reported as such,
+    because failing there would be this check racing GitHub; a check that already
+    concluded not passing is a finding at once. A read that fails for one pull request
+    leaves that one `unknown` and the rest judged, since a fault is not less real for a
+    second read that could not answer.
     """
-    settings = audit_settings(options)
+    options = options or {}
+    read_pulls = options.get("read_pulls") or open_pulls
+    read_runs = options.get("read_runs") or runs_on
+    read_checks = options.get("read_checks") or check_runs_on
+    read_head = options.get("read_head") or head_date
+    read_pull = options.get("read_pull") or pull_details
+    at = options.get("at") or now()
+    grace = options.get("grace", GRACE_MINUTES)
+    required = options.get("required")
+    if required is None:
+        try:
+            required = required_contexts()
+        except ReadError as error:
+            return 0, [], [], [str(error)]
+    else:
+        required = tuple(required)
+    try:
+        review = options.get("review_check") or review_context()
+    except ReadError as error:
+        return 0, [], [], [str(error)]
+    owners = {context: workflow_of(context, review) for context in required}
     findings = []
     early = []
     unknown = []
     try:
-        pulls = settings["read_pulls"](repo, token)
+        pulls = read_pulls(repo, token)
     except ReadError as error:
         return 0, [], [], [str(error)]
     open_count = 0
-    buckets = {"finding": findings, "early": early, "unknown": unknown}
     for pull in pulls:
-        kind, value = pull_identity(pull)
-        if kind == "skip":
+        if not isinstance(pull, dict) or pull.get("draft"):
             continue
-        if kind == "unknown":
-            unknown.append(value)
+        head = pull.get("head")
+        if not isinstance(head, dict):
+            unknown.append(
+                "the API answered with a pull request and no head, so one open pull "
+                "request was not judged"
+            )
+            continue
+        sha = str(head.get("sha") or "")
+        number = pull.get("number")
+        branch = str(head.get("ref") or "")
+        if not sha or not isinstance(number, int):
+            unknown.append(
+                f"the API answered with a pull request {number!r} and no readable head, "
+                "so it was not judged"
+            )
             continue
         open_count += 1
-        outcome, result = judge_pull(repo, token, value, settings)
-        if outcome:
-            buckets[outcome].append(result)
+        try:
+            runs = read_runs(repo, sha, token)
+            checks = read_checks(repo, sha, token)
+            problems = tuple(
+                outcome
+                for outcome in judge_checks(checks, required)
+                if outcome.state != "passed"
+            )
+            if not problems:
+                continue
+            landed = first_sighting(runs, checks)
+            if landed is None:
+                landed = read_head(repo, sha, token)
+            detail = None
+            if landed is None:
+                landed = pull_creation(pull)
+            if landed is None:
+                detail = read_pull(repo, number, token)
+                landed = pull_creation(detail)
+            if landed is None:
+                raise ReadError(
+                    f"pull request #{number} has no readable workflow run, check run or "
+                    "check suite time, and its creation time was not read, so the grace "
+                    "start was not read"
+                )
+            age = max((at - landed).total_seconds(), 0.0) / 60.0
+            if age < grace and not any(o.state == "failed" for o in problems):
+                early.append((number, branch, sha, age))
+                continue
+            started, waiting = gate_state(runs)
+            missing = tuple(o.context for o in problems if o.state == "missing")
+            pending = tuple(
+                (o.context, o.detail) for o in problems if o.state == "pending"
+            )
+            failed = tuple(
+                (o.context, o.detail) for o in problems if o.state == "failed"
+            )
+            missing_workflows = tuple(
+                path
+                for path in GATE_WORKFLOWS
+                if any(owners[context] == path for context in missing)
+            )
+            missing_by_workflow = {
+                path: tuple(context for context in missing if owners[context] == path)
+                for path in missing_workflows
+            }
+            waiting_paths = tuple(
+                path for path in missing_workflows if path in waiting
+            )
+            started_paths = tuple(
+                path for path in GATE_WORKFLOWS if path in started
+            )
+            other = other_workflows(runs)
+            if detail is None:
+                detail = read_pull(repo, number, token)
+        except ReadError as error:
+            unknown.append(str(error))
+            continue
+        findings.append(
+            {
+                "number": number,
+                "branch": branch,
+                "sha": sha,
+                "age": age,
+                "landed": landed,
+                "missing": missing,
+                "pending": pending,
+                "failed": failed,
+                "missing_workflows": missing_workflows,
+                "missing_by_workflow": missing_by_workflow,
+                "waiting": waiting_paths,
+                "started": started_paths,
+                "other": other,
+                "conflict": has_conflicts(detail),
+            }
+        )
     return open_count, findings, early, unknown
 
 
@@ -466,6 +739,46 @@ def missing_phrase(missing, waiting):
     )
 
 
+def listed(names):
+    """Names joined as prose: one name, or `a, b and c`."""
+    names = [str(item) for item in names]
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
+def check_clause(finding, missing, pending, failed, missing_workflows, waiting):
+    """How the required checks a head has not passed read in one clause."""
+    started = tuple(finding.get("started") or ())
+    broken = tuple(path for path in missing_workflows if path in started)
+    if not pending and not failed and not broken:
+        phrase = missing_phrase(missing_workflows, waiting)
+        other_started = tuple(
+            path
+            for path in GATE_WORKFLOWS
+            if path not in missing_workflows and path in started
+        )
+        if other_started:
+            return f"has a run of {name(other_started[0])} but {phrase}"
+        return f"has {phrase}"
+    parts = []
+    if missing:
+        parts.append(f"is missing required check(s) {listed(missing)}")
+    if pending:
+        described = [
+            f"{context} ({detail})" if detail else context
+            for context, detail in pending
+        ]
+        parts.append(f"has required check(s) {listed(described)} not concluded yet")
+    if failed:
+        described = [
+            f"{context} ({detail})" if detail else context
+            for context, detail in failed
+        ]
+        parts.append(f"has required check(s) {listed(described)} that did not pass")
+    return "; ".join(parts)
+
+
 def stalled_line(finding):
     """What one pull request that cannot report its required checks reads as in the log.
 
@@ -476,30 +789,32 @@ def stalled_line(finding):
     two gate workflows only: `pin-review.yml` carries no `workflow_dispatch`, so nothing
     but a new commit can create its run on a head that already exists. A held run needs
     neither: a maintainer approves it from the pull request's Checks page, and later runs
-    start on their own.
+    start on their own. A head with one gate run held and the other missing needs both:
+    approve the held run, and push a commit to start the missing workflow. A check that
+    concluded red is fixed and pushed; one still pending past the grace is restarted.
     """
-    missing = finding["missing"]
-    waiting = finding["waiting"]
+    missing = tuple(finding.get("missing") or ())
+    pending = tuple(finding.get("pending") or ())
+    failed = tuple(finding.get("failed") or ())
+    waiting = tuple(finding.get("waiting") or ())
     conflict = bool(finding.get("conflict"))
-    started = tuple(path for path in GATE_WORKFLOWS if path not in missing)
-    phrase = missing_phrase(missing, waiting)
-    clause = f"has a run of {name(started[0])} but {phrase}" if started else f"has {phrase}"
-    if waiting and not conflict:
-        reason = (
-            "GitHub holds a workflow run on a pull request from a fork until a maintainer "
-            "approves it, and a held run posts no check, so the required checks in it "
-            "will wait for a status nothing sends"
-        )
-        repair = (
-            "Approve the run from the pull request's Checks page (Approve and run), and "
-            "later runs on that branch start without approval"
-        )
-    elif conflict:
-        if started:
+    missing_workflows = tuple(finding.get("missing_workflows") or ())
+    started = tuple(finding.get("started") or ())
+    by_workflow = finding.get("missing_by_workflow") or {}
+    held = tuple(path for path in missing_workflows if path in waiting)
+    absent = tuple(
+        path for path in missing_workflows if path not in waiting and path not in started
+    )
+    broken = tuple(path for path in missing_workflows if path in started)
+    clause = check_clause(
+        finding, missing, pending, failed, missing_workflows, waiting
+    )
+    if conflict:
+        if started or waiting:
             reason = (
-                "its branch has merge conflicts with `main`, so GitHub does not start the "
-                f"gate workflows and `main`'s required checks in {name(missing[0])} will "
-                "wait for a status nothing sends"
+                "its branch has merge conflicts with `main`, so GitHub does not start "
+                "the gate workflows and `main`'s required checks on it will wait for a "
+                "status nothing sends"
             )
         else:
             reason = (
@@ -513,32 +828,160 @@ def stalled_line(finding):
             "branch has conflicts, and a dispatch of `.github/workflows/ci.yml` starts "
             "that half only and cannot clear the conflict"
         )
-    else:
-        if started:
+    elif held:
+        held_names = listed(name(path) for path in held)
+        if not pending and not failed and not absent and not broken:
             reason = (
-                "both workflows report required checks, so `main`'s required checks in "
-                f"{name(missing[0])} will wait for a status nothing sends"
+                "GitHub holds a workflow run on a pull request from a fork until a "
+                "maintainer approves it, and a held run posts no check, so the required "
+                "checks in it will wait for a status nothing sends"
+            )
+            repair = (
+                "Approve the run from the pull request's Checks page (Approve and run), "
+                "and later runs on that branch start without approval"
+            )
+        elif not pending and not failed and absent and not broken:
+            absent_names = listed(name(path) for path in absent)
+            reason = (
+                f"GitHub holds its {held_names} run on a pull request from a fork until "
+                "a maintainer approves it, so the held run posts no check, and no run "
+                f"of {absent_names} exists, so `main`'s required checks on it will wait "
+                "for a status nothing sends"
+            )
+            repair = (
+                f"Approve the {held_names} run from the pull request's Checks page "
+                "(Approve and run), and push a commit to that branch (an empty one is "
+                f"enough) to start {absent_names}; a dispatch of "
+                "`.github/workflows/ci.yml` on it starts that half only, since "
+                "`pin-review.yml` has no `workflow_dispatch`"
             )
         else:
-            reported = (
-                f"its {len(finding['other'])} workflow run(s) came from other workflows "
-                f"({', '.join(name(path) for path in finding['other'])})"
-                if finding["other"]
-                else "it has no workflow run at all"
-            )
             reason = (
-                f"{reported}, so `main`'s required checks on it will wait for a status "
-                "nothing sends"
+                f"GitHub holds its {held_names} run on a pull request from a fork until "
+                "a maintainer approves it, so the held run posts no check"
             )
-        repair = (
-            "Push a commit to that branch (an empty one is enough), which starts both "
-            "workflows; a dispatch of `.github/workflows/ci.yml` on it starts that half "
-            "only, since `pin-review.yml` has no `workflow_dispatch`"
-        )
+            if broken:
+                reason += (
+                    f", and its {listed(name(path) for path in broken)} run did not "
+                    "report every required check"
+                )
+            if pending:
+                reason += ", and some required checks are still pending"
+            if failed:
+                reason += ", and some required checks concluded red"
+            reason += (
+                ", so `main`'s required checks on it will wait for a status nothing "
+                "sends"
+            )
+            repairs = [
+                f"Approve the {held_names} run from the pull request's Checks page "
+                "(Approve and run)"
+            ]
+            if failed:
+                repairs.append("fix the required check(s) that concluded red")
+            if absent or broken:
+                repairs.append(
+                    "push a commit to that branch (an empty one is enough) to start "
+                    "the missing required checks"
+                )
+            if pending:
+                repairs.append("check the pending run(s) and restart them if stuck")
+            repair = "; ".join(repairs)
+            if absent or broken:
+                repair += (
+                    "; a dispatch of `.github/workflows/ci.yml` starts that half only, "
+                    "since `pin-review.yml` has no `workflow_dispatch`"
+                )
+    else:
+        if failed or pending:
+            problems = []
+            if failed:
+                described = listed(
+                    f"{context} ({detail})" if detail else context
+                    for context, detail in failed
+                )
+                problems.append(f"required check(s) {described} concluded red")
+            if pending:
+                described = listed(
+                    f"{context} ({detail})" if detail else context
+                    for context, detail in pending
+                )
+                problems.append(f"required check(s) {described} are still pending")
+            if missing:
+                problems.append(f"required check(s) {listed(missing)} are missing")
+            reason = (
+                f"{'; '.join(problems)}, so `main`'s required checks on it have not "
+                "passed and the merge waits on them"
+            )
+            repairs = []
+            if failed:
+                repairs.append("Fix the required check(s) that concluded red")
+            if missing:
+                repairs.append(
+                    "push a commit to that branch (an empty one is enough) to start "
+                    "the missing required checks"
+                )
+            if pending:
+                repairs.append("check the pending run(s) and restart them if stuck")
+            repair = "; ".join(repairs)
+            if missing:
+                repair += (
+                    "; a dispatch of `.github/workflows/ci.yml` starts that half only, "
+                    "since `pin-review.yml` has no `workflow_dispatch`"
+                )
+        elif broken:
+            details = []
+            for path in broken:
+                contexts = by_workflow.get(path) or missing
+                details.append(
+                    f"its {name(path)} run did not report required check(s) "
+                    f"{listed(contexts)}"
+                )
+            if absent:
+                details.append(
+                    f"no run of {listed(name(path) for path in absent)} exists"
+                )
+            reason = (
+                f"{' and '.join(details)}, so `main`'s required checks on it will wait "
+                "for a status nothing sends"
+            )
+            repair = (
+                "Push a commit to that branch (an empty one is enough), which starts "
+                "both workflows; a dispatch of `.github/workflows/ci.yml` on it starts "
+                "that half only, since `pin-review.yml` has no `workflow_dispatch`"
+            )
+        elif absent:
+            if started:
+                reason = (
+                    f"no run of {name(absent[0])} exists, so `main`'s required checks "
+                    "in it will wait for a status nothing sends"
+                )
+            else:
+                reported = (
+                    f"its {len(finding.get('other') or ())} workflow run(s) came from "
+                    f"other workflows ({', '.join(name(path) for path in finding.get('other') or ())})"
+                    if finding.get("other")
+                    else "it has no workflow run at all"
+                )
+                reason = (
+                    f"{reported}, so `main`'s required checks on it will wait for a "
+                    "status nothing sends"
+                )
+            repair = (
+                "Push a commit to that branch (an empty one is enough), which starts "
+                "both workflows; a dispatch of `.github/workflows/ci.yml` on it starts "
+                "that half only, since `pin-review.yml` has no `workflow_dispatch`"
+            )
+        else:
+            reason = (
+                "no required check is missing, so no repair is named for it"
+            )
+            repair = "Check the pull request's required checks"
     return (
         f"pull request #{finding['number']} ({finding['branch'] or 'no branch'}) at "
         f"{finding['sha'][:7]} {clause} {finding['age'] / 60.0:.1f}h after that head "
-        f"landed ({finding['landed'].strftime(STAMP)}): {reason}. {repair}"
+        f"was pushed or first seen ({finding['landed'].strftime(STAMP)}): "
+        f"{reason}. {repair}"
     )
 
 
@@ -563,34 +1006,37 @@ def report(open_count, findings, early, unknown, grace=GRACE_MINUTES):
     A finding goes out as one `stalled: ` line — the prefix the workflow greps — and as a
     `::warning` annotation, which the runner shows on the check run where a reader without
     a token can see it. The `early` and `ok` lines are printed too, so a green run says
-    which pull requests were judged and why a young one was left alone. The last line is
-    the state the workflow's issue step reads: `complete` only when every open pull request
-    was read, since a read that could not answer is not a clear.
+    which pull requests were judged and why a young one was left alone. The `ok` line is
+    printed only when no finding, no early head and no unreadable answer remains. The last
+    line is the state the workflow's issue step reads: `complete` only when every open
+    pull request was read, since a read that could not answer is not a clear.
     """
     lines = []
     for finding in findings:
         line = stalled_line(finding)
         print(f"stalled: {line}")
         print(
-            f"::warning title=pull request whose head cannot report every required check"
+            f"::warning title=pull request whose head has not passed every required check"
             f"::{line}"
         )
         lines.append(f"- {line}")
     for number, branch, sha, age in early:
         line = (
             f"pull request #{number} ({branch or 'no branch'}) at {sha[:7]} has not "
-            f"started both ci.yml and pin-review.yml yet, {age:.1f}m after its head "
-            f"landed, inside the {grace:g}m grace this check gives GitHub to write them"
+            f"passed every required check yet, {age:.1f}m after its head was pushed or "
+            f"first seen, inside the {grace:g}m grace this check gives GitHub to report "
+            "and conclude them"
         )
         print(f"early: {line}")
         lines.append(f"- {line}")
     for problem in unknown:
         print(f"unknown: {problem}")
         lines.append(f"- unknown: {problem}")
-    if not findings and not unknown:
+    if not findings and not early and not unknown:
         print(
-            f"ok: every head of the {open_count} open pull request(s) started both "
-            "ci.yml and pin-review.yml, and no gate run waits for approval"
+            f"ok: every head of the {open_count} non-draft open pull request(s) with a "
+            "readable head passed every required check, and no gate run waits for "
+            "approval"
         )
     state = "incomplete" if unknown else "complete"
     print(f"state: {state}")
@@ -600,7 +1046,7 @@ def report(open_count, findings, early, unknown, grace=GRACE_MINUTES):
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(
-        description="Report an open pull request whose head cannot report its checks."
+        description="Report an open pull request whose head has not passed its required checks."
     )
     parser.add_argument(
         "--repo",
@@ -611,7 +1057,7 @@ def main(arguments=None):
         "--grace-minutes",
         type=float,
         default=GRACE_MINUTES,
-        help=f"how old a head may be before a missing run is a finding "
+        help=f"how old a head may be before missing or pending required checks are a finding "
         f"({GRACE_MINUTES:g} by default)",
     )
     options = parser.parse_args(arguments)

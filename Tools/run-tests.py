@@ -99,9 +99,11 @@ NOT_HERE = {
         "runs it daily and on demand"
     ),
     "check-pr-runs.py": (
-        "asks the GitHub API for each open pull request's head and the workflow runs "
-        "on it; main-health-audit.yml asks on every run and files one issue for a head "
-        "that missed a gate workflow or whose run waits for approval"
+        "asks the GitHub API for each open pull request's head, check runs and "
+        "workflow runs; main-health-audit.yml asks on every run and files one issue "
+        "for a head that has not passed every required check, with grace from push or "
+        "first sighting, then the earliest check suite or pull request creation time as "
+        "fallback"
     ),
     "check-ruleset.py": (
         "asks the GitHub API for a stored ruleset; ruleset-audit.yml runs it daily and "

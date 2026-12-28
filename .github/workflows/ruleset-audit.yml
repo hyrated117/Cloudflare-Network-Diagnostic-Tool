@@ -20,10 +20,11 @@ name: Ruleset audit
 # audit's `bypass_actors` list is returned only with write access to the ruleset, so
 # `RULESET_TOKEN` is passed when the repository stores one; without it the audit skips the
 # admin-only bypass check with a note naming that token, so the scheduled run stays green.
-# A readable bypass list that is wrong still fails. A private repository would also need
-# Administration: read,
-# which a workflow's `permissions:` cannot grant — `administration` is not one of its keys
-# — so it would have to come from a fine-grained token stored as `RULESET_TOKEN`.
+# When `RULESET_TOKEN` is set but the list is still hidden, the token lacks the access and
+# the run fails instead of leaving the check silently off. A readable bypass list that is
+# wrong still fails. A private repository would also need Administration: read, which a
+# workflow's `permissions:` cannot grant — `administration` is not one of its keys — so
+# it would have to come from a fine-grained token stored as `RULESET_TOKEN`.
 # Tools/check-ruleset.py prints that in the message for a refused read instead of blaming
 # the ruleset for not existing.
 #

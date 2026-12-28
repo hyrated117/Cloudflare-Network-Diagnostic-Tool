@@ -33,7 +33,8 @@ failing) without a `Validate` run saying so:
   non-admin bypass actor or a different `bypass_mode` each fail; a response without
   `bypass_actors` does not fail the run, because GitHub hid the list and the scheduled run
   has no `RULESET_TOKEN`, and it prints a note naming that token instead of reading the
-  hidden list as empty; a readable bypass list that is wrong still fails the run;
+  hidden list as empty; with `RULESET_TOKEN` set, a hidden list fails the run because the
+  token lacks the needed access; a readable bypass list that is wrong still fails the run;
 - the required list really comes from `Tools/check-workflows.py`, so the comparison cannot
   drift onto a copy of the names;
 - a refused read names `Administration: read` and `RULESET_TOKEN`, because a workflow's
@@ -59,6 +60,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import time
 import unittest
@@ -791,6 +793,37 @@ class Main(unittest.TestCase):
         self.assertIn("RULESET_TOKEN", output)
         self.assertIn("admin-only bypass check was skipped", output)
         self.assertNotIn("lets only RepositoryRole 5 (Admin) bypass it", output)
+        self.assertNotIn("FAIL:", output)
+
+    def test_a_set_ruleset_token_that_still_hides_the_bypass_list_fails(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(omit_bypass=True), None
+            return ruleset(), None
+
+        with mock.patch.dict(os.environ, {"RULESET_TOKEN": "token"}):
+            code, output = self.run_main(fake)
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"FAIL: tag ruleset {check_ruleset.TAG_RULESET}:", output)
+        self.assertIn("RULESET_TOKEN is set", output)
+        self.assertIn("still leaves out bypass_actors", output)
+        self.assertIn("Administration: write", output)
+        self.assertNotIn("note:", output)
+        self.assertNotIn("bypass check was skipped", output)
+
+    def test_a_github_token_without_the_ruleset_token_still_skips_with_a_note(self):
+        def fake(repo, ruleset_id, token=None):
+            if ruleset_id == check_ruleset.TAG_RULESET:
+                return tag_ruleset(omit_bypass=True), None
+            return ruleset(), None
+
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "token"}):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("RULESET_TOKEN", None)
+                code, output = self.run_main(fake)
+        self.assertEqual(code, 0, output)
+        self.assertIn("note:", output)
+        self.assertIn("admin-only bypass check was skipped", output)
         self.assertNotIn("FAIL:", output)
 
     def test_a_readable_wrong_bypass_list_still_fails_the_run(self):

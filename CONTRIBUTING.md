@@ -466,7 +466,9 @@ audits the tag ruleset that restricts `refs/tags/v*` creation: it must be `activ
 bypass it with `bypass_mode` `always`. GitHub returns `bypass_actors` only with write
 access to the ruleset, so a missing list skips only that bypass check and prints a note
 naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
-scheduled run or reading the list as empty. A readable list that is wrong still fails.
+scheduled run or reading the list as empty. When `RULESET_TOKEN` is set but the list is
+still hidden, the run fails so a token with too few permissions cannot leave the check
+silently off. A readable list that is wrong still fails.
 The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
 one another attempt can survive — a connection that does not open, a timeout (including
@@ -483,7 +485,9 @@ needs no secret while this repository is public: the endpoint answers an unauthe
 request, and `GITHUB_TOKEN` is passed only to lift the unauthenticated quota. The tag
 audit's `bypass_actors` check needs a token with `Administration: write` stored as
 `RULESET_TOKEN`; the workflow passes that secret when it exists, and without it the bypass
-check is skipped with a note and the run stays green. A private repository would also
+check is skipped with a note and the run stays green. If the secret is set but the list
+is still hidden, the run fails and asks for `Administration: write` or for the secret to
+be unset. A private repository would also
 need `Administration: read`, which a workflow cannot request — `administration` is not a
 `permissions:` key — so the refused-read
 message says a fine-grained token stored as `RULESET_TOKEN` is the fix. A failed run files
@@ -1405,7 +1409,8 @@ For the single pre-tag gate, `python3 Tools/check-release-readiness.py` runs
 `python3 Tools/run-tests.py`, `python3 Tools/check-version.py` and
 `python3 Tools/check-release-changelog.py`, then checks that the newest `CHANGELOG.md`
 section and `release/v<version>/release-notes.md` are dated today (UTC), that npm and
-PyPI do not already hold the target version, and that `git status --porcelain` is empty.
+PyPI do not already hold the target version, that `git status --porcelain` is empty,
+and that `HEAD` is an ancestor of the local `origin/main` ref, so fetch `main` first.
 It is read-only, needs network access to both registries, and neither tags nor publishes.
 
 A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only

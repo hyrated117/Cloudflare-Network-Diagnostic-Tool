@@ -42,8 +42,10 @@ repository admins bypass it: `bypass_actors` must name only RepositoryRole 5 (Ad
 `bypass_mode` `always`. GitHub returns `bypass_actors` only to a caller with write access
 to the ruleset, so a response without it skips only the bypass check and prints a `note`
 line naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
-run: the scheduled run has no such secret and must stay green. An unauthenticated read and
-`GITHUB_TOKEN` do not include the list, so the hidden list is never read as empty; a
+run: the scheduled run has no such secret and must stay green. When `RULESET_TOKEN` is
+set but the answer still leaves out the list, the token cannot read it, so the run fails
+with a message saying so instead of skipping the check silently. An unauthenticated read
+and `GITHUB_TOKEN` do not include the list, so the hidden list is never read as empty; a
 readable list is still compared, and any wrong entry fails.
 
 Two more changes unblock a merge without touching a context, so they are reported as
@@ -600,7 +602,8 @@ def main(argv=None):
             "workflow already sets"
         )
     else:
-        token = os.environ.get("RULESET_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        ruleset_token = os.environ.get("RULESET_TOKEN")
+        token = ruleset_token or os.environ.get("GITHUB_TOKEN")
         data, problem = read_ruleset(args.repo, args.ruleset, token)
         if problem:
             problems.append(problem)
@@ -612,7 +615,14 @@ def main(argv=None):
         else:
             problems.extend(compare_tag(tag_data))
             notice = tag_bypass_notice(tag_data)
-            if notice:
+            if notice and ruleset_token:
+                problems.append(
+                    f"tag ruleset {args.tag_ruleset}: RULESET_TOKEN is set but the answer "
+                    "still leaves out bypass_actors, so the token cannot read the bypass "
+                    "list; give the token Administration: write on the ruleset, or unset "
+                    "RULESET_TOKEN to skip this check with a note"
+                )
+            elif notice:
                 bypass_note = f"tag ruleset {args.tag_ruleset}: {notice}"
 
     if bypass_note:

@@ -42,8 +42,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-release-readiness.py` is the single pre-tag release gate: it runs the
   local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
   section and `release/v<version>/release-notes.md` are dated today (UTC), checks that
-  npm and PyPI do not already publish the target version, and requires a clean working
-  tree. It is read-only and neither tags nor publishes.
+  npm and PyPI do not already publish the target version, requires a clean working
+  tree, and requires `HEAD` to be an ancestor of `origin/main` so an unpushed commit or
+  a side branch fails before it is tagged. It is read-only and neither tags nor publishes.
   `Tools/test_check_release_readiness.py` pins each failure with local checks and
   registries stubbed.
 
@@ -55,8 +56,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   creation: it must stay active, keep its `creation` rule for version tags, and let only
   repository admins bypass it. When GitHub hides `bypass_actors` because no token with
   ruleset write access is available (`RULESET_TOKEN`), the audit skips only that bypass
-  check with a note, so the scheduled run stays green; a readable list that is wrong still
-  fails. `Tools/test_check_ruleset.py` pins each case offline.
+  check with a note, so the scheduled run stays green; when `RULESET_TOKEN` is set but the
+  list is still hidden, the run fails so a token with too few permissions cannot leave the
+  check off; a readable list that is wrong still fails. `Tools/test_check_ruleset.py` pins
+  each case offline.
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
   The job has `id-token: write`, runs Node 24 with the package cache off, and installs
   `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.

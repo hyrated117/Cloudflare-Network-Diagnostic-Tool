@@ -365,7 +365,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   `creation` rule, and let only repository admins bypass it; a response that leaves out
   `bypass_actors` skips only the bypass check with a note naming `RULESET_TOKEN` (GitHub
   returns the list only with write access to the ruleset) instead of failing the scheduled
-  run or reading the list as empty, while a readable list that is wrong still fails.
+  run or reading the list as empty, while a readable list that is wrong still fails. If
+  `RULESET_TOKEN` is set but the list is still hidden, the run fails with a message about
+  the token's access rather than leaving the check silently off.
   The read is retried a bounded five times with a doubling pause from five seconds on a
   failure another attempt can survive — a connection that does not open, a timeout
   (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,

@@ -10,7 +10,9 @@ Before `v<VERSION>` is tagged, this command checks:
   `release/v<VERSION>/release-notes.md` are dated today (UTC) and agree,
 - registries: the npm and PyPI package version is not published yet, so the tag's
   release run can publish it,
-- clean tree: `git status --porcelain` is empty.
+- clean tree: `git status --porcelain` is empty,
+- commit on main: `HEAD` is an ancestor of the local `origin/main` ref, so a commit
+  that was never pushed, or one on a side branch, fails before it is tagged.
 
     python3 Tools/check-release-readiness.py
 
@@ -262,15 +264,20 @@ def registry_checks(root, version, fetch):
     return problems, messages
 
 
+def run_git(root, *args):
+    """Run one read-only git command in `root`."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(root),
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+
 def tree_checks(root):
     """Return (problems, ok message) for the `git status --porcelain` check."""
     try:
-        completed = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=str(root),
-            capture_output=True,
-            encoding="utf-8",
-        )
+        completed = run_git(root, "status", "--porcelain")
     except OSError as error:
         return [f"clean-tree check: could not run git status: {error}"], None
     if completed.returncode != 0:
@@ -289,6 +296,44 @@ def tree_checks(root):
         ],
         None,
     )
+
+
+def commit_checks(root):
+    """Return (problems, ok message) for HEAD being an ancestor of origin/main.
+
+    The local `refs/remotes/origin/main` ref is read, so the check stays read-only;
+    fetch `main` first for it to reflect the remote tip.
+    """
+    try:
+        head = run_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    except OSError as error:
+        return [f"commit check: could not run git: {error}"], None
+    if head.returncode != 0:
+        lines = (head.stderr or "").strip().splitlines()
+        detail = lines[0] if lines else "no message"
+        return [f"commit check: HEAD cannot be read: {detail}"], None
+    main = run_git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    if main.returncode != 0:
+        return [
+            "commit check: origin/main is not present locally, so the commit to tag "
+            "cannot be checked; fetch or push main, then tag a commit on main"
+        ], None
+    head_sha = head.stdout.strip()
+    main_sha = main.stdout.strip()
+    ancestor = run_git(root, "merge-base", "--is-ancestor", head_sha, main_sha)
+    if ancestor.returncode == 0:
+        return [], (
+            f"ok commit check: HEAD {head_sha[:12]} is on "
+            f"origin/main {main_sha[:12]}"
+        )
+    if ancestor.returncode == 1:
+        return [
+            f"commit check: HEAD {head_sha[:12]} is not on origin/main "
+            f"({main_sha[:12]}); push the commit to main or tag a commit on main"
+        ], None
+    lines = (ancestor.stderr or "").strip().splitlines()
+    detail = lines[0] if lines else "no message"
+    return [f"commit check: git merge-base failed: {detail}"], None
 
 
 def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
@@ -343,6 +388,12 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
         print(message)
     problems += tree_problems
 
+    print("== commit check ==")
+    commit_problems, message = commit_checks(root)
+    if message:
+        print(message)
+    problems += commit_problems
+
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}", file=sys.stderr)
@@ -355,7 +406,7 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
         return 1
     print(
         f"ok release readiness for v{version}: local checks, version, changelog, "
-        "dates, npm/PyPI availability and clean tree passed"
+        "dates, npm/PyPI availability, clean tree and origin/main check passed"
     )
     return 0
 

@@ -2,8 +2,9 @@
 """Offline self-test for Tools/check-release-readiness.py.
 
 Each scenario builds a throwaway git repository dated 2026-12-27 with the files the
-readiness check reads. Local checks and registry requests are stubbed, so the tests cover
-the gate without running the suite or touching the network.
+readiness check reads and a bare origin whose `main` is the local `origin/main` ref.
+Local checks and registry requests are stubbed, so the tests cover the gate without
+running the suite or touching the network.
 
     python3 Tools/test_check_release_readiness.py
 
@@ -40,8 +41,10 @@ RUN_CHECKS = (
 class Repo:
     """A temporary git repository with a clean, ready v1.1.1 tree."""
 
-    def __init__(self, root):
+    def __init__(self, root, origin):
         self.root = pathlib.Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.origin = pathlib.Path(origin)
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
@@ -65,6 +68,12 @@ class Repo:
             '[project]\nname = "cloudflare-network-diagnostic-tool"\n',
         )
         self.commit("Start the release tree")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.push_main()
+
+    def push_main(self):
+        self.git("push", "-q", "origin", "refs/heads/main:refs/heads/main")
+        self.git("fetch", "-q", "origin")
 
     def git(self, *args):
         done = subprocess.run(
@@ -129,7 +138,14 @@ class CheckReadiness(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.repo = Repo(self.temp.name)
+        base = pathlib.Path(self.temp.name)
+        self.origin = base / "origin.git"
+        subprocess.run(
+            ["git", "init", "--bare", "-q", str(self.origin)],
+            check=True,
+            capture_output=True,
+        )
+        self.repo = Repo(base / "repo", self.origin)
         self.run = Run()
         self.fetch = Fetch()
 
@@ -259,6 +275,40 @@ class CheckReadiness(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(f"registry check: {label}: HTTP 503 for test", err)
                 self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+
+    def test_unpushed_commit_fails(self):
+        self.repo.write("notes.txt", "not pushed\n")
+        self.repo.commit("Make a local commit")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("commit check: HEAD", err)
+        self.assertIn("is not on origin/main", err)
+
+    def test_commit_on_a_side_branch_fails(self):
+        self.repo.git("checkout", "-q", "-b", "feature")
+        self.repo.write("feature.txt", "feature\n")
+        self.repo.commit("Add a feature commit")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("commit check: HEAD", err)
+        self.assertIn("is not on origin/main", err)
+
+    def test_missing_origin_main_fails(self):
+        self.repo.git("update-ref", "-d", "refs/remotes/origin/main")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("origin/main is not present locally", err)
+
+    def test_an_older_commit_on_main_passes(self):
+        first = self.repo.git("rev-parse", "HEAD")
+        self.repo.write("two.txt", "two\n")
+        self.repo.commit("Add a second commit on main")
+        self.repo.push_main()
+        self.repo.git("checkout", "-q", first)
+        code, out, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.assertIn("ok commit check: HEAD", out)
+        self.assertIn("is on origin/main", out)
 
     def test_dirty_working_tree_fails(self):
         self.repo.write("notes.txt", "untracked\n")

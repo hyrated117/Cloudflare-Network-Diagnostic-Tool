@@ -294,3 +294,40 @@ jobs:
           if [ -n "$number" ]; then
             python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the ruleset audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi
+
+  # The duplicate-PR check reads open pull requests, their diffs and main's commits. It
+  # only reports, so this job holds read-only scopes of its own: `contents: read` for the
+  # commits and comparisons and `pull-requests: read` for the pull requests and diffs.
+  # The workflow's `issues: write` belongs to the ruleset audit job, not to this one.
+  duplicate-prs:
+    name: Report duplicate open pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Stdlib only. The script always exits 0 when it judged: its findings are
+      # `duplicate:` and `unknown:` lines, followed by `state: complete` or incomplete.
+      # The log carries them, and the step summary shows the same findings on the run's
+      # page without anyone opening the log.
+      - name: Report open pull requests whose change is already on main or duplicated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          python3 Tools/check-duplicate-prs.py 2>&1 | tee duplicate-prs.log
+          {
+            echo '### Duplicate pull requests'
+            echo
+            echo 'Open pull requests whose change is already on main or matches another open pull request:'
+            echo
+            echo '```text'
+            cat duplicate-prs.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

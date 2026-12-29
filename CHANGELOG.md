@@ -18,7 +18,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `main`, including one carried by a squash commit, or matches another open pull
   request. It compares stable patch signatures from the GitHub diffs and prints one
   `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
-  against fake API answers.
+  against fake API answers. `.github/workflows/ruleset-audit.yml` runs it daily and on
+  demand in a read-only job and writes its findings to the step summary.
 
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to

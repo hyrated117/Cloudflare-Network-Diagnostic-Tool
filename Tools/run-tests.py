@@ -86,8 +86,9 @@ NOT_HERE = {
         "files one issue when the timer has stopped"
     ),
     "check-duplicate-prs.py": (
-        "asks the GitHub API for open pull requests, their diffs and main's commits; it "
-        "is the user command documented in README.md, and no workflow runs it"
+        "asks the GitHub API for open pull requests, their diffs and main's commits; "
+        "ruleset-audit.yml runs it daily and on demand in a read-only job and writes "
+        "its findings to the step summary"
     ),
     "check-conformance.py": (
         "compares the two servers; core-checks.yml runs it on both runtimes and, called "

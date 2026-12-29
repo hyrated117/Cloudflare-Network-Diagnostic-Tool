@@ -64,17 +64,12 @@ def support(tool=SUPPORT):
     return _LOADED[key]
 
 
-def detail_of(error):
-    """The body GitHub sent with a refusal, flattened to one short line."""
-    try:
-        return " ".join(error.read().decode("utf-8", "replace").split())[:200]
-    except (OSError, UnicodeDecodeError):
-        return ""
-
-
 def refused(url, error, support_module):
     """What a refused read means, with the quota and permission messages kept apart."""
-    detail = detail_of(error)
+    try:
+        detail = " ".join(error.read().decode("utf-8", "replace").split())[:200]
+    except (OSError, UnicodeDecodeError):
+        detail = ""
     said = f": {detail}" if detail else ""
     if error.code == 403 and support_module.rate_limited(error, detail):
         return (
@@ -168,10 +163,10 @@ def open_pulls(repo, token=None, read_json=api_json):
 
 def binary_diff(text):
     """True when the diff says a file changed in binary form."""
-    for line in text.splitlines():
-        if line.startswith("Binary files ") or line.startswith("GIT binary patch"):
-            return True
-    return False
+    return any(
+        line.startswith(("Binary files ", "GIT binary patch"))
+        for line in text.splitlines()
+    )
 
 
 def patch_signature(text):
@@ -185,11 +180,11 @@ def patch_signature(text):
     """
     if not text.strip() or binary_diff(text):
         return None
-    lines = []
-    for line in text.splitlines():
-        if line.startswith("index ") or line.startswith("@@") or line.startswith(" "):
-            continue
-        lines.append(line)
+    lines = [
+        line
+        for line in text.splitlines()
+        if not line.startswith(("index ", "@@", " "))
+    ]
     if not any(line.startswith(("diff --git ", "--- ", "+++ ")) for line in lines):
         return None
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
@@ -266,7 +261,7 @@ class BaseHistory:
         self.next_page += 1
 
     def since(self, merge_base):
-        """Non-future commits on the base after `merge_base`, newest first."""
+        """The commits on the base after `merge_base`, newest first."""
         while merge_base not in self.index and not self.done:
             self._fetch()
         if merge_base not in self.index:
@@ -300,9 +295,10 @@ def commits_touching(repo, base, path, token, read_json, cache):
                 f"the API answered for {path} on {base} with no commit list on page "
                 f"{page}, so its commits were not read"
             )
-        shas.update(
-            commit_sha(item) for item in answer if commit_sha(item)
-        )
+        for item in answer:
+            sha = commit_sha(item)
+            if sha:
+                shas.add(sha)
         if len(answer) < PAGE_SIZE:
             break
     cache[key] = shas
@@ -331,7 +327,7 @@ def matching_commit(
             commits_touching(repo, base, path, token, read_json, path_cache)
             for path in paths
         ]
-        touching = set.intersection(*path_sets) if path_sets else set()
+        touching = set.intersection(*path_sets)
         candidates = [
             commit for commit in commits if commit_sha(commit) in touching
         ]
@@ -344,8 +340,6 @@ def matching_commit(
         )
     for commit in candidates:
         sha = commit_sha(commit)
-        if not sha:
-            continue
         if sha not in diff_cache:
             text = read_text(
                 repo, f"/commits/{urllib.parse.quote(sha, safe='')}", ACCEPT_DIFF, token
@@ -423,12 +417,13 @@ def audit(repo, token=None, options=None):
             )
             continue
         signature = patch_signature(text)
-        binary = binary_diff(text)
         if signature is not None:
             signatures.setdefault(signature, []).append((number, branch))
         try:
-            comparison = f"/compare/{urllib.parse.quote(base, safe='')}..." \
+            comparison = (
+                f"/compare/{urllib.parse.quote(base, safe='')}..."
                 f"{urllib.parse.quote(sha, safe='')}"
+            )
             compare = read_json(repo, comparison, token)
             if not isinstance(compare, dict):
                 raise ReadError(
@@ -439,13 +434,12 @@ def audit(repo, token=None, options=None):
             if status in ("behind", "identical") or compare.get("ahead_by") == 0:
                 landed.append(land_finding(number, branch, sha, True))
                 continue
-            if binary:
-                unknown.append(
-                    f"pull request #{number} changes a binary file, so its diff was "
-                    "not compared"
-                )
-                continue
             if signature is None:
+                if binary_diff(text):
+                    unknown.append(
+                        f"pull request #{number} changes a binary file, so its diff was "
+                        "not compared"
+                    )
                 continue
             merge_base = compare.get("merge_base_commit")
             merge_sha = (
@@ -505,9 +499,8 @@ def finding_line(finding, base="main"):
             else f"it matches commit {finding['sha'][:7]} on {base}"
         )
         return (
-            f"pull request #{finding['number']} "
-            f"({finding['branch'] or 'no branch'}) has its change already on {base}: "
-            f"{where}"
+            f"pull request {pull_label(finding['number'], finding['branch'])} "
+            f"has its change already on {base}: {where}"
         )
     return f"open pull requests {listed(finding['pull_requests'])} have the same change"
 
@@ -547,12 +540,14 @@ def main(arguments=None):
     options = parser.parse_args(arguments)
     token = os.environ.get("GITHUB_TOKEN") or None
     if not options.repo:
-        print(
-            "unknown: no repository is named: pass --repo owner/name or set "
-            "GITHUB_REPOSITORY, so no open pull request was read"
+        return report(
+            [],
+            [
+                "no repository is named: pass --repo owner/name or set "
+                "GITHUB_REPOSITORY, so no open pull request was read"
+            ],
+            options.base,
         )
-        print("state: incomplete")
-        return 0
     findings, unknown = audit(options.repo, token, {"base": options.base})
     return report(findings, unknown, options.base)
 

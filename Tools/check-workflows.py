@@ -807,7 +807,7 @@ DISPATCHER_CHECKER_TEST = "Tools/test_check_dispatcher.py"
 DISPATCHER_ATTRIBUTION_INPUT = "dispatched_by"
 DISPATCHER_ATTRIBUTION_VALUE = "main-health-dispatch"
 DISPATCHER_PROOF_INPUT = "worker_proof"
-DISPATCHER_HEARTBEAT_SECRET = "WORKER_HEARTBEAT_SECRET"
+DISPATCHER_HEARTBEAT_NAME = "WORKER_HEARTBEAT_SECRET"
 DISPATCHER_HEARTBEAT_VALUE = "${{ secrets.WORKER_HEARTBEAT_SECRET }}"
 DISPATCHER_RUN_TITLE = "Main health [main-health-dispatch]"
 DISPATCHER_RUN_NAME = (
@@ -818,7 +818,7 @@ DISPATCHER_RUN_NAME = (
 )
 DISPATCHER_CHECKER_TITLE = f'WORKER_TITLE = "{DISPATCHER_RUN_TITLE}"'
 DISPATCHER_CHECKER_FILTER = "runs = [run for run in all_runs if from_worker(run, secret)]"
-DISPATCHER_CHECKER_SECRET = f'HEARTBEAT_ENV_NAME = "{DISPATCHER_HEARTBEAT_SECRET}"'
+DISPATCHER_CHECKER_SECRET = f'HEARTBEAT_ENV_NAME = "{DISPATCHER_HEARTBEAT_NAME}"'
 DISPATCHER_JOB_STATUS_ENV = "JOB_STATUS"
 DISPATCHER_JOB_STATUS_VALUE = "${{ job.status }}"
 DISPATCHER_JOB_STATUS = r'--job-status\s+(?:"\$JOB_STATUS"|\$JOB_STATUS)(?=$|[\s|;&<>()])'
@@ -5509,11 +5509,11 @@ def check_dispatcher_issue(label, data, sources=None):
     reader_env = reader.get("env") if isinstance(reader, dict) else None
     if reader is not None and (
         not isinstance(reader_env, dict)
-        or reader_env.get(DISPATCHER_HEARTBEAT_SECRET) != DISPATCHER_HEARTBEAT_VALUE
+        or reader_env.get(DISPATCHER_HEARTBEAT_NAME) != DISPATCHER_HEARTBEAT_VALUE
     ):
         fail(
             f"{label}: the read of the timer does not receive "
-            f"{DISPATCHER_HEARTBEAT_SECRET} from repository secrets, so it cannot verify "
+            f"{DISPATCHER_HEARTBEAT_NAME} from repository secrets, so it cannot verify "
             "the Worker's signed heartbeat and a hand dispatch can clear a stop"
         )
     checker_source = body_source(DISPATCHER_CHECKER, sources)
@@ -5535,7 +5535,7 @@ def check_dispatcher_issue(label, data, sources=None):
         )
     elif DISPATCHER_CHECKER_SECRET not in checker_source:
         fail(
-            f"{label}: {DISPATCHER_CHECKER} does not read {DISPATCHER_HEARTBEAT_SECRET} from "
+            f"{label}: {DISPATCHER_CHECKER} does not read {DISPATCHER_HEARTBEAT_NAME} from "
             "the environment, so it cannot verify the Worker's signed heartbeat"
         )
     checker_test = body_source(DISPATCHER_CHECKER_TEST, sources)

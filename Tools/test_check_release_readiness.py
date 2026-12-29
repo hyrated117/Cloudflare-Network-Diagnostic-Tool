@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import unittest
 from datetime import date
+from unittest import mock
 
 TOOLS = pathlib.Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location(
@@ -309,6 +310,29 @@ class CheckReadiness(unittest.TestCase):
         self.assertIsNone(message)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("commit check: HEAD cannot be read", problems[0])
+
+    def test_an_oserror_on_each_git_call_fails_with_its_message(self):
+        real = checker.run_git
+        expected = {
+            1: "commit check: could not run git rev-parse: git missing",
+            2: "commit check: could not run git rev-parse: git missing",
+            3: "commit check: could not run git merge-base: git missing",
+        }
+        for failing, message in expected.items():
+            with self.subTest(call=failing):
+                calls = []
+
+                def fake(root, *args):
+                    calls.append(args)
+                    if len(calls) == failing:
+                        raise OSError("git missing")
+                    return real(root, *args)
+
+                with mock.patch.object(checker, "run_git", side_effect=fake):
+                    problems, ok = checker.commit_checks(self.repo.root)
+                self.assertIsNone(ok)
+                self.assertEqual(problems, [message])
+                self.assertEqual(len(calls), failing)
 
     def test_an_older_commit_on_main_passes(self):
         first = self.repo.git("rev-parse", "HEAD")

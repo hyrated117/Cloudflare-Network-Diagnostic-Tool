@@ -83,6 +83,20 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- A repeated unchanged audit failure now updates one short bot comment in place to name
+  its run, instead of adding a comment per run or rewriting the body. The pin, ruleset
+  and verify-release reporters compare the findings their body quotes with the open
+  body's own, and main-health's deadline and pull-request steps compare the bullets they
+  compose. They rewrite the body only when the two differ; otherwise they call
+  `Tools/issue-newest.py --action comment`, which edits the one repeat comment (found by
+  its opening line among bot comments) or creates it on the first repeat, and writes
+  nothing when a newer report exists. The comment carries a run link and no finding text.
+  `Tools/check-workflows.py` requires the pinned guard call in the comparison's else
+  branch and allows no other comment, and `Tools/test_check_workflows.py` covers a
+  comment outside the branch, one inside the rewrite branch, a missing comment and a
+  direct `gh issue comment`. Main-health's closers read bot-authored comments too, so
+  they see the repeat comment's run id. An older run can no longer post a repeat comment
+  after a newer report, and a long-open issue keeps one repeat comment.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
@@ -118,6 +132,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   100 around ` [...] `, so the worst case stays within GitHub's body limit and a finding
   past the first twenty lines or 500 bytes is not dropped. `Tools/test_cap_issue_body.py`,
   `Tools/test_main_health_issue.py` and `Tools/test_ruleset_audit_issue.py` cover it.
+- `Tools/check-workflow-keys.py` now rejects a schema reading that holds no key in any
+  group: it prints the empty groups as a `FAIL:` line and stops before it reads the rule
+  or writes with `--record`. `Tools/test_check_workflow_keys.py` covers the empty groups
+  and the unchanged state file.
 
 ## [1.1.0] - 2026-12-22
 

@@ -252,19 +252,20 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   than standing in for it, and every step that can close an issue reads the newest run id
   the issue names and leaves it open when a newer run wrote there, so an older
   pass cannot close a newer report, comparing digit strings by length then order so an
-  out-of-range id cannot fail open: main-health reads the writer id from the body's
-  opening sentence only and reads no comments, so quoted check-run links or a
-  participant's comment cannot veto a close, while the other audit closers read the body
-  and the comments `github-actions[bot]` wrote, paged, so a participant's comment cannot
-  steer them. The reporter refreshes the issue by replacing the body, because a comment
-  per run would bury the set a reader comes for; `Tools/check-workflows.py` names each
-  audit's form in its `SCHEDULED_AUDITS` entry and fails the other one. It rejects a
-  report whose body refresh sits inside a comparison guard such as the pinned
-  `ISSUE_BODY_DIFFERS` line or an `if [ "$open" != "$list" ]; then` test; an equivalent
-  comparison written another way can pass, but every newer failure must still replace the
-  body, even when the findings match, because the body names the run that wrote it and
-  the closer reads that run id: a skipped edit leaves an older run id there and lets a
-  delayed passing run close the issue over a newer failure.
+  out-of-range id cannot fail open: every audit closer reads the body and the comments
+  `github-actions[bot]` wrote, paged, so a repeated unchanged failure's run-id comment is
+  seen and a participant's comment cannot steer the close. The reporter refreshes the
+  issue by replacing the body, because a comment per run would bury the set a reader comes
+  for; `Tools/check-workflows.py` names each audit's form in its `SCHEDULED_AUDITS` entry
+  and fails the other one. A body reporter compares the findings the body quotes or the
+  bullets the deadline and pull-request steps compose with the open body's own and
+  replaces the body only when the two differ, with the write inside the branch the
+  comparison opens. The comparison's else branch calls the shared guard to update one
+  short bot comment in place naming the run, which the guard allows there and nowhere
+  else and requires there, so an unchanged failure still names the newer run the closer
+  reads and the issue keeps one repeat comment. A direct comment, a comment beside the
+  comparison, or a guard call inside the rewrite branch fails, and the guard writes only
+  when this run is newest so an older run cannot post after a newer report.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with

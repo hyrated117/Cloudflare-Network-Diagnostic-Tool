@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Read the newest run an issue names, then edit or close it only when this run is newest.
+"""Read the newest run an issue names, then edit, comment or close only when newest.
 
 Every scheduled audit's issue steps share this script. A delayed older run must not
-replace a newer failure report or close the issue over it. The caller passes its run id,
-the issue number, the repository and the source to read:
+replace a newer failure report, post a repeat comment after it, or close the issue over it.
+The caller passes its run id, the issue number, the repository and the source to read:
 
 - ``body`` reads the opening line of the issue body only, where the reporter names the run
   that wrote it. Quoted details and comments cannot affect the result.
@@ -12,11 +12,19 @@ the issue number, the repository and the source to read:
 
 When a newer run is named, the script prints a notice and exits 0 without writing. Run
 ids longer than 18 digits are ignored, so an oversized link cannot become the newest
-report. When this run is newest, it runs ``gh issue edit`` or ``gh issue close`` with the
-given body or comment. A failed read exits nonzero and writes nothing.
+report. When this run is newest, it runs one action:
+
+- ``edit`` runs ``gh issue edit`` with the given body.
+- ``comment`` updates the one repeat-failure comment in place, found by its opening line
+  among the bot-authored comments, or posts it with ``gh issue comment`` when none
+  exists. That keeps one run-id comment on a long-open issue instead of one per run.
+- ``close`` runs ``gh issue close`` with the given comment.
+
+A failed read exits nonzero and writes nothing.
 """
 
 import argparse
+import json
 import re
 import shutil
 # qlty-ignore(bandit:B404): the helper starts gh as a child process.
@@ -24,6 +32,11 @@ import subprocess
 import sys
 
 BOT_FILTER = '.[] | select(.user.login == "github-actions[bot]") | .body'
+REPEAT_PREFIX = "Repeated unchanged failure on run "
+REPEAT_ID_FILTER = (
+    '.[] | select(.user.login == "github-actions[bot]") '
+    "| select(.body | startswith(" + json.dumps(REPEAT_PREFIX) + ")) | .id"
+)
 WRITER_ID = re.compile(r"on run https?://[^ ]*actions/runs/([0-9]+)")
 RUN_ID = re.compile(r"actions/runs/([0-9]+)")
 MAX_RUN_ID_DIGITS = 18
@@ -97,13 +110,67 @@ def read_newest(issue, repo, source):
     return newest_issue_id(body, comments)
 
 
+def repeat_comment_id(issue, repo):
+    """The id of the newest bot-authored repeat comment on the issue, or None."""
+    listing = gh(
+        [
+            "api",
+            "--paginate",
+            f"repos/{repo}/issues/{issue}/comments",
+            "--jq",
+            REPEAT_ID_FILTER,
+        ],
+        capture=True,
+    )
+    ids = [
+        int(line.strip())
+        for line in listing.splitlines()
+        if line.strip().isdigit()
+    ]
+    return max(ids) if ids else None
+
+
+def write_repeat_comment(issue, repo, comment):
+    """Edit the newest repeat comment in place, or post the first one."""
+    comment_id = repeat_comment_id(issue, repo)
+    if comment_id is None:
+        gh(["issue", "comment", str(issue), "--body", comment])
+        return
+    gh(
+        [
+            "api",
+            "--method",
+            "PATCH",
+            f"repos/{repo}/issues/comments/{comment_id}",
+            "-f",
+            f"body={comment}",
+        ]
+    )
+
+
+def read_comment(comment_file, comment):
+    """The comment text, or None when a file cannot be read."""
+    if comment_file is None:
+        return comment
+    try:
+        with open(comment_file, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return None
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--issue", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--source", choices=("body", "body-comments"), required=True)
-    parser.add_argument("--action", choices=("edit", "close"), required=True)
+    parser.add_argument(
+        "--source", choices=("body", "body-comments"), required=True
+    )
+    parser.add_argument(
+        "--action", choices=("edit", "close", "comment"), required=True
+    )
     parser.add_argument("--body-file")
     parser.add_argument("--body")
     parser.add_argument("--comment")
@@ -122,7 +189,10 @@ def parse_args(argv=None):
             parser.error("--comment and --comment-file need --action close")
     else:
         if (args.comment is None) == (args.comment_file is None):
-            parser.error("--action close needs exactly one of --comment or --comment-file")
+            parser.error(
+                f"--action {args.action} needs exactly one of --comment or "
+                "--comment-file"
+            )
         if args.body is not None or args.body_file is not None:
             parser.error("--body and --body-file need --action edit")
     return args
@@ -133,10 +203,14 @@ def run(args):
     run_id = int(args.run_id)
     reported = read_newest(issue, args.repo, args.source)
     if reported is not None and reported > run_id:
-        noun = "body stays" if args.action == "edit" else "issue stays open"
+        nouns = {
+            "edit": "body stays",
+            "comment": "comment stays",
+            "close": "issue stays open",
+        }
         print(
             f"run {reported} already wrote issue #{issue}, newer than this run "
-            f"{run_id}, so the {noun}"
+            f"{run_id}, so the {nouns[args.action]}"
         )
         return 0
     if args.action == "edit":
@@ -145,15 +219,18 @@ def run(args):
         else:
             gh(["issue", "edit", str(issue), "--body", args.body])
         return 0
-    if args.comment_file is not None:
-        try:
-            with open(args.comment_file, encoding="utf-8") as handle:
-                comment = handle.read()
-        except OSError as error:
-            print(error, file=sys.stderr)
+    comment = read_comment(args.comment_file, args.comment)
+    if comment is None:
+        return 1
+    if args.action == "comment":
+        if not comment.startswith(REPEAT_PREFIX):
+            print(
+                f"--action comment needs a comment starting with {REPEAT_PREFIX!r}",
+                file=sys.stderr,
+            )
             return 1
-    else:
-        comment = args.comment
+        write_repeat_comment(issue, args.repo, comment)
+        return 0
     gh(["issue", "close", str(issue), "--comment", comment])
     return 0
 

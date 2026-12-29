@@ -2,7 +2,7 @@
 """Run Tools/issue-newest.py against a fake `gh`, one case per branch.
 
 The helper is the only place the run-id guard lives. These cases pin what it reads, which
-sources count, and that a newer report blocks both an edit and a close.
+sources count, and that a newer report blocks an edit, a repeat comment and a close.
 
     python3 Tools/test_issue_newest.py
 """
@@ -35,12 +35,23 @@ case "$1 $2" in
       exit 1
     fi
     case "$*" in
+      *startswith*) cat "$GH_REPEAT_IDS" ;;
       *'select'*'github-actions[bot]'*) cat "$GH_BOT_COMMENTS" ;;
       *) cat "$GH_ALL_COMMENTS" ;;
     esac
     ;;
+  'api --method')
+    if [ "$GH_PATCH_FAIL" = yes ]; then
+      echo 'patch failed' >&2
+      exit 1
+    fi
+    echo patched
+    ;;
   'issue edit')
     printf 'edited %s\\n' "$3"
+    ;;
+  'issue comment')
+    echo "commented $3"
     ;;
   'issue close')
     printf 'closed %s\\n' "$3"
@@ -64,18 +75,22 @@ class IssueNewestRule(unittest.TestCase):
         self.body = self.directory / "body"
         self.bot = self.directory / "bot-comments"
         self.all_comments = self.directory / "all-comments"
+        self.repeat_ids = self.directory / "repeat-ids"
         self.body_file = self.directory / "new-body.md"
         self.comment_file = self.directory / "comment.md"
         self.body_file.write_text("new body\n", encoding="utf-8")
         self.comment_file.write_text("new comment\n", encoding="utf-8")
 
-    def compose(self, args, *, body="", comments="", extra_comments=None, **env):
+    def compose(
+        self, args, *, body="", comments="", extra_comments=None, repeat_ids="", **env
+    ):
         self.body.write_text(body, encoding="utf-8")
         self.bot.write_text(comments, encoding="utf-8")
         self.all_comments.write_text(
             comments if extra_comments is None else comments + extra_comments,
             encoding="utf-8",
         )
+        self.repeat_ids.write_text(repeat_ids, encoding="utf-8")
         environment = {
             os.fsencode(key): os.fsencode(value)
             for key, value in os.environ.items()
@@ -85,8 +100,10 @@ class IssueNewestRule(unittest.TestCase):
             "GH_BODY": str(self.body),
             "GH_BOT_COMMENTS": str(self.bot),
             "GH_ALL_COMMENTS": str(self.all_comments),
+            "GH_REPEAT_IDS": str(self.repeat_ids),
             "GH_VIEW_FAIL": "no",
             "GH_API_FAIL": "no",
+            "GH_PATCH_FAIL": "no",
         }
         values.update(env)
         for key, value in values.items():
@@ -117,6 +134,18 @@ class IssueNewestRule(unittest.TestCase):
             "--issue", "7", "--run-id", run_id, "--repo", REPO,
             "--source", source, "--action", "close", *extra,
         ]
+
+    def comment_args(self, source="body-comments", run_id="200", extra=()):
+        return [
+            "--issue", "7", "--run-id", run_id, "--repo", REPO,
+            "--source", source, "--action", "comment", *extra,
+        ]
+
+    def repeat_comment(self, run_id="200"):
+        return (
+            "Repeated unchanged failure on run "
+            f"https://github.com/o/r/actions/runs/{run_id}."
+        )
 
     def test_body_source_reads_only_the_opening_line(self):
         body = (
@@ -266,6 +295,93 @@ class IssueNewestRule(unittest.TestCase):
         )
         self.assertNotEqual(run.returncode, 0)
         self.assertNotIn("issue close", self.calls())
+
+    def test_comment_action_creates_one_comment_when_none_exists(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("commented 7", run.stdout)
+        self.assertIn("issue comment 7 --body " + comment, self.calls())
+        self.assertNotIn("api --method", self.calls())
+
+    def test_comment_action_edits_the_existing_bot_comment_in_place(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+            repeat_ids="42\n",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("patched", run.stdout)
+        self.assertIn("api --method PATCH repos/owner/repo/issues/comments/42", self.calls())
+        self.assertIn("-f body=" + comment, self.calls())
+        self.assertNotIn("issue comment", self.calls())
+
+    def test_comment_action_edits_the_newest_repeat_comment(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+            repeat_ids="41\n42\n",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("issues/comments/42", self.calls())
+        self.assertNotIn("issues/comments/41", self.calls())
+
+    def test_a_newer_body_report_blocks_a_repeat_comment(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/300\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("newer than this run 200", run.stdout)
+        self.assertNotIn("issue comment", self.calls())
+        self.assertNotIn("api --method", self.calls())
+
+    def test_a_newer_bot_comment_blocks_editing_a_repeat_comment(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+            comments="newer https://github.com/o/r/actions/runs/300\n",
+            repeat_ids="42\n",
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("newer than this run 200", run.stdout)
+        self.assertIn("api --paginate", self.calls())
+        self.assertNotIn("api --method", self.calls())
+
+    def test_comment_action_refuses_another_opening(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", "some other comment")),
+            body=body,
+            repeat_ids="42\n",
+        )
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("issue comment", self.calls())
+        self.assertNotIn("api --method", self.calls())
+
+    def test_a_failed_repeat_comment_patch_writes_nothing_else(self):
+        body = "The audit failed on run https://github.com/o/r/actions/runs/100\n"
+        comment = self.repeat_comment()
+        run = self.compose(
+            self.comment_args(run_id="200", extra=("--comment", comment)),
+            body=body,
+            repeat_ids="42\n",
+            GH_PATCH_FAIL="yes",
+        )
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("issue comment", self.calls())
 
     def test_a_bad_run_id_is_refused(self):
         run = self.compose(

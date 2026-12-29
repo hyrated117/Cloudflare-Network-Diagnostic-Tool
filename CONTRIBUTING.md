@@ -447,11 +447,11 @@ run files an issue, so a flaky response would open one about a schema that is so
 does not parse, since a second read returns the same bytes.
 
 `.github/workflows/ruleset-audit.yml` runs `Tools/check-ruleset.py` daily and on demand.
-It also runs `Tools/check-duplicate-prs.py` in a `duplicate-prs` job with a read-only
-`GITHUB_TOKEN` (`contents: read` and `pull-requests: read` only), reporting open pull
-requests whose change is already on `main` or matches another open pull request in its
-log and step summary. That job opens no issue and its findings do not fail the run. The
-ruleset is what makes a check block: it lives in GitHub, not in the tree, so a context
+It also runs `Tools/check-duplicate-prs.py` in a read-only `duplicate-prs` job
+(`contents: read` and `pull-requests: read`), reporting open pull requests whose change
+is already on `main` or matches another open pull request in its log and step summary.
+That job opens no issue and its findings do not fail the run. The ruleset is what makes
+a check block: it lives in GitHub, not in the tree, so a context
 removed from it — or replaced by a name no workflow reports — leaves every check here green
 and the merge button back. The script reads the checks `main` pins from
 `Tools/check-workflows.py` — `REQUIRED_CONTEXTS`, the checks `ci.yml` reports, plus the pin

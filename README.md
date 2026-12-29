@@ -285,7 +285,7 @@ is already on `main` (including a squash merge) or matches another open pull req
 It compares the diffs from the GitHub API with each other and with `main`'s commits, and
 prints one `duplicate:` line per finding. `.github/workflows/ruleset-audit.yml` runs it
 daily and on demand in a read-only job and writes its findings to the step summary. Set
-`GITHUB_TOKEN` to raise the unauthenticated API quota when running it by hand.
+`GITHUB_TOKEN` when running it by hand to raise the unauthenticated API quota.
 
 ## Documentation
 

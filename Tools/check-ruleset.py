@@ -36,10 +36,10 @@ an `include` of `~ALL` still covers the default branch, so nothing here fails wh
 checks enforce on tags and a merge into `main` is blocked by nothing. A `target` other
 than `branch` — including one the API omits — is reported for that reason.
 
-The same run audits the tag ruleset that restricts `refs/tags/v*` creation. It must be
-`active`, target `tag`, cover version tags, carry a `creation` rule, and let only
-repository admins bypass it: `bypass_actors` must name only RepositoryRole 5 (Admin) with
-`bypass_mode` `always`. GitHub returns `bypass_actors` only to a caller with write access
+The same run audits the tag ruleset that restricts `refs/tags/v*` tags. It must be
+`active`, target `tag`, cover version tags, carry `creation`, `update` and `deletion`
+rules, and let only repository admins bypass it: `bypass_actors` must name only
+RepositoryRole 5 (Admin) with `bypass_mode` `always`. GitHub returns `bypass_actors` only to a caller with write access
 to the ruleset, so a response without it skips only the bypass check and prints a `note`
 line naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
 run: the scheduled run has no such secret and must stay green. When `RULESET_TOKEN` is
@@ -136,11 +136,12 @@ WORKFLOW_RULE = HERE / "check-workflows.py"
 # The ruleset this repository keeps `main` behind. The API has no notion of "the one that
 # matters", so the id is named here and the workflow passes nothing.
 DEFAULT_RULESET = 27486599
-# The tag ruleset that restricts `refs/tags/v*` creation. Audited beside the branch one
-# because nothing in the tree can see who GitHub lets create a release tag.
+# The tag ruleset that restricts `refs/tags/v*` tags. Audited beside the branch one
+# because nothing in the tree can see who GitHub lets create, update or delete a release
+# tag.
 TAG_RULESET = 30606961
 # RepositoryRole id 5 is GitHub's built-in repository Admin role: the one actor the tag
-# ruleset must let bypass its creation rule.
+# ruleset must let bypass its creation, update and deletion rules.
 ADMIN_ROLE_ID = 5
 # The app every required context is pinned to: GitHub Actions' own id. A context without
 # it is satisfied by a run any app posts under that name, which is the hole the pin closes.
@@ -215,12 +216,20 @@ def covers_version_tags(patterns):
     return False
 
 
-def has_creation_rule(data):
-    """Whether the ruleset restricts creating matching refs to bypass actors."""
+def has_rule(data, rule_type):
+    """Whether the ruleset carries a rule of `rule_type`."""
     return any(
-        isinstance(rule, dict) and rule.get("type") == "creation"
+        isinstance(rule, dict) and rule.get("type") == rule_type
         for rule in data.get("rules") or []
     )
+
+
+# Each tag rule the audit requires, with what its absence lets a non-admin do.
+TAG_RULES = (
+    ("creation", "create v* tags"),
+    ("update", "move or change v* tags"),
+    ("deletion", "delete v* tags"),
+)
 
 
 def entries_in(data):
@@ -366,7 +375,7 @@ def tag_bypass_check(data, ruleset_token):
 
 
 def tag_bypass_problems(data):
-    """Every way the tag ruleset stops only repository admins from creating v* tags.
+    """Every way the tag ruleset stops only repository admins from changing v* tags.
 
     A hidden `bypass_actors` is skipped rather than failed: a caller without write access
     to the ruleset cannot read it, so the scheduled run without `RULESET_TOKEN` would
@@ -377,7 +386,7 @@ def tag_bypass_problems(data):
     actors = bypasses(data)
     if not actors:
         return [
-            "the tag ruleset lists no bypass actor, so no repository admin can create v* "
+            "the tag ruleset lists no bypass actor, so no repository admin can change v* "
             f"tags; add RepositoryRole {ADMIN_ROLE_ID} (Admin) with bypass_mode 'always'"
         ]
     problems = []
@@ -398,7 +407,7 @@ def tag_bypass_problems(data):
         if actor.get("actor_id") is not None:
             who = f"{who} {actor['actor_id']}"
         problems.append(
-            f"the tag ruleset lets {who} bypass v* tag creation, not only repository "
+            f"the tag ruleset lets {who} bypass the rules for v* tags, not only repository "
             f"admins; bypass_actors must name only RepositoryRole {ADMIN_ROLE_ID} "
             "(Admin) with bypass_mode 'always'"
         )
@@ -406,19 +415,19 @@ def tag_bypass_problems(data):
 
 
 def compare_tag(data):
-    """Every way the tag ruleset stops restricting v* tag creation to admins, as messages."""
+    """Every way the tag ruleset stops restricting v* tags to admins, as messages."""
     messages = []
     target = data.get("target")
     if target != "tag":
         messages.append(
             f"the tag ruleset targets {target!r}, not 'tag', so it does not restrict tag "
-            "creation; target must be 'tag'"
+            "changes; target must be 'tag'"
         )
     enforcement = data.get("enforcement")
     if enforcement != "active":
         messages.append(
             f"the tag ruleset is {enforcement!r}, not 'active', so it is not enforced and "
-            "v* tag creation is unrestricted"
+            "v* tag changes are unrestricted"
         )
     include, exclude = ref_conditions(data)
     if include is None:
@@ -437,11 +446,12 @@ def compare_tag(data):
                 f"the tag ruleset excludes v* tags ({exclude!r}), so they are not "
                 "restricted"
             )
-    if not has_creation_rule(data):
-        messages.append(
-            "the tag ruleset has no creation rule, so anyone with write access can create "
-            "v* tags"
-        )
+    for rule_type, consequence in TAG_RULES:
+        if not has_rule(data, rule_type):
+            messages.append(
+                f"the tag ruleset has no {rule_type} rule, so anyone with write access can "
+                f"{consequence}"
+            )
     messages.extend(tag_bypass_problems(data))
     return messages
 
@@ -651,13 +661,13 @@ def main(argv=None):
     if bypass_note:
         print(
             f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags and "
-            "covers v* tags with a creation rule; the admin-only bypass check was skipped "
-            "because bypass_actors was not readable"
+            "covers v* tags with creation, update and deletion rules; the admin-only "
+            "bypass check was skipped because bypass_actors was not readable"
         )
     else:
         print(
             f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags, covers "
-            "v* tags with a creation rule and lets only "
+            "v* tags with creation, update and deletion rules and lets only "
             f"RepositoryRole {ADMIN_ROLE_ID} (Admin) bypass it"
         )
     return 0

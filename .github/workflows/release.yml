@@ -85,7 +85,7 @@ jobs:
             exit 1
           fi
 
-      # The tag ruleset limits who can create v* tags; the commit still has to be one
+      # The tag ruleset limits who can change v* tags; the commit still has to be one
       # that main contains. Checkout fetches full history, so main is normally present
       # already; fetch it when it is not. Nothing is built or published unless the tagged
       # commit is an ancestor of main.

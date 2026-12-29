@@ -26,12 +26,13 @@ failing) without a `Validate` run saying so:
   `refs/heads/main` and `~DEFAULT_BRANCH` itself still pass, so the rule is about coverage
   and not about one spelling, and a missing condition fails because nothing else confirms
   the ruleset applies to `main`;
-- the tag ruleset that restricts `refs/tags/v*` creation passes when it is active, targets
-  `tag`, covers version tags with a `creation` rule and lets only RepositoryRole 5 (Admin)
-  bypass it; a wrong target, an inactive enforcement, a missing condition or creation
-  rule, a narrowed include, an exclude of version tags, a missing admin bypass, a
-  non-admin bypass actor or a different `bypass_mode` each fail; a response without
-  `bypass_actors` does not fail the run, because GitHub hid the list and the scheduled run
+- the tag ruleset that restricts `refs/tags/v*` tags passes when it is active, targets
+  `tag`, covers version tags with `creation`, `update` and `deletion` rules and lets only
+  RepositoryRole 5 (Admin) bypass it; a wrong target, an inactive enforcement, a missing
+  condition or one of the three rules, a narrowed include, an exclude of version tags, a
+  missing admin bypass, a non-admin bypass actor or a different `bypass_mode` each fail; a
+  response without `bypass_actors` does not fail the run, because GitHub hid the list and
+  the scheduled run
   has no `RULESET_TOKEN`, and it prints a note naming that token instead of reading the
   hidden list as empty; with `RULESET_TOKEN` set, a hidden list fails the run because the
   token lacks the needed access; a readable bypass list that is wrong still fails the run;
@@ -172,6 +173,8 @@ def tag_ruleset(
     enforcement="active",
     target="tag",
     creation=True,
+    update=True,
+    deletion=True,
     extra_rules=(),
     bypass_actors=(ADMIN_ACTOR,),
     conditions={"ref_name": {"exclude": [], "include": ["refs/tags/v*"]}},  # noqa: B006
@@ -181,6 +184,10 @@ def tag_ruleset(
     rules = []
     if creation:
         rules.append({"type": "creation"})
+    if update:
+        rules.append({"type": "update"})
+    if deletion:
+        rules.append({"type": "deletion"})
     rules.extend(extra_rules)
     data = {"id": check_ruleset.TAG_RULESET, "enforcement": enforcement, "rules": rules}
     if target is not None:
@@ -631,7 +638,7 @@ class TagRuleset(unittest.TestCase):
                 problems = check_ruleset.compare_tag(tag_ruleset(enforcement=enforcement))
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("not 'active'", problems[0])
-                self.assertIn("v* tag creation is unrestricted", problems[0])
+                self.assertIn("v* tag changes are unrestricted", problems[0])
 
     def test_a_tag_ruleset_that_targets_branches_fails(self):
         for target in ("branch", None):
@@ -644,9 +651,33 @@ class TagRuleset(unittest.TestCase):
         problems = check_ruleset.compare_tag(tag_ruleset(creation=False))
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("has no creation rule", problems[0])
+        self.assertIn("create v* tags", problems[0])
+
+    def test_a_missing_update_rule_fails(self):
+        problems = check_ruleset.compare_tag(tag_ruleset(update=False))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no update rule", problems[0])
+        self.assertIn("move or change v* tags", problems[0])
+
+    def test_a_missing_deletion_rule_fails(self):
+        problems = check_ruleset.compare_tag(tag_ruleset(deletion=False))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no deletion rule", problems[0])
+        self.assertIn("delete v* tags", problems[0])
+
+    def test_missing_tag_rules_are_reported_together(self):
+        problems = check_ruleset.compare_tag(
+            tag_ruleset(creation=False, update=False, deletion=False)
+        )
+        self.assertEqual(len(problems), 3, problems)
+        for rule_type in ("creation", "update", "deletion"):
+            self.assertTrue(
+                any(f"has no {rule_type} rule" in problem for problem in problems),
+                problems,
+            )
 
     def test_other_tag_rules_may_still_be_present(self):
-        extra = [{"type": "deletion"}]
+        extra = [{"type": "required_signatures"}]
         self.assertEqual(check_ruleset.compare_tag(tag_ruleset(extra_rules=extra)), [])
 
     def test_a_wider_include_still_covers_version_tags(self):

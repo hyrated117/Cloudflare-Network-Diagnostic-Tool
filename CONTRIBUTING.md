@@ -461,10 +461,11 @@ run — a ruleset whose `enforcement` is not `active`, one whose `target` is not
 then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
 `ref_name` condition that no longer covers the default branch or excludes it. It also
-audits the tag ruleset that restricts `refs/tags/v*` creation: it must be `active`, target
-`tag`, cover version tags with a `creation` rule, and let only `RepositoryRole 5` (Admin)
-bypass it with `bypass_mode` `always`. GitHub returns `bypass_actors` only with write
-access to the ruleset, so a missing list skips only that bypass check and prints a note
+audits the tag ruleset that restricts `refs/tags/v*` tags: it must be `active`, target
+`tag`, cover version tags with `creation`, `update` and `deletion` rules, and let only
+`RepositoryRole 5` (Admin) bypass it with `bypass_mode` `always`. GitHub returns
+`bypass_actors` only with write access to the ruleset, so a missing list skips only that
+bypass check and prints a note
 naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
 scheduled run or reading the list as empty. When `RULESET_TOKEN` is set but the list is
 still hidden, the run fails so a token with too few permissions cannot leave the check
@@ -1415,9 +1416,9 @@ It is read-only, needs network access to both registries, and neither tags nor p
 
 A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
 repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it
-stays active, keeps its `creation` rule for `refs/tags/v*`, and lets only repository
-admins bypass it. `release.yml` also verifies that the tagged commit is on `main` before
-it builds or publishes, so tag a commit that is on `main`.
+stays active, keeps its `creation`, `update` and `deletion` rules for `refs/tags/v*`, and
+lets only repository admins bypass it. `release.yml` also verifies that the tagged commit
+is on `main` before it builds or publishes, so tag a commit that is on `main`.
 
 ## Conventions
 

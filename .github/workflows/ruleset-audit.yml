@@ -6,9 +6,9 @@ name: Ruleset audit
 # green and the merge button back. Nothing in the tree can notice that, so this run asks
 # the API and compares the answer with the checks `main` pins in Tools/check-workflows.py:
 # REQUIRED_CONTEXTS, plus the pin review, whose name REVIEW_CHECK holds there. The same run
-# checks tag ruleset 30606961, which restricts `refs/tags/v*` creation to repository admins:
-# it must stay active, carry a creation rule for version tags and name only the admin role
-# as a bypass actor.
+# checks tag ruleset 30606961, which restricts `refs/tags/v*` tags to repository admins:
+# it must stay active, carry creation, update and deletion rules for version tags and name
+# only the admin role as a bypass actor.
 #
 # Scheduled rather than a job in ci.yml for the same reason as the pin audit: the question
 # is about GitHub's stored state, not about the commit under test, and asking it on every

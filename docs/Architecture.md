@@ -361,8 +361,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   without that pin is satisfied by a run any app posts under the name, so a stranger's run
   could stand in for the gate. The rule's approval settings are policy and only add gates,
   so they are not compared. The same run audits the tag ruleset that restricts
-  `refs/tags/v*` creation: it must be active, target `tag`, cover version tags with a
-  `creation` rule, and let only repository admins bypass it; a response that leaves out
+  `refs/tags/v*` tags: it must be active, target `tag`, cover version tags with `creation`,
+  `update` and `deletion` rules, and let only repository admins bypass it; a response that
+  leaves out
   `bypass_actors` skips only the bypass check with a note naming `RULESET_TOKEN` (GitHub
   returns the list only with write access to the ruleset) instead of failing the scheduled
   run or reading the list as empty, while a readable list that is wrong still fails. If

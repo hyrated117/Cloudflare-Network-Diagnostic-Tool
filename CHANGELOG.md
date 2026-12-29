@@ -52,11 +52,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - A GitHub tag ruleset now allows only repository admins to create tags matching
   `refs/tags/v*`. `release.yml` now verifies that the tagged commit is on `main` before
   it builds or publishes, so a tag on another branch cannot publish.
-- The ruleset audit now also checks the tag ruleset that restricts `refs/tags/v*`
-  creation: it must stay active, keep its `creation` rule for version tags, and let only
-  repository admins bypass it. When GitHub hides `bypass_actors` because no token with
-  ruleset write access is available (`RULESET_TOKEN`), the audit skips only that bypass
-  check with a note, so the scheduled run stays green; when `RULESET_TOKEN` is set but the
+- The ruleset audit now also checks the tag ruleset that restricts `refs/tags/v*` tags:
+  it must stay active, keep its `creation`, `update` and `deletion` rules for version
+  tags, and let only repository admins bypass it. When GitHub hides `bypass_actors`
+  because no token with ruleset write access is available (`RULESET_TOKEN`), the audit
+  skips only that bypass check with a note, so the scheduled run stays green; when
+  `RULESET_TOKEN` is set but the
   list is still hidden, the run fails so a token with too few permissions cannot leave the
   check off; a readable list that is wrong still fails. `Tools/test_check_ruleset.py` pins
   each case offline.

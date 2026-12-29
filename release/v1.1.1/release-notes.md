@@ -51,12 +51,13 @@ require a macOS verification run.
 
 ### Changed
 
-- **Version tags are restricted and must be on `main`.** A GitHub tag ruleset allows only
-  repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that
-  the tag ruleset stays active and, when GitHub returns the bypass list, that only
-  repository admins bypass it. When the list is hidden and `RULESET_TOKEN` is not set, the
-  audit skips that bypass check with a note; if the token is set but the list is still
-  hidden, the run fails so a token with too few permissions cannot leave the check off.
+- **Version tags are restricted and must be on `main`.** A GitHub tag ruleset restricts
+  changing tags matching `refs/tags/v*` to repository admins. The ruleset audit checks that
+  the tag ruleset stays active, keeps its creation, update and deletion rules, and, when
+  GitHub returns the bypass list, that only repository admins bypass it. When the list is
+  hidden and `RULESET_TOKEN` is not set, the audit skips that bypass check with a note; if
+  the token is set but the list is still hidden, the run fails so a token with too few
+  permissions cannot leave the check off.
   `release.yml` verifies that the tagged commit is on `main` before it builds or publishes
   a release.
 - **npm and PyPI publishing use trusted publishing.** The `publish` job in

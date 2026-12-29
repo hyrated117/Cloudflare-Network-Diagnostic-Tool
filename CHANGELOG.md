@@ -53,8 +53,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   is skipped as a release bump only when its subject says `release bump`, it touches
   only version files and docs, and its version-file diff replaces version strings
   alone; any other change makes it checked. A `Changelog: none` line in the commit
-  message opts out as internal release work that needs no entry.
-  `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+  message opts out as internal release work that needs no entry. Test-only qlty triage
+  warnings still need a matching word when a commit changes a file that is not docs or
+  tests. `Tools/test_check_release_changelog.py` pins the rule against throwaway
+  repositories.
 
 ### Changed
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.

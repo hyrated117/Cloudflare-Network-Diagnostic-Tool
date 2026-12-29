@@ -44,13 +44,14 @@ export default {
 };
 
 async function dispatch(env, at) {
-  const { token, pat } = await githubToken(env);
+  const pat = env.GITHUB_DISPATCH_TOKEN;
   const heartbeat = env.WORKER_HEARTBEAT_SECRET;
   if (!heartbeat) {
     throw new Error(
       "WORKER_HEARTBEAT_SECRET is not set: add it with `npx wrangler secret put WORKER_HEARTBEAT_SECRET`"
     );
   }
+  const token = await githubToken(env, pat);
   const issued = Math.floor(Date.now() / 1000);
   const proof = await signProof(heartbeat, `${PROOF_SCOPE}:${issued}`, issued);
   const response = await fetch(DISPATCH_URL, {
@@ -80,20 +81,16 @@ async function dispatch(env, at) {
   );
 }
 
-async function githubToken(env) {
-  const pat = env.GITHUB_DISPATCH_TOKEN;
-  if (pat) return { token: pat, pat: true };
+async function githubToken(env, pat) {
+  if (pat) return pat;
   const appId = env.GITHUB_APP_ID;
   const key = env.GITHUB_APP_PRIVATE_KEY;
   const installation = env.GITHUB_APP_INSTALLATION_ID;
   if (appId && key && installation) {
-    return {
-      token: await appInstallationToken(appId, key, installation),
-      pat: false,
-    };
+    return appInstallationToken(appId, key, installation);
   }
   throw new Error(
-    "no dispatch token is set: add the fine-grained token with `npx wrangler secret put GITHUB_DISPATCH_TOKEN`, or set GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY for a GitHub App"
+    "GITHUB_DISPATCH_TOKEN is not set: add the fine-grained token with `npx wrangler secret put GITHUB_DISPATCH_TOKEN`, or set GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY for a GitHub App"
   );
 }
 

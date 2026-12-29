@@ -63,7 +63,7 @@ npx wrangler secret put GITHUB_APP_PRIVATE_KEY
 
 Paste the App's numeric id, the numeric installation id from its installation URL, and the
 contents of its generated `.pem` private key. The Worker uses the App credential when
-`GITHUB_DISPATCH_TOKEN` is not set; after a dispatch succeeds, delete the PAT secret with
+`GITHUB_DISPATCH_TOKEN` is missing; after a dispatch succeeds, delete the PAT secret with
 `npx wrangler secret delete GITHUB_DISPATCH_TOKEN`. A token whose expiry is within 14 days
 logs a warning with its date, so the GitHub App migration or a renewal cannot pass unseen
 in a successful dispatch.

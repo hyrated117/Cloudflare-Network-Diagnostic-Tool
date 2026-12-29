@@ -274,6 +274,12 @@ def run_git(root, *args):
     )
 
 
+def first_stderr_line(completed):
+    """The first line of git's error output, or `no message` when it said nothing."""
+    lines = (completed.stderr or "").strip().splitlines()
+    return lines[0] if lines else "no message"
+
+
 def tree_checks(root):
     """Return (problems, ok message) for the `git status --porcelain` check."""
     try:
@@ -281,9 +287,7 @@ def tree_checks(root):
     except OSError as error:
         return [f"clean-tree check: could not run git status: {error}"], None
     if completed.returncode != 0:
-        lines = (completed.stderr or "").strip().splitlines()
-        detail = lines[0] if lines else "no message"
-        return [f"clean-tree check: git status failed: {detail}"], None
+        return [f"clean-tree check: git status failed: {first_stderr_line(completed)}"], None
     entries = [line for line in completed.stdout.splitlines() if line.strip()]
     if not entries:
         return [], "ok clean-tree check: working tree is clean"
@@ -304,15 +308,22 @@ def commit_checks(root):
     The local `refs/remotes/origin/main` ref is read, so the check stays read-only;
     fetch `main` first for it to reflect the remote tip.
     """
-    try:
-        head = run_git(root, "rev-parse", "--verify", "HEAD^{commit}")
-    except OSError as error:
-        return [f"commit check: could not run git: {error}"], None
+
+    def git(*args):
+        """Return (completed, problem); an unreadable git becomes a FAIL message."""
+        try:
+            return run_git(root, *args), None
+        except OSError as error:
+            return None, f"commit check: could not run git {args[0]}: {error}"
+
+    head, problem = git("rev-parse", "--verify", "HEAD^{commit}")
+    if problem:
+        return [problem], None
     if head.returncode != 0:
-        lines = (head.stderr or "").strip().splitlines()
-        detail = lines[0] if lines else "no message"
-        return [f"commit check: HEAD cannot be read: {detail}"], None
-    main = run_git(root, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+        return [f"commit check: HEAD cannot be read: {first_stderr_line(head)}"], None
+    main, problem = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    if problem:
+        return [problem], None
     if main.returncode != 0:
         return [
             "commit check: origin/main is not present locally, so the commit to tag "
@@ -320,7 +331,9 @@ def commit_checks(root):
         ], None
     head_sha = head.stdout.strip()
     main_sha = main.stdout.strip()
-    ancestor = run_git(root, "merge-base", "--is-ancestor", head_sha, main_sha)
+    ancestor, problem = git("merge-base", "--is-ancestor", head_sha, main_sha)
+    if problem:
+        return [problem], None
     if ancestor.returncode == 0:
         return [], (
             f"ok commit check: HEAD {head_sha[:12]} is on "
@@ -331,9 +344,7 @@ def commit_checks(root):
             f"commit check: HEAD {head_sha[:12]} is not on origin/main "
             f"({main_sha[:12]}); push the commit to main or tag a commit on main"
         ], None
-    lines = (ancestor.stderr or "").strip().splitlines()
-    detail = lines[0] if lines else "no message"
-    return [f"commit check: git merge-base failed: {detail}"], None
+    return [f"commit check: git merge-base failed: {first_stderr_line(ancestor)}"], None
 
 
 def main(argv=None, root=ROOT, today=None, run=None, fetch=None):

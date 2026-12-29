@@ -299,6 +299,17 @@ class CheckReadiness(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("origin/main is not present locally", err)
 
+    def test_unreadable_head_fails(self):
+        with tempfile.TemporaryDirectory() as empty:
+            root = pathlib.Path(empty)
+            subprocess.run(
+                ["git", "init", "-q", str(root)], check=True, capture_output=True
+            )
+            problems, message = checker.commit_checks(root)
+        self.assertIsNone(message)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("commit check: HEAD cannot be read", problems[0])
+
     def test_an_older_commit_on_main_passes(self):
         first = self.repo.git("rev-parse", "HEAD")
         self.repo.write("two.txt", "two\n")

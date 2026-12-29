@@ -725,11 +725,17 @@ class TagRuleset(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
-    def run_main(self, fake, argv=None):
+    def run_main(self, fake, argv=None, env=None):
+        """Run main with RULESET_TOKEN removed unless `env` sets it."""
+        environment = {
+            key: value for key, value in os.environ.items() if key != "RULESET_TOKEN"
+        }
+        environment.update(env or {})
         output = io.StringIO()
-        with mock.patch.object(check_ruleset, "read_ruleset", side_effect=fake):
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                code = check_ruleset.main(["--repo", "owner/name"] + (argv or []))
+        with mock.patch.dict(os.environ, environment, clear=True):
+            with mock.patch.object(check_ruleset, "read_ruleset", side_effect=fake):
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    code = check_ruleset.main(["--repo", "owner/name"] + (argv or []))
         return code, output.getvalue()
 
     def test_the_audit_checks_both_rulesets(self):
@@ -801,8 +807,7 @@ class Main(unittest.TestCase):
                 return tag_ruleset(omit_bypass=True), None
             return ruleset(), None
 
-        with mock.patch.dict(os.environ, {"RULESET_TOKEN": "token"}):
-            code, output = self.run_main(fake)
+        code, output = self.run_main(fake, env={"RULESET_TOKEN": "token"})
         self.assertEqual(code, 1, output)
         self.assertIn(f"FAIL: tag ruleset {check_ruleset.TAG_RULESET}:", output)
         self.assertIn("RULESET_TOKEN is set", output)
@@ -817,10 +822,7 @@ class Main(unittest.TestCase):
                 return tag_ruleset(omit_bypass=True), None
             return ruleset(), None
 
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "token"}):
-            with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("RULESET_TOKEN", None)
-                code, output = self.run_main(fake)
+        code, output = self.run_main(fake, env={"GITHUB_TOKEN": "token"})
         self.assertEqual(code, 0, output)
         self.assertIn("note:", output)
         self.assertIn("admin-only bypass check was skipped", output)

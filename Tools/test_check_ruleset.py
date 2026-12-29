@@ -693,12 +693,21 @@ class TagRuleset(unittest.TestCase):
         data = tag_ruleset(omit_bypass=True)
         self.assertTrue(check_ruleset.hidden_bypass_actors(data))
         self.assertEqual(check_ruleset.compare_tag(data), [])
-        notice = check_ruleset.tag_bypass_notice(data)
+        problems, notice = check_ruleset.tag_bypass_check(data, None)
+        self.assertEqual(problems, [])
         self.assertIn("leaves out bypass_actors", notice)
         self.assertIn("skipped", notice)
         self.assertIn("Administration: write", notice)
         self.assertIn("RULESET_TOKEN", notice)
-        self.assertEqual(check_ruleset.tag_bypass_notice(tag_ruleset()), "")
+        problems, notice = check_ruleset.tag_bypass_check(data, "token")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("RULESET_TOKEN is set", problems[0])
+        self.assertIn("still leaves out bypass_actors", problems[0])
+        self.assertEqual(notice, "")
+        self.assertEqual(check_ruleset.tag_bypass_check(tag_ruleset(), None), ([], ""))
+        self.assertEqual(
+            check_ruleset.tag_bypass_check(tag_ruleset(), "token"), ([], "")
+        )
 
     def test_another_bypass_actor_fails(self):
         actors = [

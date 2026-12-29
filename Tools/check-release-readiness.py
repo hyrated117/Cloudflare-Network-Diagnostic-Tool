@@ -305,8 +305,10 @@ def tree_checks(root):
 def commit_checks(root):
     """Return (problems, ok message) for HEAD being an ancestor of origin/main.
 
-    The local `refs/remotes/origin/main` ref is read, so the check stays read-only;
-    fetch `main` first for it to reflect the remote tip.
+    The local `refs/remotes/origin/main` ref is read, so the check stays read-only and
+    never fetches. Fetch `main` first so the ref reflects the remote tip: a stale ref
+    fails safe for a commit pushed after it, but can pass a commit a force-push removed
+    from the remote; `release.yml` checks the tagged commit on `main` again.
     """
 
     def git(*args):

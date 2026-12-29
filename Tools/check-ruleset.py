@@ -340,16 +340,29 @@ def hidden_bypass_actors(data):
     return data.get("bypass_actors") is None
 
 
-def tag_bypass_notice(data):
-    """The note printed when `bypass_actors` is hidden and the check is skipped, or ''."""
-    if not hidden_bypass_actors(data):
-        return ""
-    return (
-        "the answer leaves out bypass_actors, so the admin-only bypass check was "
-        "skipped; GitHub returns that list only with write access to the ruleset "
-        "(Administration: write) — store a token with that access as RULESET_TOKEN to "
-        "enable the check"
-    )
+def tag_bypass_check(data, ruleset_token):
+    """Return (problems, note) for the admin-only bypass check under the token policy.
+
+    A hidden `bypass_actors` is skipped with a note when `RULESET_TOKEN` is unset, since
+    the scheduled run has no such secret and must stay green; with the token set, a
+    hidden list fails because the token cannot read what it should unlock. A readable
+    list is compared, and any wrong entry fails.
+    """
+    if hidden_bypass_actors(data):
+        if ruleset_token:
+            return [
+                "RULESET_TOKEN is set but the answer still leaves out bypass_actors, so "
+                "the token cannot read the bypass list; give the token Administration: "
+                "write on the ruleset, or unset RULESET_TOKEN to skip this check with a "
+                "note"
+            ], ""
+        return [], (
+            "the answer leaves out bypass_actors, so the admin-only bypass check was "
+            "skipped; GitHub returns that list only with write access to the ruleset "
+            "(Administration: write) — store a token with that access as RULESET_TOKEN to "
+            "enable the check"
+        )
+    return tag_bypass_problems(data), ""
 
 
 def tag_bypass_problems(data):
@@ -614,15 +627,11 @@ def main(argv=None):
             problems.append(f"tag ruleset {args.tag_ruleset}: {problem}")
         else:
             problems.extend(compare_tag(tag_data))
-            notice = tag_bypass_notice(tag_data)
-            if notice and ruleset_token:
-                problems.append(
-                    f"tag ruleset {args.tag_ruleset}: RULESET_TOKEN is set but the answer "
-                    "still leaves out bypass_actors, so the token cannot read the bypass "
-                    "list; give the token Administration: write on the ruleset, or unset "
-                    "RULESET_TOKEN to skip this check with a note"
-                )
-            elif notice:
+            bypass_problems, notice = tag_bypass_check(tag_data, ruleset_token)
+            problems.extend(
+                f"tag ruleset {args.tag_ruleset}: {item}" for item in bypass_problems
+            )
+            if notice:
                 bypass_note = f"tag ruleset {args.tag_ruleset}: {notice}"
 
     if bypass_note:

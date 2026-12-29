@@ -13,6 +13,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- `Tools/check-duplicate-prs.py` reports open pull requests whose change is already on
+  `main`, including one carried by a squash commit, or matches another open pull
+  request. It compares stable patch signatures from the GitHub diffs and prints one
+  `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
+  against fake API answers.
+
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
   v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for

@@ -8209,6 +8209,10 @@ RECHECKS = {
 # judging and the floor Part C of `docs/Workers-Builds.md` records — so the suite leaves
 # it to that reader. `check_skipped_are_run` fails when an entry outlives it.
 NOT_IN_CI = {
+    "check-duplicate-prs.py": (
+        "reports open pull requests whose change is already on main or matches another "
+        "open pull request; README.md gives the command and no workflow runs it"
+    ),
     "check-release-record.py": (
         "lets a user check a release's verification record against the GitHub API; "
         "README.md gives the command and no workflow runs it"

@@ -85,6 +85,10 @@ NOT_HERE = {
         "audit; main-health-audit.yml asks it on every run a dispatch did not start and "
         "files one issue when the timer has stopped"
     ),
+    "check-duplicate-prs.py": (
+        "asks the GitHub API for open pull requests, their diffs and main's commits; it "
+        "is the user command documented in README.md, and no workflow runs it"
+    ),
     "check-conformance.py": (
         "compares the two servers; core-checks.yml runs it on both runtimes and, called "
         "with a macOS runner, on macOS"

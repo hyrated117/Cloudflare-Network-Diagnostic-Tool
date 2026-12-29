@@ -266,7 +266,6 @@ def doc_line_findings(doc_name, index, line, bindings):
 
 def doc_paragraph_findings(doc_name, lines, bindings):
     """Line findings in one Worker paragraph, and whether it names or drifts."""
-    primary = bindings[0]
     findings = []
     named = False
     stale = False

@@ -16,6 +16,8 @@ import importlib.util
 import io
 import json
 import pathlib
+import shutil
+# qlty-ignore(bandit:B404): the test runs git as a child process.
 import subprocess
 import tempfile
 import unittest
@@ -37,6 +39,7 @@ RUN_CHECKS = (
     "Tools/check-version.py",
     "Tools/check-release-changelog.py",
 )
+GIT = shutil.which("git") or "git"
 
 
 class Repo:
@@ -77,8 +80,9 @@ class Repo:
         self.git("fetch", "-q", "origin")
 
     def git(self, *args):
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         done = subprocess.run(
-            ["git", *args],
+            [GIT, *args],
             cwd=str(self.root),
             capture_output=True,
             encoding="utf-8",
@@ -141,8 +145,9 @@ class CheckReadiness(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         base = pathlib.Path(self.temp.name)
         self.origin = base / "origin.git"
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         subprocess.run(
-            ["git", "init", "--bare", "-q", str(self.origin)],
+            [GIT, "init", "--bare", "-q", str(self.origin)],
             check=True,
             capture_output=True,
         )
@@ -303,8 +308,9 @@ class CheckReadiness(unittest.TestCase):
     def test_unreadable_head_fails(self):
         with tempfile.TemporaryDirectory() as empty:
             root = pathlib.Path(empty)
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             subprocess.run(
-                ["git", "init", "-q", str(root)], check=True, capture_output=True
+                [GIT, "init", "-q", str(root)], check=True, capture_output=True
             )
             problems, message = checker.commit_checks(root)
         self.assertIsNone(message)

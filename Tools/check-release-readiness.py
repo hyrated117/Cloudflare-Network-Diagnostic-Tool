@@ -23,6 +23,8 @@ Python and network access to the npm and PyPI registries.
 import json
 import pathlib
 import re
+import shutil
+# qlty-ignore(bandit:B404): the gate runs local check scripts and git as child processes.
 import subprocess
 import sys
 import urllib.error
@@ -55,6 +57,7 @@ class RegistryError(Exception):
     """The registry could not be read or answered with an unexpected status."""
 
 
+# qlty-ignore(bandit:B310): both registry URLs are fixed HTTPS endpoints.
 def fetch_version(url, timeout=REQUEST_TIMEOUT):
     """Return when the version endpoint exists; raise NotPublished on 404."""
     request = urllib.request.Request(
@@ -74,6 +77,7 @@ def fetch_version(url, timeout=REQUEST_TIMEOUT):
 
 def run_local(command, root):
     """Run one local check in `root`, streaming its output to this terminal."""
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     return subprocess.run(command, cwd=str(root))
 
 
@@ -155,7 +159,6 @@ def date_checks(root, version, today):
 
     notes_name = f"release/v{version}/release-notes.md"
     notes_path = root / notes_name
-    notes_date = None
     try:
         notes = notes_path.read_text(encoding="utf-8")
     except OSError:
@@ -168,7 +171,6 @@ def date_checks(root, version, today):
             if problem:
                 problems.append(f"date check: {notes_name} release date {problem}")
             else:
-                notes_date = parsed
                 if parsed != today:
                     problems.append(
                         f"date check: {notes_name} release date {notes_raw} is not "
@@ -266,8 +268,12 @@ def registry_checks(root, version, fetch):
 
 def run_git(root, *args):
     """Run one read-only git command in `root`."""
+    binary = shutil.which("git")
+    if binary is None:
+        raise OSError("git not found on PATH")
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     return subprocess.run(
-        ["git", *args],
+        [binary, *args],
         cwd=str(root),
         capture_output=True,
         encoding="utf-8",

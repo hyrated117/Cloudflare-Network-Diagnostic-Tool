@@ -451,11 +451,13 @@ ruleset is what makes a check block: it lives in GitHub, not in the tree, so a c
 removed from it — or replaced by a name no workflow reports — leaves every check here green
 and the merge button back. The script reads the checks `main` pins from
 `Tools/check-workflows.py` — `REQUIRED_CONTEXTS`, the checks `ci.yml` reports, plus the pin
-review `REVIEW_CHECK`, which only `pin-review.yml` reports — and compares them with the
-ruleset the API returns, failing on a context the ruleset drops (it no longer blocks), a
-context it carries that nothing pins (it can wait forever and block every merge), a required
-context it does not pin to app `15368` (a run any app posts under that name would satisfy
-it), a missing `required_status_checks` rule, a missing `pull_request` rule — which reopens
+review `REVIEW_CHECK`, which only `pin-review.yml` reports — and adds the external
+`qlty check` status that Qlty's GitHub App posts on pull requests. It compares them with
+the ruleset the API returns, failing on a context the ruleset drops (it no longer blocks),
+a context it carries that nothing pins (it can wait forever and block every merge), a
+required context it does not pin to its app (`15368` for the workflow checks, `890766` for
+`qlty check`, since a run any app posts under that name would satisfy it), a missing
+`required_status_checks` rule, a missing `pull_request` rule — which reopens
 direct pushes, where a commit never becomes a pull request and the review and checks never
 run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch` (it
 then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the

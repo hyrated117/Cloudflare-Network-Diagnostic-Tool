@@ -17,6 +17,7 @@ import importlib.util
 import os
 import pathlib
 import shutil
+# qlty-ignore(bandit:B404): the test runs git and bash as child processes.
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 STEP = "Verify the tagged commit is on main"
 HAVE_YAML = importlib.util.find_spec("yaml") is not None
 HAVE_BASH = shutil.which("bash") is not None
+GIT = shutil.which("git") or "git"
+BASH = shutil.which("bash") or "bash"
 
 
 def workflow_data():
@@ -74,8 +77,9 @@ class TagMainStep(unittest.TestCase):
         )
         # Remove the remote-tracking ref so the step has to fetch main or prove it
         # fails closed when that fetch cannot run.
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         subprocess.run(
-            ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+            [GIT, "update-ref", "-d", "refs/remotes/origin/main"],
             cwd=str(self.work),
             capture_output=True,
             encoding="utf-8",
@@ -85,8 +89,9 @@ class TagMainStep(unittest.TestCase):
         env = dict(os.environ)
         env["RELEASE_TAG"] = tag
         env["HOME"] = str(self.base)
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         return subprocess.run(
-            ["bash", "-eo", "pipefail", str(self.script)],
+            [BASH, "-eo", "pipefail", str(self.script)],
             cwd=str(self.work),
             env=env,
             capture_output=True,
@@ -148,8 +153,9 @@ class TagMainStep(unittest.TestCase):
 
 
 def run_git(cwd, *args):
+    # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
     done = subprocess.run(
-        ["git", *args],
+        [GIT, *args],
         cwd=str(cwd),
         capture_output=True,
         encoding="utf-8",

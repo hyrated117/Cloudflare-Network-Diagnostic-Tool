@@ -91,6 +91,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `.github/workflows/codeql.yml` now states why the repository's default code-scanning
+  setup must stay off: GitHub refuses an advanced configuration's SARIF while the
+  default setup is enabled, so every run fails.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
@@ -163,7 +166,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 33.
+  the token until this change. This takes the workflow-check count from 30 to 34.
 - `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
   site-local addresses, and the Node server refuses a peer whose address it cannot read.
 

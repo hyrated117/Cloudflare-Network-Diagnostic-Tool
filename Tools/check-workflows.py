@@ -158,13 +158,14 @@ its own, which the runner has no path for. A file one workflow does run by hand 
 in `RECHECKS` with why, and each entry there is held to a step in that workflow that runs
 the file: an entry whose step has gone fails, so the exception cannot outlive its reason.
 
-Concurrency: a group holds one working run and one pending run, and the pending one is
-replaced by whatever arrives next, even with `cancel-in-progress: false`. A group keyed on
-the ref — or on the tag, which `release.yml` and `verify-release.yml` used — is therefore
-shared by every run for it, and a run can be cancelled while it waits for a runner: on
-2026-12-02 every queued `ci.yml` run on `main` was replaced by the next push or dispatch
-and never started. All three must key their group on `github.run_id`, which is unique per
-run, so no other run can join it.
+Concurrency: by default a group holds one working run and one pending run, and the
+pending one is replaced by whatever arrives next, even with `cancel-in-progress: false`.
+A group keyed on the ref — or on the tag, which `release.yml` and `verify-release.yml`
+used — is therefore shared by every run for it, and a run can be cancelled while it waits
+for a runner: on 2026-12-02 every queued `ci.yml` run on `main` was replaced by the next
+push or dispatch and never started. All three must key their group on `github.run_id`,
+which is unique per run. Each scheduled audit instead shares a group to serialize its
+issue updates and sets `queue: max` so a drill cannot replace a pending real audit.
 
 Copilot setup steps: Copilot coding agent reads exactly one job, named
 `copilot-setup-steps`, from `.github/workflows/copilot-setup-steps.yml`, and ignores the
@@ -382,7 +383,7 @@ dispatch POST on GitHub rather than printing a fresh line. The input has to be r
 a field in the Actions tab that changes nothing, and its default is read from the script's
 own `MAX_AGE_HOURS` rather than copied into this rule: two literals part in silence, and
 the copy would then certify a workflow the script no longer agrees with. It also carries
-the one concurrency group in this repository not keyed on `github.run_id`. Every press
+a group every press shares, one of the seven here not keyed on `github.run_id`. Every press
 shares it and takes turns, because the dedupe lookup is a read and the dispatch is a
 write: two presses that overlap both see no run queued and both post, while a second press
 that waits finds the first one's runs still queued or working and skips those, though one

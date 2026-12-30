@@ -74,15 +74,16 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
   and NFC-normalise the name first, and apply the IDNA2003 deviation mappings (`ß` to
   `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed); Node maps
   them before `domainToASCII` (UTS#46) and Python's `idna` codec (IDNA2003) applies them.
-  Names such as `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`) and
-  `ς.test` (`xn--4xa.test`) resolve to one ASCII name on both servers, and each reports
-  the name it resolved. A name that needed conversion but is not a valid hostname (empty
-  label, a label over 63 characters, a leading or trailing hyphen) is refused with
-  `domain is not a valid hostname` and the name as typed, before any lookup. A plain ASCII
-  name still goes to the resolver; if the resolver rejects it and the labels are malformed
-  (an empty label, one over 63 characters), both servers report the same `domain is not a
-  valid hostname` result instead of the resolver's own wording, which differs between the
-  two runtimes.
+  Node converts each label on its own so a numeric final label is not read as an IPv4
+  address. Names such as `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`),
+  `ς.test` (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both
+  servers, and each reports the name it resolved. A name that needed conversion but is not
+  a valid hostname (empty label, a label over 63 characters, a leading or trailing hyphen)
+  is refused with `domain is not a valid hostname` and the name as typed, before any
+  lookup. A plain ASCII name still goes to the resolver; if the resolver rejects it and the
+  labels are malformed (an empty label, one over 63 characters), both servers report the
+  same `domain is not a valid hostname` result instead of the resolver's own wording, which
+  differs between the two runtimes.
 - With `record_type`, the name is converted exactly as above, then queried over DNS
   only — the hosts file is not consulted. **Node:** a `dns.promises.Resolver`
   (`resolveMx`, `resolveNs`, `resolveSoa`, `resolveTxt`) with a 5 second timeout and one

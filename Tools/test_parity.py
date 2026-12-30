@@ -27,8 +27,9 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
-Unicode host names, including `ß`, final sigma and zero-width joiners, resolve to one
-ASCII name on both servers. It also pins each tool's MCP annotations and both protocol
+Unicode host names, including `ß`, final sigma, zero-width joiners and numeric final
+labels, resolve to one ASCII name on both servers. It also pins each tool's MCP
+annotations and both protocol
 eras: legacy `initialize` negotiation and the stateless 2026-07-28 requests
 (`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022` for an
 unsupported version).
@@ -92,14 +93,17 @@ DNS_TABLE = {
     "xn--4xa.test": {"v4": ["198.51.100.9"], "v6": []},
     "ab.test": {"v4": ["198.51.100.10"], "v6": []},
     "1": {"v4": ["198.51.100.11"], "v6": []},
+    "xn--4xa.1": {"v4": ["198.51.100.12"], "v6": []},
+    "xn--mnchen-3ya.1": {"v4": ["198.51.100.13"], "v6": []},
+    "fass.1": {"v4": ["198.51.100.14"], "v6": []},
 }
-# Sent as written and converted by the server. Case, composition and the IDNA2003
-# deviation mappings are shared, so these must all land on the ASCII names above;
-# `münchen..test` and a joiner-only last label are refused.
+# Sent as written and converted by the server. Case, composition, the IDNA2003
+# deviation mappings and numeric final labels are shared, so these must all land on
+# the ASCII names above; `münchen..test` and a joiner-only last label are refused.
 UNICODE_HOSTS = [
     "münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test",
     "faß.test", "FAẞ.test", "ς.test", "Σ.test", "a\u200db.test", "a\u200cb.test",
-    "1\u200c", "a.\u200c",
+    "1\u200c", "a.\u200c", "ς.1", "Σ.1", "münchen.1", "faß.1",
 ]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
@@ -860,6 +864,10 @@ def check_outcomes(label, normalized):
         ("a\u200db.test", "ab.test", "198.51.100.10"),
         ("a\u200cb.test", "ab.test", "198.51.100.10"),
         ("1\u200c", "1", "198.51.100.11"),
+        ("ς.1", "xn--4xa.1", "198.51.100.12"),
+        ("Σ.1", "xn--4xa.1", "198.51.100.12"),
+        ("münchen.1", "xn--mnchen-3ya.1", "198.51.100.13"),
+        ("faß.1", "fass.1", "198.51.100.14"),
     ):
         expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": [address]})
     expect("dns:a.\u200c", {"status": "error", "domain": "a.\u200c", "addresses": [], "error": "domain is not a valid hostname"})

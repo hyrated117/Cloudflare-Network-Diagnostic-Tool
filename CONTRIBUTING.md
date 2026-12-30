@@ -1090,10 +1090,11 @@ de-duplicated copy of itself. The paths that normally need a network are compare
 resolution is stubbed in both runtimes from one table (A, AAAA, both, neither, and Unicode
 names) and DoH is served by a loopback fixture (200, 404, 503, a redirect, empty, non-JSON,
 over the 64 KiB cap), with each outcome asserted rather than merely diffed. The Unicode cases
-cover case and NFC normalisation and the IDNA2003 deviation mappings (`ß` to `ss`, final
-sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed): `faß.test`, `ς.test` and
-joiner names reach one punycode name on both servers, and a malformed label is refused by
-both. Two structurally invalid ASCII names (`a..b`, an over-long label) are compared too:
+cover case and NFC normalisation, the IDNA2003 deviation mappings (`ß` to `ss`, final
+sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed) and numeric final labels:
+`faß.test`, `ς.test`, `ς.1` and joiner names reach one ASCII name on both servers, and a
+malformed label is refused by both. Two structurally invalid ASCII names (`a..b`, an
+over-long label) are compared too:
 the resolver is asked and rejects them, and both servers must report the same
 `domain is not a valid hostname` result instead of CPython's `UnicodeError` or c-ares's
 `EBADNAME`. MX, NS, SOA and TXT record lookups are stubbed from one record table as well:

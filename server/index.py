@@ -858,7 +858,8 @@ def trim_domain(domain):
     if not name.isascii():
         # Python's idna codec is IDNA2003 and applies the deviation mappings itself
         # (ß -> ss, final sigma -> sigma, zero-width joiners removed). Node's
-        # domainToASCII (UTS#46) maps them first to reach the same ASCII name.
+        # domainToASCII (UTS#46) maps them first and converts each label on its own to
+        # reach the same ASCII name, including a numeric final label.
         name = unicodedata.normalize("NFC", name).lower()
         try:
             name = name.encode("idna").decode("ascii")

@@ -24,6 +24,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   declaration written as a scalar or as a block mapping. A count claim in the Unreleased
   notes stops being checked when the release carries it under a dated heading.
 
+### Fixed
+- `dns_check` and the record lookups now resolve the IDNA2003 deviation characters to one
+  ASCII name on both servers: Node applies the IDNA2003 mappings (`ß` to `ss`, final sigma
+  `ς` to `σ`, and removal of zero-width joiners U+200C and U+200D) before its UTS#46
+  conversion, matching Python's `idna` codec. Node converts each label on its own, so a
+  numeric final label is not read as an IPv4 address: `faß.test` is `fass.test`, `ς.test`
+  is `xn--4xa.test`, and `ς.1` is `xn--4xa.1` on both. `Tools/test_parity.py` checks these
+  names, including upper-case `ẞ` and `Σ`, both zero-width joiners and numeric final
+  labels, in the strict diff.
+
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
   v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for

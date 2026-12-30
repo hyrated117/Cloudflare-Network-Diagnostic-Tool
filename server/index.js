@@ -337,15 +337,38 @@ const fetchDnsJson = async (name, rtype) => {
   }
 };
 
+const hasNonAscii = (text) => /[^\x00-\x7F]/.test(text);
+const IDNA_DOTS = /[\u3002\uff0e\uff61]/g;
+const toAsciiLabel = (label) => {
+  if (!hasNonAscii(label)) return label;
+  // Add an ASCII label so WHATWG IPv4 parsing cannot turn a numeric label into an
+  // address, then strip it after the UTS#46 conversion.
+  const encoded = domainToASCII(`${label}.x`);
+  return encoded.endsWith('.x') && encoded.length > 2 ? encoded.slice(0, -2) : label;
+};
+
 const trimDomain = (domain) => {
   if (typeof domain !== 'string' || !domain.trim()) throw new TypeError('domain must be a non-empty string');
   const typed = domain.trim();
-  if (!/[^\x00-\x7F]/.test(typed)) return { typed, name: typed };
-  // domainToASCII is UTS#46 where Python's idna codec is IDNA2003: case and NFC are
-  // normalised here so both start from the same name, but a few characters still
-  // encode differently (ß, final sigma) — docs/Modules.md lists them.
-  const normalized = typed.normalize('NFC').toLowerCase();
-  return { typed, name: domainToASCII(normalized) || normalized };
+  if (!hasNonAscii(typed)) return { typed, name: typed };
+  // Both servers normalise with NFC and lower-case. Node's domainToASCII follows UTS#46,
+  // which keeps the IDNA2003 deviations, so map them here to match Python's IDNA2003
+  // idna codec: ß -> ss, final sigma -> sigma, and the zero-width joiners are removed.
+  const lower = typed.normalize('NFC').toLowerCase();
+  const lowerDots = lower.replace(IDNA_DOTS, '.');
+  const normalized = lowerDots
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ')
+    .replaceAll('\u200c', '')
+    .replaceAll('\u200d', '');
+  // Python's idna codec refuses a joiner-only final label; do not let it become an
+  // accepted trailing dot here.
+  if (normalized.endsWith('.') && !lowerDots.endsWith('.')) return { typed, name: lower };
+  // domainToASCII applies WHATWG IPv4 parsing when the final label is numeric, so "1"
+  // becomes "0.0.0.1" and "σ.1" is refused. Convert each label on its own and leave
+  // ASCII labels unchanged, which matches Python's idna codec.
+  if (!hasNonAscii(normalized)) return { typed, name: normalized };
+  return { typed, name: normalized.split('.').map(toAsciiLabel).join('.') };
 };
 
 const lookupDomain = (domain) => {

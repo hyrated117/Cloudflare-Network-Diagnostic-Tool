@@ -13,6 +13,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- `Tools/check-merge-message.py` judges the `Checks:` paragraph of the squash-merge message
+  on the tip of `main` against the check rows on its commit. `main-health-audit.yml` runs
+  it on every audit, files one issue when the message and the rows disagree, refreshes
+  that issue on each new report through the shared issue guard, and closes it when a
+  later merge matches. `Tools/test_check_merge_message.py` pins the judgement without a
+  network, and `Tools/check-workflows.py` holds both workflow steps to their checks.
+
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
   v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for
@@ -89,6 +97,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `.github/workflows/codeql.yml` now states why the repository's default code-scanning
+  setup must stay off: GitHub refuses an advanced configuration's SARIF while the
+  default setup is enabled, so every run fails.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its
@@ -161,7 +172,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   every later step can read it. `Tools/test_check_workflows.py`
   covers a cleared checkout, a missing `with:`, another key alone, a truthy value and a
   quoted `'false'`, and holds every shipped workflow to the rule. Eight workflows kept
-  the token until this change. This takes the workflow-check count from 30 to 33.
+  the token until this change. This takes the workflow-check count from 30 to 34.
 - `doh_test` also refuses benchmarking, multicast, reserved, 6to4, IPv4-compatible and
   site-local addresses, and the Node server refuses a peer whose address it cannot read.
 
@@ -438,6 +449,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   workflow. `Tools/test_check_workflows.py` pins both directions: the step that runs the
   file passes, and a dropped step, a comment that names the file, a workflow that is gone
   and a file the runner does not have each fail.
+- `CONTRIBUTING.md` now says how a squash-merge message is written: the subject ending in
+  `(#N)`, the why and what, the `Changes:` and `Checks:` paragraphs, and the footer. It
+  holds `Checks:` to three rules: name the commit the rows were read on, name every row
+  the ruleset requires as the ruleset spells it, and give the local run on that commit its
+  own paragraph. The two lists differ in both directions — the head of #398 carried
+  `CodeQL`, `dependency-review`, `CodeRabbit` and `cubic`, and its merge `1255323` carried
+  rows the head never got — so the 16 rows that paragraph named were the head's, while the
+  merge listed 20. Every required row was in both lists, but four were named only as
+  `both Validate legs` or `both Core checks legs`, which the rule refuses.
 - `Tools/pin-runbook.py`'s docstring said the record's character count is the app's
   `totalChars`, and that holds only while the read holds no character past `U+FFFF`. That
   count is UTF-16 code units, so the `🪵` marker in the 2026-12-10 build log takes two of
@@ -1831,7 +1851,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   which are clean today so any finding fails the job. `shellcheck` is installed in the
   job from its pinned release tarball and checked against the asset's SHA-256, so the
   runner image cannot move it
-- `Tools/check-workflows.py` plus a `Validate` step, asserting the 33 rules that fail
+- `Tools/check-workflows.py` plus a `Validate` step, asserting the 34 rules that fail
   silently on GitHub. It fails when `ci.yml`, `codeql.yml`, `dependency-review.yml` or
   `security-scan.yml` puts a `branches`/`branches-ignore` filter back on `pull_request` or
   drops the trigger (a filter only matches a listed base branch, so it skips a pull request

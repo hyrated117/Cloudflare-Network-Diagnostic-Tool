@@ -14,10 +14,12 @@ Before `v<VERSION>` is tagged, this command checks:
 - commit on main: `HEAD` is an ancestor of the local `origin/main` ref, so a commit
   that was never pushed, or one on a side branch, fails before it is tagged.
 
-    python3 Tools/check-release-readiness.py
+    python3 Tools/check-release-readiness.py [--dry-run]
 
-Stdlib only. It is read-only and neither tags nor publishes anything. It needs git,
-Python and network access to the npm and PyPI registries.
+    --dry-run  skip the npm and PyPI registry checks (no network needed)
+
+Stdlib only. It is read-only and neither tags nor publishes anything. It needs git and
+Python, and network access to the npm and PyPI registries unless `--dry-run` is given.
 """
 
 import json
@@ -358,13 +360,15 @@ def commit_checks(root):
 def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
     if argv is None:
         argv = sys.argv[1:]
-    if argv:
+    unknown = [arg for arg in argv if arg != "--dry-run"]
+    if unknown:
         print(
-            "usage: check-release-readiness.py takes no arguments "
-            f"(got: {' '.join(argv)})",
+            "usage: check-release-readiness.py [--dry-run] "
+            f"(got: {' '.join(unknown)})",
             file=sys.stderr,
         )
         return 2
+    dry_run = "--dry-run" in argv
     root = pathlib.Path(root)
     if today is None:
         today = datetime.now(timezone.utc).date()
@@ -393,7 +397,9 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
         problems += date_problems
 
     print("== registry checks ==")
-    if version is None:
+    if dry_run:
+        print("skip registry checks: dry run")
+    elif version is None:
         print("skip registry checks: VERSION is not usable")
     else:
         registry_problems, messages = registry_checks(root, version, fetch)
@@ -423,10 +429,17 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
             file=sys.stderr,
         )
         return 1
-    print(
-        f"ok release readiness for v{version}: local checks, version, changelog, "
-        "dates, npm/PyPI availability, clean tree and origin/main check passed"
-    )
+    if dry_run:
+        print(
+            f"ok release readiness for v{version}: local checks, version, changelog, "
+            "dates, clean tree and origin/main check passed "
+            "(npm/PyPI availability not checked: dry run)"
+        )
+    else:
+        print(
+            f"ok release readiness for v{version}: local checks, version, changelog, "
+            "dates, npm/PyPI availability, clean tree and origin/main check passed"
+        )
     return 0
 
 

@@ -1,6 +1,6 @@
 # Cloudflare Network Diagnostic Tool — Release Notes v1.1.1
 
-**Release date:** 2026-12-26
+**Release date:** 2026-12-30
 **Status:** patch release
 
 ## Overview
@@ -42,9 +42,24 @@ require a macOS verification run.
   `Changelog: none` line in the commit message opts out as internal release work that
   needs no entry.
   `Tools/test_check_release_changelog.py` covers the rule.
+- **Single pre-tag release readiness check.** `Tools/check-release-readiness.py` runs the
+  local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
+  section and `release/v<version>/release-notes.md` are dated today (UTC), checks that npm
+  and PyPI do not already hold the target version, requires a clean working tree, and
+  requires `HEAD` to be an ancestor of `origin/main` so an unpushed commit or a side
+  branch fails before it is tagged. It does not tag or publish.
 
 ### Changed
 
+- **Version tags are restricted and must be on `main`.** A GitHub tag ruleset restricts
+  changing tags matching `refs/tags/v*` to repository admins. The ruleset audit checks that
+  the tag ruleset stays active, keeps its creation, update and deletion rules, and, when
+  GitHub returns the bypass list, that only repository admins bypass it. When the list is
+  hidden and `RULESET_TOKEN` is not set, the audit skips that bypass check with a note; if
+  the token is set but the list is still hidden, the run fails so a token with too few
+  permissions cannot leave the check off.
+  `release.yml` verifies that the tagged commit is on `main` before it builds or publishes
+  a release.
 - **npm and PyPI publishing use trusted publishing.** The `publish` job in
   `.github/workflows/release.yml` now uses the job's GitHub OIDC token instead of the
   `NPM_TOKEN` and `PYPI_API_TOKEN` secrets. The job requests `id-token: write`, uses Node

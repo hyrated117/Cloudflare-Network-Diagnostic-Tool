@@ -215,9 +215,9 @@ A skip's reason is prose, so the rule holds it to the tree as well: every workfl
 reason names must exist and must run that file in a `run:` block, a reason that names no
 workflow fails because a file some other step happens to mention backs no claim, and a
 file no workflow can run would be named in the check's `NOT_IN_CI` with why, so an
-exception stays one visible line instead of a reason nothing verifies. That table is
-empty: the image check needs the network, and the `lint` job pulls that image anyway, so
-it runs there.
+exception stays one visible line instead of a reason nothing verifies. That table names
+the local commands no workflow can run, such as `check-release-record.py` and
+`check-release-readiness.py`.
 
 The runner discovers by two filename families, so a script under any other name would be
 run by nothing and reported by nothing. A further rule closes that: every `Tools/*.py`
@@ -455,16 +455,28 @@ a check block: it lives in GitHub, not in the tree, so a context
 removed from it — or replaced by a name no workflow reports — leaves every check here green
 and the merge button back. The script reads the checks `main` pins from
 `Tools/check-workflows.py` — `REQUIRED_CONTEXTS`, the checks `ci.yml` reports, plus the pin
-review `REVIEW_CHECK`, which only `pin-review.yml` reports — and compares them with the
-ruleset the API returns, failing on a context the ruleset drops (it no longer blocks), a
-context it carries that nothing pins (it can wait forever and block every merge), a required
-context it does not pin to app `15368` (a run any app posts under that name would satisfy
-it), a missing `required_status_checks` rule, a missing `pull_request` rule — which reopens
+review `REVIEW_CHECK`, which only `pin-review.yml` reports — and adds the external
+`qlty check` status that Qlty's GitHub App posts on pull requests. It compares them with
+the ruleset the API returns, failing on a context the ruleset drops (it no longer blocks),
+a context it carries that nothing pins (it can wait forever and block every merge), a
+required context it does not pin to its app (`15368` for the workflow checks, `890766` for
+`qlty check`, since a run any app posts under that name would satisfy it), a missing
+`required_status_checks` rule, a missing `pull_request` rule — which reopens
 direct pushes, where a commit never becomes a pull request and the review and checks never
 run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch` (it
 then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
-`ref_name` condition that no longer covers the default branch or excludes it. The read is
+`ref_name` condition that no longer covers the default branch or excludes it. It also
+audits the tag ruleset that restricts `refs/tags/v*` tags: it must be `active`, target
+`tag`, cover version tags with `creation`, `update` and `deletion` rules, and let only
+`RepositoryRole 5` (Admin) bypass it with `bypass_mode` `always`. GitHub returns
+`bypass_actors` only with write access to the ruleset, so a missing list skips only that
+bypass check and prints a note
+naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
+scheduled run or reading the list as empty. When `RULESET_TOKEN` is set but the list is
+still hidden, the run fails so a token with too few permissions cannot leave the check
+silently off. A readable list that is wrong still fails.
+The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
 one another attempt can survive — a connection that does not open, a timeout (including
 Python 3.8 `socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503
@@ -475,15 +487,21 @@ whole answer, and the message would only be delayed. A 403 is read before it is 
 permissions, since GitHub answers an exhausted quota with 403 too:
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" makes it a rate
 limit that judged nothing, with the reset time, rather than a missing `RULESET_TOKEN`.
-`Tools/test_check_ruleset.py` pins those both ways without the network. The read needs no
-secret while this repository is public: the endpoint answers an unauthenticated request, and
-`GITHUB_TOKEN` is passed only to lift the unauthenticated quota. A private repository would
+`Tools/test_check_ruleset.py` pins those both ways without the network. The branch read
+needs no secret while this repository is public: the endpoint answers an unauthenticated
+request, and `GITHUB_TOKEN` is passed only to lift the unauthenticated quota. The tag
+audit's `bypass_actors` check needs a token with `Administration: write` stored as
+`RULESET_TOKEN`; the workflow passes that secret when it exists, and without it the bypass
+check is skipped with a note and the run stays green. If the secret is set but the list
+is still hidden, the run fails and asks for `Administration: write` or for the secret to
+be unset. A private repository would also
 need `Administration: read`, which a workflow cannot request — `administration` is not a
-`permissions:` key — so it would have to come from a fine-grained token stored as
-`RULESET_TOKEN`; the refused-read message says exactly that. A failed run files an issue the
-way the pin audit does — one issue, opened by the first failure, commented on by each later
-one and closed when the audit passes, with the `FAIL` lines in the body — so a drift is read
-instead of sitting as a red scheduled row; that is why the workflow asks for `issues: write`,
+`permissions:` key — so the refused-read
+message says a fine-grained token stored as `RULESET_TOKEN` is the fix. A failed run files
+an issue the way the pin audit does — one issue, opened by the first failure, commented on
+by each later one and closed when the audit passes, with the `FAIL` lines in the body — so
+a drift is read instead of sitting as a red scheduled row; that is why the workflow asks
+for `issues: write`,
 and `Tools/check-workflows.py` holds its issue steps in place beside the pin audit's. Those
 steps are also the half a passing run never reaches, and the fault they report is not
 something to stage — un-requiring a check reopens merges to `main`, and a pin is only
@@ -1393,6 +1411,20 @@ and docs, and its version-file diff replaces version strings alone; any other ch
 makes it checked.
 A commit whose message has a `Changelog: none` line opts out as internal release work
 that needs no entry.
+
+For the single pre-tag gate, `python3 Tools/check-release-readiness.py` runs
+`python3 Tools/run-tests.py`, `python3 Tools/check-version.py` and
+`python3 Tools/check-release-changelog.py`, then checks that the newest `CHANGELOG.md`
+section and `release/v<version>/release-notes.md` are dated today (UTC), that npm and
+PyPI do not already hold the target version, that `git status --porcelain` is empty,
+and that `HEAD` is an ancestor of the local `origin/main` ref, so fetch `main` first.
+It is read-only, needs network access to both registries, and neither tags nor publishes.
+
+A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
+repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it
+stays active, keeps its `creation`, `update` and `deletion` rules for `refs/tags/v*`, and
+lets only repository admins bypass it. `release.yml` also verifies that the tagged commit
+is on `main` before it builds or publishes, so tag a commit that is on `main`.
 
 ## Conventions
 

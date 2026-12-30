@@ -75,6 +75,11 @@ NOT_HERE = {
         "checks a release's verification record against the GitHub API; it is the user "
         "command documented in README.md, not a workflow step"
     ),
+    "check-release-readiness.py": (
+        "runs the local suite and the live npm and PyPI checks before a tag is cut; "
+        "it is the local command documented in CONTRIBUTING.md, not a workflow step, "
+        "and NOT_IN_CI says why no workflow runs it"
+    ),
     "check-audit-runs.py": (
         "asks the Actions API for each audit's last success and its runs at the tip of "
         "main; ci.yml's validate job asks on every pull request, and "

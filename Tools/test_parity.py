@@ -27,9 +27,11 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
-It also pins each tool's MCP annotations and both protocol eras: legacy `initialize`
-negotiation and the stateless 2026-07-28 requests (`server/discover`, per-request `_meta`,
-`resultType: "complete"`, and `-32022` for an unsupported version).
+Unicode host names, including `ß`, final sigma and zero-width joiners, resolve to one
+ASCII name on both servers. It also pins each tool's MCP annotations and both protocol
+eras: legacy `initialize` negotiation and the stateless 2026-07-28 requests
+(`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022` for an
+unsupported version).
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """
@@ -87,26 +89,22 @@ DNS_TABLE = {
     "xn--mnchen-3ya.test": {"v4": ["198.51.100.7"], "v6": []},
     "xn--xample-9ua.test": {"v4": ["198.51.100.6"], "v6": []},
     "fass.test": {"v4": ["198.51.100.8"], "v6": []},
-    "xn--fa-hia.test": {"v4": ["198.51.100.8"], "v6": []},
     "xn--4xa.test": {"v4": ["198.51.100.9"], "v6": []},
-    "xn--3xa.test": {"v4": ["198.51.100.9"], "v6": []},
+    "ab.test": {"v4": ["198.51.100.10"], "v6": []},
+    "1": {"v4": ["198.51.100.11"], "v6": []},
 }
-# Sent as written and converted by the server. Case and composition are normalised before
-# the conversion, so these must all land on the ASCII names above.
-UNICODE_HOSTS = ["münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test"]
+# Sent as written and converted by the server. Case, composition and the IDNA2003
+# deviation mappings are shared, so these must all land on the ASCII names above;
+# `münchen..test` and a joiner-only last label are refused.
+UNICODE_HOSTS = [
+    "münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test",
+    "faß.test", "FAẞ.test", "ς.test", "Σ.test", "a\u200db.test", "a\u200cb.test",
+    "1\u200c", "a.\u200c",
+]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
 # UnicodeError here, c-ares answers EBADNAME).
 INVALID_ASCII_HOSTS = ["a..b", "x" * 64 + ".test"]
-# The two runtimes' IDNA standards cannot be reconciled with the standard library:
-# CPython's idna codec is IDNA2003, Node's domainToASCII is UTS#46. These names encode
-# differently; check_outcomes pins each server's exact result and compare() skips them,
-# then asserts below that they really do still differ.
-IDN_DIVERGENT = {
-    "faß.test": ("fass.test", "xn--fa-hia.test"),
-    "ς.test": ("xn--4xa.test", "xn--3xa.test"),
-}
-
 # MX, NS, SOA and TXT answers, in the raw shapes the two resolvers return: Node's
 # `resolveMx` items carry `exchange` and `priority`, `resolveNs` a list of names,
 # `resolveSoa` one object and `resolveTxt` a list of chunk lists. Names are mixed case
@@ -390,7 +388,7 @@ MALFORMED_LINES = [
 # Every stub outcome, so no seed can skip one.
 NETWORK_REQUESTS = [
     {"jsonrpc": "2.0", "id": f"dns:{host}", "method": "tools/call", "params": {"name": "dns_check", "arguments": {"domain": host}}}
-    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(IDN_DIVERGENT) + list(LITERAL_HOSTS)
+    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(LITERAL_HOSTS)
 ] + [
     {"jsonrpc": "2.0", "id": f"doh:{path}", "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": DOH_BASE + path}}}
     for path in DOH_PATHS
@@ -854,10 +852,17 @@ def check_outcomes(label, normalized):
     expect("dns:münchen..test", {"status": "error", "domain": "münchen..test", "addresses": [], "error": "domain is not a valid hostname"})
     for host in INVALID_ASCII_HOSTS:
         expect(f"dns:{host}", {"status": "error", "domain": host, "addresses": [], "error": "domain is not a valid hostname"})
-    for host, (python_name, node_name) in IDN_DIVERGENT.items():
-        name = node_name if label == "server/index.js" else python_name
-        addresses = DNS_TABLE[name]["v4"]
-        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": addresses})
+    for host, name, address in (
+        ("faß.test", "fass.test", "198.51.100.8"),
+        ("FAẞ.test", "fass.test", "198.51.100.8"),
+        ("ς.test", "xn--4xa.test", "198.51.100.9"),
+        ("Σ.test", "xn--4xa.test", "198.51.100.9"),
+        ("a\u200db.test", "ab.test", "198.51.100.10"),
+        ("a\u200cb.test", "ab.test", "198.51.100.10"),
+        ("1\u200c", "1", "198.51.100.11"),
+    ):
+        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": [address]})
+    expect("dns:a.\u200c", {"status": "error", "domain": "a.\u200c", "addresses": [], "error": "domain is not a valid hostname"})
     mx_records = [{"priority": 10, "exchange": "mx1.records.test"}, {"priority": 20, "exchange": "mx2.records.test"}]
     ns_records = ["ns1.records.test", "ns2.records.test"]
     soa_records = [{
@@ -1213,15 +1218,7 @@ def main():
         fixture.shutdown()
         fixture.server_close()
 
-    divergent = {f"dns:{host}" for host in IDN_DIVERGENT}
-    matched = compare(check, expected, actual, ignore=divergent)
-    # A pinned difference that stops differing means a runtime changed; the case belongs
-    # back in the strict comparison rather than sitting in the ignored list for ever.
-    python_by_id = {r.get("id"): r for r in expected if isinstance(r.get("id"), str)}
-    node_by_id = {r.get("id"): r for r in actual if isinstance(r.get("id"), str)}
-    for key in sorted(divergent):
-        if python_by_id.get(key) == node_by_id.get(key):
-            problems.append(f"{key} no longer differs between the servers; remove it from IDN_DIVERGENT")
+    matched = compare(check, expected, actual)
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if not matched or problems:

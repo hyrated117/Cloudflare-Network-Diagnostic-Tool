@@ -90,6 +90,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `Tools/check-audit-runs.py`'s request-count paragraph now wraps at the 93-column prose
+  width. The wording is unchanged; only the rest of the paragraph's line wrap moved.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its

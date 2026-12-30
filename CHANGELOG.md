@@ -13,6 +13,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- `Tools/check-counts.py` checks the sentences that count the five key sets and the seven
+  shared workflow concurrency groups, so adding a key set or a shared group fails until
+  the prose is updated. It reads `.yml` and `.yaml` workflow files and counts a concurrency
+  declaration written as a scalar or as a block mapping. A count claim in the Unreleased
+  notes stops being checked when the release carries it under a dated heading.
+
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
   v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for
@@ -109,6 +116,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `Tools/check-audit-runs.py`'s request-count paragraph now wraps at the 93-column prose
+  width. The wording is unchanged; only the rest of the paragraph's line wrap moved.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its

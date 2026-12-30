@@ -1,6 +1,8 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+# Hatchling 1.27 supports Python 3.8 and the PEP 639 license fields below.
+# setuptools 77, which added those fields, requires Python 3.9.
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "cloudflare-network-diagnostic-tool"
@@ -25,11 +27,13 @@ Issues = "https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issue
 [project.scripts]
 cloudflare-network-diagnostic-tool = "index:main"
 
-[tool.setuptools]
-py-modules = ["index"]
+[tool.hatch.version]
+path = "VERSION"
+pattern = '^(?P<version>\S+)\s*$'
 
-[tool.setuptools.package-dir]
-"" = "server"
+[tool.hatch.build.targets.wheel]
+only-include = ["server/index.py"]
+sources = ["server"]
 
-[tool.setuptools.dynamic]
-version = { file = "VERSION" }
+[tool.hatch.build.targets.sdist]
+only-include = ["server/index.py", "VERSION", "README.md", "LICENSE"]

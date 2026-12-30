@@ -20,7 +20,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   later job steps, debug artifacts or the Actions cache. It also raises the default
   CodeQL CLI bundle to 2.27.7 for GHSA-xxjw-29hm-5vc9.
 
-## [1.1.1] - 2026-12-27
+## [1.1.1] - 2026-12-30
 
 ### Added
 - Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy

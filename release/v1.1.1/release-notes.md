@@ -1,6 +1,6 @@
 # Cloudflare Network Diagnostic Tool — Release Notes v1.1.1
 
-**Release date:** 2026-12-27
+**Release date:** 2026-12-30
 **Status:** patch release
 
 ## Overview

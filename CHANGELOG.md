@@ -46,6 +46,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   alone; any other change makes it checked. A `Changelog: none` line in the commit
   message opts out as internal release work that needs no entry.
   `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+- `Tools/check-duplicate-prs.py` reports open pull requests whose change is already on
+  `main`, including one carried by a squash commit, or matches another open pull
+  request. It compares stable patch signatures from the GitHub diffs and prints one
+  `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
+  against fake API answers. `.github/workflows/ruleset-audit.yml` runs it daily and on
+  demand in a read-only job and writes its findings to the step summary.
 
 ### Changed
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.

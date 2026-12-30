@@ -280,6 +280,13 @@ seeded random corpus of odd arguments, malformed lines and hostile values, and f
 response that differs between the two servers — including the success and error results of
 DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixture.
 
+`Tools/check-duplicate-prs.py --repo owner/name` reports open pull requests whose change
+is already on `main` (including a squash merge) or matches another open pull request.
+It compares the diffs from the GitHub API with each other and with `main`'s commits, and
+prints one `duplicate:` line per finding. `.github/workflows/ruleset-audit.yml` runs it
+daily and on demand in a read-only job and writes its findings to the step summary. Set
+`GITHUB_TOKEN` when running it by hand to raise the unauthenticated API quota.
+
 ## Documentation
 
 - [docs/README.md](./docs/README.md) — documentation index

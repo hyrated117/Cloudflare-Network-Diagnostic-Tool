@@ -141,7 +141,7 @@ class Fetch:
             raise answer
         if answer is not None:
             return answer
-        raise checker.NotPublished(url)
+        raise checker.RegistryNotFound(url)
 
 
 class CheckReadiness(unittest.TestCase):
@@ -327,7 +327,7 @@ class CheckReadiness(unittest.TestCase):
         for url, expected, reason in cases:
             with self.subTest(url=url):
                 fetch = Fetch()
-                fetch.answers[url] = checker.NotPublished(url)
+                fetch.answers[url] = checker.RegistryNotFound(url)
                 code, out, err = self.check(fetch=fetch)
                 self.assertEqual(code, 0, err)
                 self.assertIn(

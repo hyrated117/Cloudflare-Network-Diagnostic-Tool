@@ -54,8 +54,8 @@ LOCAL_CHECKS = (
 )
 
 
-class NotPublished(Exception):
-    """The registry answered 404, so the target version is free to publish."""
+class RegistryNotFound(Exception):
+    """The registry answered 404 for this URL."""
 
 
 class RegistryError(Exception):
@@ -64,7 +64,7 @@ class RegistryError(Exception):
 
 # qlty-ignore(bandit:B310): both registry URLs are fixed HTTPS endpoints.
 def fetch_registry(url, timeout=REQUEST_TIMEOUT):
-    """Return when the registry URL exists; raise NotPublished on 404."""
+    """Return when the registry URL exists; raise RegistryNotFound on 404."""
     request = urllib.request.Request(
         url, headers={"User-Agent": "check-release-readiness"}
     )
@@ -73,7 +73,7 @@ def fetch_registry(url, timeout=REQUEST_TIMEOUT):
             response.read(1024)
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            raise NotPublished(url) from error
+            raise RegistryNotFound(url) from error
         raise RegistryError(f"HTTP {error.code} for {url}") from error
     except (urllib.error.URLError, OSError) as error:
         raise RegistryError(f"could not read {url}: {error}") from error
@@ -228,20 +228,6 @@ def read_pypi_name(root):
     return name.group(1).strip(), None
 
 
-def missing_package_warning(label, name):
-    """Return the warning for a package its registry does not have yet."""
-    if label == "npm":
-        return (
-            f"registry check: npm package {name} does not exist yet; trusted "
-            "publishing cannot create a new npm package, so the first publish needs "
-            "a token or a manual publish"
-        )
-    return (
-        f"registry check: PyPI project {name} does not exist yet; trusted publishing "
-        "needs a pending publisher or a first publish with a token"
-    )
-
-
 def registry_checks(root, version, fetch):
     """Return (problems, ok messages, warnings) for the npm and PyPI packages."""
     problems = []
@@ -259,31 +245,39 @@ def registry_checks(root, version, fetch):
         entries.append(
             (
                 "npm",
-                npm_name,
                 f"{npm_name}@{version}",
                 NPM_API.format(name=npm_name, version=version),
                 NPM_PACKAGE_API.format(name=npm_name),
+                (
+                    f"registry check: npm package {npm_name} does not exist yet; "
+                    "trusted publishing cannot create a new npm package, so the "
+                    "first publish needs a token or a manual publish"
+                ),
             )
         )
     if pypi_name:
         entries.append(
             (
                 "PyPI",
-                pypi_name,
                 f"{pypi_name}=={version}",
                 PYPI_API.format(name=pypi_name, version=version),
                 PYPI_PACKAGE_API.format(name=pypi_name),
+                (
+                    f"registry check: PyPI project {pypi_name} does not exist yet; "
+                    "trusted publishing needs a pending publisher or a first "
+                    "publish with a token"
+                ),
             )
         )
-    for label, name, shown, url, package_url in entries:
+    for label, shown, url, package_url, missing in entries:
         try:
             fetch(url)
-        except NotPublished:
+        except RegistryNotFound:
             messages.append(f"ok registry check: {label} {shown} is not published")
             try:
                 fetch(package_url)
-            except NotPublished:
-                warnings.append(missing_package_warning(label, name))
+            except RegistryNotFound:
+                warnings.append(missing)
             except RegistryError as error:
                 problems.append(f"registry check: {label}: {error}")
         except RegistryError as error:

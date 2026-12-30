@@ -425,6 +425,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   macOS can: `libressl` derives the archive's key with the system `/usr/bin/openssl`, and
   `trace` runs `--live-trace 127.0.0.1`, so the BSD `traceroute` is executed instead of
   stubbed.
+- `.github/workflows/ruleset-audit.yml` — runs `Tools/check-ruleset.py` daily and on
+  demand, and its read-only `duplicate-prs` job runs `Tools/check-duplicate-prs.py` to
+  report open pull requests whose change is already on `main` or matches another open
+  pull request in its log and step summary. That job opens no issue and never fails for a
+  finding.
 - `.github/workflows/pin-audit.yml` — runs `Tools/check-pins.py` daily and on demand with
   the job's own `GITHUB_TOKEN`, since the audit's dozen lookups outrun the
   unauthenticated quota and a 403 from it reads like a stale pin. A failure opens an issue

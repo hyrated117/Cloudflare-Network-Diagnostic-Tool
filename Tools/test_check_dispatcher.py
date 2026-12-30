@@ -637,10 +637,20 @@ class SecretTest(unittest.TestCase):
             [run(hours=4.0)], AT, 3.0, binding=None, secret=KEY
         )
         self.assertIn(dispatcher.CODE_NAME, line)
+        self.assertIn("under the binding name the live Worker reports", line)
         self.assertNotIn("secret put None", line)
 
     def test_a_binding_in_code_that_cannot_be_read_is_no_name(self):
         self.assertIsNone(dispatcher.binding_name(HERE / "no-such-worker.js"))
+
+    def test_the_recovery_command_is_scoped_to_the_live_binding(self):
+        # A Worker-only rollback can leave the live Worker reading another binding. The
+        # report names the checkout's binding only when the live Worker reports that name.
+        name = dispatcher.binding_name()
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=KEY)
+        self.assertIn(f"if the live Worker reports `{name}`", line)
+        self.assertIn(f"set it with `npx wrangler secret put {name}`", line)
+        self.assertIn("otherwise set the binding name the live Worker reports", line)
 
 
 class Redirects(unittest.TestCase):

@@ -54,6 +54,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   a side branch fails before it is tagged. It is read-only and neither tags nor publishes.
   `Tools/test_check_release_readiness.py` pins each failure with local checks and
   registries stubbed.
+- `Tools/check-duplicate-prs.py` reports open pull requests whose change is already on
+  `main`, including one carried by a squash commit, or matches another open pull
+  request. It compares stable patch signatures from the GitHub diffs and prints one
+  `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
+  against fake API answers. `.github/workflows/ruleset-audit.yml` runs it daily and on
+  demand in a read-only job and writes its findings to the step summary.
 
 ### Changed
 - A GitHub tag ruleset now allows only repository admins to create tags matching

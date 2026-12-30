@@ -303,3 +303,34 @@ jobs:
           if [ -n "$number" ]; then
             python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the ruleset audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi
+
+  # This job reads open pull requests, their diffs and main's commits, and only reports
+  # them. Its own token is read-only: the workflow's `issues: write` belongs to the
+  # ruleset audit job.
+  duplicate-prs:
+    name: Report duplicate open pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Stdlib only. The script exits 0 when it judged, and prints `duplicate:`, `unknown:`
+      # and `state:` lines that the step log and run summary both show.
+      - name: Report open pull requests whose change is already on main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### Duplicate pull requests'
+            echo
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          python3 Tools/check-duplicate-prs.py 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

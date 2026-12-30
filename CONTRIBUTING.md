@@ -1418,7 +1418,8 @@ For the single pre-tag gate, `python3 Tools/check-release-readiness.py` runs
 section and `release/v<version>/release-notes.md` are dated today (UTC), that npm and
 PyPI do not already hold the target version, that `git status --porcelain` is empty,
 and that `HEAD` is an ancestor of the local `origin/main` ref, so fetch `main` first.
-It is read-only, needs network access to both registries, and neither tags nor publishes.
+It is read-only and neither tags nor publishes. It needs network access to both
+registries, unless `--dry-run` is passed to skip the npm and PyPI checks.
 
 A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
 repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it

@@ -180,6 +180,15 @@ class CheckReadiness(unittest.TestCase):
         self.assertEqual(self.fetch.calls, [NPM_URL, PYPI_URL])
         self.assertIn("ok clean-tree check: working tree is clean", out)
 
+    def test_dry_run_skips_registry_checks(self):
+        code, out, err = self.check(argv=["--dry-run"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fetch.calls, [])
+        self.assertIn("skip registry checks: dry run", out)
+        self.assertIn("ok release readiness for v1.1.1", out)
+        self.assertIn("npm/PyPI availability not checked: dry run", out)
+        self.assertNotIn("npm/PyPI availability, clean tree", out)
+
     def test_each_local_check_failure_fails_and_others_still_run(self):
         labels = {
             "Tools/run-tests.py": "local checks",
@@ -385,7 +394,7 @@ class CheckReadiness(unittest.TestCase):
     def test_arguments_are_rejected(self):
         code, _, err = self.check(argv=["--tag"])
         self.assertEqual(code, 2)
-        self.assertIn("takes no arguments", err)
+        self.assertIn("usage: check-release-readiness.py", err)
         self.assertEqual(self.run.calls, [])
         self.assertEqual(self.fetch.calls, [])
 

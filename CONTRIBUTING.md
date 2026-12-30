@@ -1091,9 +1091,13 @@ resolution is stubbed in both runtimes from one table (A, AAAA, both, neither, a
 names) and DoH is served by a loopback fixture (200, 404, 503, a redirect, empty, non-JSON,
 over the 64 KiB cap), with each outcome asserted rather than merely diffed. The Unicode cases
 cover case and NFC normalisation, the IDNA2003 deviation mappings (`ß` to `ss`, final
-sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed) and numeric final labels:
-`faß.test`, `ς.test`, `ς.1` and joiner names reach one ASCII name on both servers, and a
-malformed label is refused by both. Two structurally invalid ASCII names (`a..b`, an
+sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed), leading combining
+marks, Bidi context for Arabic-Indic digits, compatibility expansion (including labels
+split by a mapped dot), format characters, Hebrew presentation forms, Unicode 3.2 case
+mapping, fullwidth digits, Unicode dot separators and numeric final labels:
+`faß.test`, `ς.test`, `ς.1`, joiner names, `a\u0660b.test` and `a\u2488b.test` reach
+one ASCII name on both servers, and malformed, prohibited or Bidi-invalid labels are
+refused by both. Two structurally invalid ASCII names (`a..b`, an
 over-long label) are compared too:
 the resolver is asked and rejects them, and both servers must report the same
 `domain is not a valid hostname` result instead of CPython's `UnicodeError` or c-ares's

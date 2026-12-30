@@ -27,10 +27,11 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
-Unicode host names, including `ß`, final sigma, zero-width joiners and numeric final
-labels, resolve to one ASCII name on both servers. It also pins each tool's MCP
-annotations and both protocol
-eras: legacy `initialize` negotiation and the stateless 2026-07-28 requests
+The pinned Unicode host cases cover deviation mappings, leading combining marks, Bidi
+context, compatibility expansion, format characters, presentation forms and numeric
+final labels; both servers must answer each with one ASCII name or one refusal. It also
+pins each tool's MCP annotations and both protocol eras: legacy `initialize` negotiation
+and the stateless 2026-07-28 requests
 (`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022` for an
 unsupported version).
 
@@ -87,23 +88,59 @@ DNS_TABLE = {
     "aaaa.parity.test": {"v4": [], "v6": ["2001:db8::1"]},
     "dual.parity.test": {"v4": ["192.0.2.9", "192.0.2.2"], "v6": ["2001:db8::9"]},
     "missing.parity.test": {"v4": [], "v6": []},
-    "xn--mnchen-3ya.test": {"v4": ["198.51.100.7"], "v6": []},
-    "xn--xample-9ua.test": {"v4": ["198.51.100.6"], "v6": []},
-    "fass.test": {"v4": ["198.51.100.8"], "v6": []},
-    "xn--4xa.test": {"v4": ["198.51.100.9"], "v6": []},
-    "ab.test": {"v4": ["198.51.100.10"], "v6": []},
-    "1": {"v4": ["198.51.100.11"], "v6": []},
-    "xn--4xa.1": {"v4": ["198.51.100.12"], "v6": []},
-    "xn--mnchen-3ya.1": {"v4": ["198.51.100.13"], "v6": []},
-    "fass.1": {"v4": ["198.51.100.14"], "v6": []},
 }
-# Sent as written and converted by the server. Case, composition, the IDNA2003
-# deviation mappings and numeric final labels are shared, so these must all land on
-# the ASCII names above; `münchen..test` and a joiner-only last label are refused.
-UNICODE_HOSTS = [
-    "münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test",
-    "faß.test", "FAẞ.test", "ς.test", "Σ.test", "a\u200db.test", "a\u200cb.test",
-    "1\u200c", "a.\u200c", "ς.1", "Σ.1", "münchen.1", "faß.1",
+# `dns_check` names that succeed through IDNA conversion: input, ASCII name, address.
+# They cover case and composition, deviation mappings, leading combining marks, Bidi
+# context for Arabic-Indic digits, compatibility expansion (including labels split by a
+# mapped dot), Unicode 3.2 case mapping and normalization, fullwidth digits, Unicode dot
+# separators and numeric final labels.
+UNICODE_CASES = [
+    ("münchen.test", "xn--mnchen-3ya.test", "198.51.100.7"),
+    ("MÜNCHEN.test", "xn--mnchen-3ya.test", "198.51.100.7"),
+    ("e\u0301xample.test", "xn--xample-9ua.test", "198.51.100.6"),
+    ("faß.test", "fass.test", "198.51.100.8"),
+    ("FAẞ.test", "fass.test", "198.51.100.8"),
+    ("ς.test", "xn--4xa.test", "198.51.100.9"),
+    ("Σ.test", "xn--4xa.test", "198.51.100.9"),
+    ("a\u200db.test", "ab.test", "198.51.100.10"),
+    ("a\u200cb.test", "ab.test", "198.51.100.10"),
+    ("1\u200c", "1", "198.51.100.11"),
+    ("ς.1", "xn--4xa.1", "198.51.100.12"),
+    ("Σ.1", "xn--4xa.1", "198.51.100.12"),
+    ("münchen.1", "xn--mnchen-3ya.1", "198.51.100.13"),
+    ("faß.1", "fass.1", "198.51.100.14"),
+    ("a\u2060b.test", "ab.test", "198.51.100.10"),
+    ("a\u00adb.test", "ab.test", "198.51.100.10"),
+    ("a\u1806b.test", "ab.test", "198.51.100.10"),
+    ("\u0301a.test", "xn--a-wbb.test", "198.51.100.15"),
+    ("\u0301.test", "xn--lsa.test", "198.51.100.16"),
+    ("a\u0660b.test", "xn--ab-7xd.test", "198.51.100.17"),
+    ("\u0660.test", "xn--8hb.test", "198.51.100.18"),
+    ("\u0627\u0660\u0627.test", "xn--mgba4o.test", "198.51.100.19"),
+    ("a\u2488b.test", "a1.b.test", "198.51.100.20"),
+    ("a\u2024b.test", "a.b.test", "198.51.100.21"),
+    ("a\ufe52b.test", "a.b.test", "198.51.100.21"),
+    ("a\u33c2b.test", "aa.m.b.test", "198.51.100.22"),
+    ("a\u1d2cb.test", "xn--ab-g8r.test", "198.51.100.23"),
+    ("\u213b.test", "xn--o3g.test", "198.51.100.24"),
+    ("\u3244.test", "xn--9nk.test", "198.51.100.25"),
+    ("\u30ab\uff9e.test", "xn--mck.test", "198.51.100.26"),
+    ("\u13a0.test", "xn--kz9a.test", "198.51.100.27"),
+    ("a\uff11.test", "a1.test", "198.51.100.28"),
+    ("a\u3002b\uff0e1\uff61test", "a.b.1.test", "198.51.100.29"),
+    ("\U0001F130.test", "xn--617h.test", "198.51.100.30"),
+]
+for _host, _name, _address in UNICODE_CASES:
+    DNS_TABLE.setdefault(_name, {"v4": [_address], "v6": []})
+UNICODE_HOSTS = [host for host, _, _ in UNICODE_CASES]
+# Names the IDNA2003 conversion or Bidi check refuses before lookup: empty labels, an
+# ignored joiner-only last label, format characters UTS#46 ignores, Arabic labels whose
+# Bidi context is invalid, prohibited private-use or noncharacter code points, and Hebrew
+# presentation forms Python refuses.
+INVALID_UNICODE_HOSTS = [
+    "münchen..test", "a.\u200c", "a\u180eb.test", "a\u2061b.test",
+    "\u0627\u0661\u0662.test", "a\u05d0.test", "\ue000.test", "\ufdd0.test",
+    "\ufb1d.test", "a\ufb1db.test",
 ]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
@@ -392,7 +429,7 @@ MALFORMED_LINES = [
 # Every stub outcome, so no seed can skip one.
 NETWORK_REQUESTS = [
     {"jsonrpc": "2.0", "id": f"dns:{host}", "method": "tools/call", "params": {"name": "dns_check", "arguments": {"domain": host}}}
-    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(LITERAL_HOSTS)
+    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(LITERAL_HOSTS)
 ] + [
     {"jsonrpc": "2.0", "id": f"doh:{path}", "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": DOH_BASE + path}}}
     for path in DOH_PATHS
@@ -850,27 +887,10 @@ def check_outcomes(label, normalized):
         output = (results.get(key) or {}).get("output")
         if output != expected_output:
             problems.append(f"{label}: {key} returned output {output!r}, expected {expected_output!r}")
-    expect("dns:münchen.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:MÜNCHEN.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:e\u0301xample.test", {"status": "ok", "domain": "xn--xample-9ua.test", "addresses": ["198.51.100.6"]})
-    expect("dns:münchen..test", {"status": "error", "domain": "münchen..test", "addresses": [], "error": "domain is not a valid hostname"})
-    for host in INVALID_ASCII_HOSTS:
+    for host in INVALID_ASCII_HOSTS + INVALID_UNICODE_HOSTS:
         expect(f"dns:{host}", {"status": "error", "domain": host, "addresses": [], "error": "domain is not a valid hostname"})
-    for host, name, address in (
-        ("faß.test", "fass.test", "198.51.100.8"),
-        ("FAẞ.test", "fass.test", "198.51.100.8"),
-        ("ς.test", "xn--4xa.test", "198.51.100.9"),
-        ("Σ.test", "xn--4xa.test", "198.51.100.9"),
-        ("a\u200db.test", "ab.test", "198.51.100.10"),
-        ("a\u200cb.test", "ab.test", "198.51.100.10"),
-        ("1\u200c", "1", "198.51.100.11"),
-        ("ς.1", "xn--4xa.1", "198.51.100.12"),
-        ("Σ.1", "xn--4xa.1", "198.51.100.12"),
-        ("münchen.1", "xn--mnchen-3ya.1", "198.51.100.13"),
-        ("faß.1", "fass.1", "198.51.100.14"),
-    ):
+    for host, name, address in UNICODE_CASES:
         expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": [address]})
-    expect("dns:a.\u200c", {"status": "error", "domain": "a.\u200c", "addresses": [], "error": "domain is not a valid hostname"})
     mx_records = [{"priority": 10, "exchange": "mx1.records.test"}, {"priority": 20, "exchange": "mx2.records.test"}]
     ns_records = ["ns1.records.test", "ns2.records.test"]
     soa_records = [{

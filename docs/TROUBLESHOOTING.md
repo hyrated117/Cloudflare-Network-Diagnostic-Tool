@@ -83,11 +83,11 @@ A tool that completes but fails returns a normal result with
   reports `ok`. Both servers de-duplicate and sort the merged list. Record lookups
   (`record_type`) are sorted and de-duplicated the same way.
 - There is no configurable timeout for resolution — it follows the system resolver.
-- A Unicode domain is converted to ASCII and reported in that form
-  (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case,
-  composition, the IDNA2003 deviation mappings and a numeric final label do not change the
-  result between servers: `faß.test` is `fass.test`, `ς.test` is `xn--4xa.test`, and `ς.1`
-  is `xn--4xa.1` on both, and zero-width joiners U+200C and U+200D are removed.
+- A Unicode domain is converted to ASCII with IDNA2003 on both servers and reported in
+  that form (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed.
+  Case, composition, the deviation mappings, compatibility expansion, Bidi context and
+  numeric final labels agree: `faß.test` is `fass.test`, `ς.test` is `xn--4xa.test`, `ς.1`
+  is `xn--4xa.1`, and zero-width joiners U+200C and U+200D are removed.
 - `domain is not a valid hostname` means a name that needed IDNA conversion has an empty
   label, a label over 63 characters or a leading/trailing hyphen. It is refused before the
   resolver is asked, and the result echoes the name as typed. A plain ASCII name is still

@@ -25,14 +25,18 @@ entries have been removed. The first version in this repository is `1.0.0`.
   notes stops being checked when the release carries it under a dated heading.
 
 ### Fixed
-- `dns_check` and the record lookups now resolve the IDNA2003 deviation characters to one
-  ASCII name on both servers: Node applies the IDNA2003 mappings (`ß` to `ss`, final sigma
-  `ς` to `σ`, and removal of zero-width joiners U+200C and U+200D) before its UTS#46
-  conversion, matching Python's `idna` codec. Node converts each label on its own, so a
-  numeric final label is not read as an IPv4 address: `faß.test` is `fass.test`, `ς.test`
-  is `xn--4xa.test`, and `ς.1` is `xn--4xa.1` on both. `Tools/test_parity.py` checks these
-  names, including upper-case `ẞ` and `Σ`, both zero-width joiners and numeric final
-  labels, in the strict diff.
+- `dns_check` and the record lookups now use IDNA2003 on both servers. Node replaces its
+  UTS#46 `domainToASCII` conversion with the RFC 3454/Unicode 3.2 mapping, normalization,
+  prohibited-character, Bidi and punycode rules that Python's `idna` codec applies, and
+  converts each label on its own. This closes the IDNA2003/UTS#46 gaps: deviation
+  mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners removed), leading
+  combining marks, format characters such as U+180E and U+2061, Arabic-Indic digit Bidi
+  context, compatibility expansion (including labels split by a mapped dot), Hebrew
+  presentation forms and numeric final labels: `faß.test` is `fass.test` and `ς.1` is
+  `xn--4xa.1` on both. `Tools/test_parity.py` checks these cases and the new Unicode
+  classes in the strict diff, including `\u0301a.test`, `a\u0660b.test` and
+  `a\u2488b.test`. Lowercasing still follows each runtime's Unicode version, so newer
+  cased code points can differ between runtime versions.
 
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to

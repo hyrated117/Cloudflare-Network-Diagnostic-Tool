@@ -1419,7 +1419,11 @@ section and `release/v<version>/release-notes.md` are dated today (UTC), that np
 PyPI do not already hold the target version, that `git status --porcelain` is empty,
 and that `HEAD` is an ancestor of the local `origin/main` ref, so fetch `main` first.
 It is read-only and neither tags nor publishes. It needs network access to both
-registries, unless `--dry-run` is passed to skip the npm and PyPI checks.
+registries, unless `--dry-run` is passed to skip the npm and PyPI checks. When the
+version is not published but the package itself does not exist on its registry, the
+gate prints a `warning:` line and still passes: npm trusted publishing cannot create
+a new npm package, so the first npm publish needs a token or a manual publish, and
+PyPI needs a pending trusted publisher or a first publish with a token.
 
 A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
 repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it

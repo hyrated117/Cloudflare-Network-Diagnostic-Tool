@@ -9,7 +9,8 @@ Before `v<VERSION>` is tagged, this command checks:
 - dates: the newest `CHANGELOG.md` section and
   `release/v<VERSION>/release-notes.md` are dated today (UTC) and agree,
 - registries: the npm and PyPI package version is not published yet, so the tag's
-  release run can publish it,
+  release run can publish it, with a warning when a package is not on its registry
+  yet, because npm trusted publishing cannot create a new npm package,
 - clean tree: `git status --porcelain` is empty,
 - commit on main: `HEAD` is an ancestor of the local `origin/main` ref, so a commit
   that was never pushed, or one on a side branch, fails before it is tagged.
@@ -43,6 +44,8 @@ RELEASE_DATE = re.compile(
 )
 NPM_API = "https://registry.npmjs.org/{name}/{version}"
 PYPI_API = "https://pypi.org/pypi/{name}/{version}/json"
+NPM_PACKAGE_API = "https://registry.npmjs.org/{name}"
+PYPI_PACKAGE_API = "https://pypi.org/pypi/{name}/json"
 REQUEST_TIMEOUT = 30
 LOCAL_CHECKS = (
     ("local checks", "Tools/run-tests.py"),
@@ -60,8 +63,8 @@ class RegistryError(Exception):
 
 
 # qlty-ignore(bandit:B310): both registry URLs are fixed HTTPS endpoints.
-def fetch_version(url, timeout=REQUEST_TIMEOUT):
-    """Return when the version endpoint exists; raise NotPublished on 404."""
+def fetch_registry(url, timeout=REQUEST_TIMEOUT):
+    """Return when the registry URL exists; raise NotPublished on 404."""
     request = urllib.request.Request(
         url, headers={"User-Agent": "check-release-readiness"}
     )
@@ -225,10 +228,25 @@ def read_pypi_name(root):
     return name.group(1).strip(), None
 
 
+def missing_package_warning(label, name):
+    """Return the warning for a package its registry does not have yet."""
+    if label == "npm":
+        return (
+            f"registry check: npm package {name} does not exist yet; trusted "
+            "publishing cannot create a new npm package, so the first publish needs "
+            "a token or a manual publish"
+        )
+    return (
+        f"registry check: PyPI project {name} does not exist yet; trusted publishing "
+        "needs a pending publisher or a first publish with a token"
+    )
+
+
 def registry_checks(root, version, fetch):
-    """Return (problems, ok messages) for the npm and PyPI target versions."""
+    """Return (problems, ok messages, warnings) for the npm and PyPI packages."""
     problems = []
     messages = []
+    warnings = []
     npm_name, problem = read_npm_name(root)
     if problem:
         problems.append(problem)
@@ -241,23 +259,33 @@ def registry_checks(root, version, fetch):
         entries.append(
             (
                 "npm",
+                npm_name,
                 f"{npm_name}@{version}",
                 NPM_API.format(name=npm_name, version=version),
+                NPM_PACKAGE_API.format(name=npm_name),
             )
         )
     if pypi_name:
         entries.append(
             (
                 "PyPI",
+                pypi_name,
                 f"{pypi_name}=={version}",
                 PYPI_API.format(name=pypi_name, version=version),
+                PYPI_PACKAGE_API.format(name=pypi_name),
             )
         )
-    for label, shown, url in entries:
+    for label, name, shown, url, package_url in entries:
         try:
             fetch(url)
         except NotPublished:
             messages.append(f"ok registry check: {label} {shown} is not published")
+            try:
+                fetch(package_url)
+            except NotPublished:
+                warnings.append(missing_package_warning(label, name))
+            except RegistryError as error:
+                problems.append(f"registry check: {label}: {error}")
         except RegistryError as error:
             problems.append(f"registry check: {label}: {error}")
         else:
@@ -265,7 +293,7 @@ def registry_checks(root, version, fetch):
                 f"registry check: {label} {shown} is already published at {url}; "
                 "bump VERSION or remove that package version"
             )
-    return problems, messages
+    return problems, messages, warnings
 
 
 def run_git(root, *args):
@@ -375,7 +403,7 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
     if run is None:
         run = run_local
     if fetch is None:
-        fetch = fetch_version
+        fetch = fetch_registry
 
     problems = []
     version, problem = read_version(root)
@@ -402,9 +430,13 @@ def main(argv=None, root=ROOT, today=None, run=None, fetch=None):
     elif version is None:
         print("skip registry checks: VERSION is not usable")
     else:
-        registry_problems, messages = registry_checks(root, version, fetch)
+        registry_problems, messages, warnings = registry_checks(
+            root, version, fetch
+        )
         for message in messages:
             print(message)
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
         problems += registry_problems
 
     print("== clean-tree check ==")

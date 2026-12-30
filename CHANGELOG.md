@@ -14,6 +14,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `Tools/check-release-readiness.py` now warns, without failing, when the npm package or
+  PyPI project does not exist on its registry yet. npm trusted publishing cannot create
+  a new npm package, so the first publish needs a token or a manual publish; PyPI needs
+  a pending trusted publisher or a first publish with a token.
 - `Tools/check-counts.py` checks the sentences that count the five key sets and the seven
   shared workflow concurrency groups, so adding a key set or a shared group fails until
   the prose is updated. It reads `.yml` and `.yaml` workflow files and counts a concurrency

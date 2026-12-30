@@ -34,6 +34,8 @@ SPEC.loader.exec_module(checker)
 TODAY = date(2026, 12, 27)
 NPM_URL = "https://registry.npmjs.org/cloudflare-network-diagnostic-tool-server/1.1.1"
 PYPI_URL = "https://pypi.org/pypi/cloudflare-network-diagnostic-tool/1.1.1/json"
+NPM_PACKAGE_URL = "https://registry.npmjs.org/cloudflare-network-diagnostic-tool-server"
+PYPI_PACKAGE_URL = "https://pypi.org/pypi/cloudflare-network-diagnostic-tool/json"
 RUN_CHECKS = (
     "Tools/run-tests.py",
     "Tools/check-version.py",
@@ -127,7 +129,10 @@ class Run:
 class Fetch:
     def __init__(self):
         self.calls = []
-        self.answers = {}
+        self.answers = {
+            NPM_PACKAGE_URL: {"name": "cloudflare-network-diagnostic-tool-server"},
+            PYPI_PACKAGE_URL: {"info": {"name": "cloudflare-network-diagnostic-tool"}},
+        }
 
     def __call__(self, url):
         self.calls.append(url)
@@ -136,7 +141,7 @@ class Fetch:
             raise answer
         if answer is not None:
             return answer
-        raise checker.NotPublished(url)
+        raise checker.RegistryNotFound(url)
 
 
 class CheckReadiness(unittest.TestCase):
@@ -177,7 +182,11 @@ class CheckReadiness(unittest.TestCase):
         self.assertTrue(
             all(root == self.repo.root for _command, root in self.run.calls)
         )
-        self.assertEqual(self.fetch.calls, [NPM_URL, PYPI_URL])
+        self.assertEqual(
+            self.fetch.calls,
+            [NPM_URL, NPM_PACKAGE_URL, PYPI_URL, PYPI_PACKAGE_URL],
+        )
+        self.assertNotIn("warning:", err)
         self.assertIn("ok clean-tree check: working tree is clean", out)
 
     def test_dry_run_skips_registry_checks(self):
@@ -206,7 +215,10 @@ class CheckReadiness(unittest.TestCase):
                 )
                 self.assertIn("do not tag", err)
                 self.assertEqual(len(run.calls), len(RUN_CHECKS))
-                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+                self.assertEqual(
+                    fetch.calls,
+                    [NPM_URL, NPM_PACKAGE_URL, PYPI_URL, PYPI_PACKAGE_URL],
+                )
                 self.assertIn("ok clean-tree check: working tree is clean", out)
 
     def test_changelog_and_notes_dates_must_be_today(self):
@@ -271,7 +283,11 @@ class CheckReadiness(unittest.TestCase):
         self.assertIn("has no **Release date:** YYYY-MM-DD line", err)
 
     def test_published_registry_version_fails(self):
-        for url, label in ((NPM_URL, "npm"), (PYPI_URL, "PyPI")):
+        cases = (
+            (NPM_URL, "npm", [NPM_URL, PYPI_URL, PYPI_PACKAGE_URL]),
+            (PYPI_URL, "PyPI", [NPM_URL, NPM_PACKAGE_URL, PYPI_URL]),
+        )
+        for url, label, expected_calls in cases:
             with self.subTest(label=label):
                 fetch = Fetch()
                 fetch.answers[url] = {"version": "1.1.1"}
@@ -279,17 +295,57 @@ class CheckReadiness(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(f"registry check: {label}", err)
                 self.assertIn("already published", err)
-                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+                self.assertEqual(fetch.calls, expected_calls)
 
     def test_registry_error_fails_without_hiding_the_other_registry(self):
-        for url, label in ((NPM_URL, "npm"), (PYPI_URL, "PyPI")):
+        cases = (
+            (NPM_URL, "npm", [NPM_URL, PYPI_URL, PYPI_PACKAGE_URL]),
+            (PYPI_URL, "PyPI", [NPM_URL, NPM_PACKAGE_URL, PYPI_URL]),
+        )
+        for url, label, expected_calls in cases:
             with self.subTest(label=label):
                 fetch = Fetch()
                 fetch.answers[url] = checker.RegistryError("HTTP 503 for test")
                 code, _, err = self.check(fetch=fetch)
                 self.assertEqual(code, 1)
                 self.assertIn(f"registry check: {label}: HTTP 503 for test", err)
-                self.assertEqual(fetch.calls, [NPM_URL, PYPI_URL])
+                self.assertEqual(fetch.calls, expected_calls)
+
+    def test_missing_registry_package_warns_without_failing(self):
+        cases = (
+            (
+                NPM_PACKAGE_URL,
+                "npm package cloudflare-network-diagnostic-tool-server",
+                "trusted publishing cannot create a new npm package",
+            ),
+            (
+                PYPI_PACKAGE_URL,
+                "PyPI project cloudflare-network-diagnostic-tool",
+                "pending publisher or a first publish with a token",
+            ),
+        )
+        for url, expected, reason in cases:
+            with self.subTest(url=url):
+                fetch = Fetch()
+                fetch.answers[url] = checker.RegistryNotFound(url)
+                code, out, err = self.check(fetch=fetch)
+                self.assertEqual(code, 0, err)
+                self.assertIn(
+                    f"warning: registry check: {expected} does not exist yet", err
+                )
+                self.assertIn(reason, err)
+                self.assertIn("ok release readiness for v1.1.1", out)
+                self.assertEqual(
+                    fetch.calls,
+                    [NPM_URL, NPM_PACKAGE_URL, PYPI_URL, PYPI_PACKAGE_URL],
+                )
+
+    def test_package_existence_read_error_fails(self):
+        fetch = Fetch()
+        fetch.answers[NPM_PACKAGE_URL] = checker.RegistryError("HTTP 503 for test")
+        code, _, err = self.check(fetch=fetch)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: registry check: npm: HTTP 503 for test", err)
 
     def test_unpushed_commit_fails(self):
         self.repo.write("notes.txt", "not pushed\n")
@@ -389,7 +445,7 @@ class CheckReadiness(unittest.TestCase):
             "npm: could not read server/package.json",
             err,
         )
-        self.assertEqual(self.fetch.calls, [PYPI_URL])
+        self.assertEqual(self.fetch.calls, [PYPI_URL, PYPI_PACKAGE_URL])
 
     def test_arguments_are_rejected(self):
         code, _, err = self.check(argv=["--tag"])

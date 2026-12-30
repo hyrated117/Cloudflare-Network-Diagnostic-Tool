@@ -7,7 +7,6 @@ environment, and check that the installed server answers `initialize` and `tools
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,12 +78,7 @@ def handshake(command):
 
 
 def build_python(outdir):
-    try:
-        code, out, err = run([sys.executable, "-m", "build", "--outdir", outdir], cwd=ROOT)
-    finally:
-        # setuptools writes metadata beside the source; remove it so the tree stays clean.
-        for generated in (ROOT / "server").glob("*.egg-info"):
-            shutil.rmtree(generated, ignore_errors=True)
+    code, out, err = run([sys.executable, "-m", "build", "--outdir", outdir], cwd=ROOT)
     if code != 0:
         fail(f"python -m build failed: {(err or out).strip()[:400]}")
     wheels = sorted(outdir.glob("*.whl"))

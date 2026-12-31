@@ -299,7 +299,12 @@ const requestDoh = (url, fixture, signal, handshake = null) => new Promise((reso
     autoSelectFamily: true,
   }, resolve);
   request.on('socket', (socket) => {
-    if (handshake?.active) {
+    if (handshake) {
+      // The TLS handshake starts only after the TCP connect: a dial that fails never
+      // reaches `connect`, so its error is not inside the handshake grace window.
+      socket.once('connect', () => {
+        handshake.active = true;
+      });
       socket.once('secureConnect', () => {
         handshake.active = false;
       });
@@ -792,7 +797,8 @@ class DiagnosticServer {
     // redirect the server at a private target; Python does the same.
     const signal = AbortSignal.timeout(timeoutMs);
     const deadline = Date.now() + timeoutMs;
-    const handshake = { active: url.protocol === 'https:' };
+    // Only an HTTPS request has a TLS handshake to grace; `active` turns on at TCP connect.
+    const handshake = url.protocol === 'https:' ? { active: false } : null;
     let response;
     try {
       response = await requestDoh(url, fixture, signal, handshake);

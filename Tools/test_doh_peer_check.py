@@ -29,7 +29,12 @@ before the request is written. What this file pins:
   the handshake is not called a timeout, and a body cut short or finished before the
   deadline is not called a timeout;
 - a connect that succeeds through `wrap_socket` clears `tls_handshake`, so a later error
-  near the deadline is `Request failed`, not the timeout message;
+  near the deadline is `Request failed`, not the timeout message; a connect whose
+  `wrap_socket` fails records `handshake_failed`, and the handler still grants the grace;
+- the Node server clears its handshake state at `secureConnect`, so a post-handshake error
+  near the deadline is `Request failed`, not the timeout message, and a dial that never
+  reaches TCP `connect` is not inside the handshake grace;
+- the Node and Python handshake grace constants name the same half second;
 - a real loopback TLS listener that accepts TCP and stays silent is cut at the deadline
   with the same timeout message, so the handshake timeout path itself is exercised and
   not only a fake connection raising `ssl.SSLError`.
@@ -224,6 +229,57 @@ class DelayedClose:
             time.sleep(self.delay)
         finally:
             connection.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exception):
+        self.thread.join(max(5, self.delay + 2))
+        self.server.close()
+
+
+class TlsDelayedClose:
+    """Complete a TLS handshake, read one request, then close after a delay."""
+
+    def __init__(self, delay):
+        self.delay = delay
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(TLS_CERT), str(TLS_KEY))
+        self.context = context
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.server.settimeout(5)
+        self.port = self.server.getsockname()[1]
+        self.handshaken = 0
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        try:
+            connection, _ = self.server.accept()
+        except OSError:
+            return
+        tls = None
+        try:
+            connection.settimeout(5)
+            try:
+                tls = self.context.wrap_socket(connection, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            self.handshaken += 1
+            tls.settimeout(2)
+            try:
+                tls.recv(4096)
+            except OSError:
+                pass
+            time.sleep(self.delay)
+        finally:
+            if tls is not None:
+                tls.close()
+            else:
+                connection.close()
 
     def __enter__(self):
         self.thread.start()
@@ -914,6 +970,69 @@ def check_post_handshake_reset(module, port):
     )
 
 
+def check_handshake_failed_grace(module, port):
+    """A failed wrap_socket records handshake_failed, and the handler still grants grace.
+
+    `CheckedHTTPSConnection.connect` clears `tls_handshake` and sets `handshake_failed`
+    when `wrap_socket` raises. The handler must read that flag, or a handshake error
+    inside the grace window is reported as `Request failed`.
+    """
+    inside = module.DOH_DEADLINE_GRACE_SECONDS - 0.1
+    outside = module.DOH_DEADLINE_GRACE_SECONDS + 0.1
+    for offset, expected, when in (
+        (inside, module.doh_timeout_message(), "inside the grace window"),
+        (outside, module.DOH_REQUEST_FAILED_MESSAGE, "outside the grace window"),
+    ):
+        seen = {}
+
+        class FailingContext:
+            verify_mode = ssl.CERT_NONE
+            check_hostname = False
+
+            def wrap_socket(self, sock, server_hostname=None):
+                connection = seen["connection"]
+                if connection.guard is not None:
+                    connection.guard.expires = time.monotonic() + offset
+                raise ssl.SSLError("handshake failed")
+
+        class StubConnection(module.CheckedHTTPSConnection):
+            def __init__(self, host, port, timeout=None):
+                super().__init__(host, port, timeout=timeout, context=FailingContext())
+                seen["connection"] = self
+
+        original = module.CheckedHTTPSConnection
+        module.CheckedHTTPSConnection = StubConnection
+        try:
+            with with_origin(f"https://127.0.0.1:{port}"):
+                _elapsed, error, result = timed(module, f"https://127.0.0.1:{port}/host")
+        finally:
+            module.CheckedHTTPSConnection = original
+        connection = seen.get("connection")
+        expect(
+            error is None,
+            f"a handshake_failed error {when} is a tool result, not an exception",
+            repr(error),
+        )
+        result = result or {}
+        expect(
+            result.get("status") == "error",
+            f"a handshake_failed error {when} is an error result",
+            json.dumps(result)[:200],
+        )
+        expect(
+            result.get("error") == expected,
+            f"a handshake_failed error {when} reports the expected message",
+            repr(result.get("error")),
+        )
+        expect(
+            getattr(connection, "tls_handshake", None) is False
+            and getattr(connection, "handshake_failed", None) is True,
+            f"a failed wrap_socket {when} leaves handshake_failed set and tls_handshake clear",
+            f"tls_handshake={getattr(connection, 'tls_handshake', None)!r}, "
+            f"handshake_failed={getattr(connection, 'handshake_failed', None)!r}",
+        )
+
+
 def check_handshake_reset_pinned(module, port):
     """The reset of tls_handshake is pinned in source, so a future edit cannot drop it.
 
@@ -1078,6 +1197,144 @@ def check_node_handshake_grace(module):
             f"the Node server reports a TLS handshake error {when} as expected",
             json.dumps(answer)[:200],
         )
+
+
+def check_grace_constants_match(module):
+    """The Node and Python handshake grace constants name the same half second."""
+    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
+    expect(
+        grace_ms is not None,
+        "the Node server names its handshake grace constant",
+        f"DOH_DEADLINE_GRACE_MS={grace_ms!r}",
+    )
+    expect(
+        grace_ms is not None and grace_ms == round(module.DOH_DEADLINE_GRACE_SECONDS * 1000),
+        "the Node and Python handshake grace constants match",
+        f"Node {grace_ms!r} ms, Python {module.DOH_DEADLINE_GRACE_SECONDS!r} s",
+    )
+
+
+def check_node_post_handshake_error(module):
+    """A Node post-handshake error inside the grace window is not called a timeout.
+
+    The TLS listener completes the handshake, reads the request and closes while the
+    request waits for a response, inside the handshake grace window. `secureConnect`
+    must clear the handshake state, so the answer is `Request failed`.
+    """
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node post-handshake error case", "node was not found")
+        return
+    timeout_ms = node_constant("DOH_TIMEOUT_MS")
+    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
+    if timeout_ms is None or grace_ms is None:
+        expect(
+            False,
+            "the Node server names its deadline and handshake grace constants",
+            f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
+        )
+        return
+    delay = (timeout_ms - grace_ms / 2) / 1000
+    with TlsDelayedClose(delay) as listener:
+        origin = f"https://127.0.0.1:{listener.port}"
+        env = dict(
+            os.environ,
+            CNDT_ENV="test",
+            CNDT_DOH_TEST_ORIGIN=origin,
+            NODE_EXTRA_CA_CERTS=str(TLS_CERT),
+        )
+        env.pop("CNDT_DEBUG", None)
+        answer, _ = node_doh(node, env, "node-post-handshake", f"{origin}/host")
+    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    expect(
+        listener.handshaken == 1,
+        "the Node TLS fixture completes the handshake before the post-handshake error",
+        f"{listener.handshaken} handshakes",
+    )
+    expect(
+        result.get("status") == "error",
+        "a Node post-handshake error near the deadline is an error result",
+        json.dumps(answer)[:200],
+    )
+    expect(
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "the Node server does not call a post-handshake error near the deadline a timeout",
+        json.dumps(answer)[:200],
+    )
+
+
+NODE_CONNECT_DELAY_STUB = """\
+'use strict';
+const dns = require('node:dns');
+const DELAY_MS = %d;
+
+// The request's pre-flight read answers loopback at once; only the dial waits.
+dns.promises.lookup = async (hostname, options) => {
+  const answer = { address: '127.0.0.1', family: 4 };
+  return options && options.all ? [answer] : answer;
+};
+
+dns.lookup = (hostname, options, callback) => {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  setTimeout(() => {
+    const answers = [{ address: '127.0.0.1', family: 4 }];
+    callback(null, options && options.all ? answers : answers[0].address, 4);
+  }, DELAY_MS);
+};
+"""
+
+
+def check_node_connect_error_not_grace(module):
+    """A Node dial error before TCP connect is not inside the handshake grace window.
+
+    The dial-time lookup waits until inside the grace window, then TCP connect to a
+    closed loopback port fails with ECONNREFUSED. The TLS handshake never starts, so the
+    answer must be `Request failed`, not the timeout message.
+    """
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node connect error case", "node was not found")
+        return
+    timeout_ms = node_constant("DOH_TIMEOUT_MS")
+    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
+    if timeout_ms is None or grace_ms is None:
+        expect(
+            False,
+            "the Node server names its deadline and handshake grace constants",
+            f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
+        )
+        return
+    closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    closed.bind(("127.0.0.1", 0))
+    try:
+        port = closed.getsockname()[1]
+        origin = f"https://refused.test:{port}"
+        delay_ms = timeout_ms - round(grace_ms / 2)
+        with tempfile.TemporaryDirectory() as temporary:
+            stub_path = Path(temporary) / "node-connect-delay.cjs"
+            stub_path.write_text(NODE_CONNECT_DELAY_STUB % delay_ms, encoding="utf-8")
+            env = dict(os.environ, CNDT_ENV="test", CNDT_DOH_TEST_ORIGIN=origin)
+            env.pop("CNDT_DEBUG", None)
+            env["NODE_OPTIONS"] = " ".join(
+                filter(None, (env.get("NODE_OPTIONS"), f'--require "{stub_path.as_posix()}"'))
+            )
+            answer, _ = node_doh(node, env, "node-connect-refused", f"{origin}/host")
+    finally:
+        closed.close()
+    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    expect(
+        result.get("status") == "error",
+        "a Node connect error before the handshake is an error result",
+        json.dumps(answer)[:200],
+    )
+    expect(
+        result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
+        "a Node connect error before the handshake is not called a timeout",
+        json.dumps(answer)[:200],
+    )
 
 
 def check_grace_debug_line(module, port):
@@ -1320,10 +1577,14 @@ def main():
         check_complete_body_deadline(module, port)
         check_post_handshake_error_deadline(module, port)
         check_post_handshake_reset(module, port)
+        check_handshake_failed_grace(module, port)
         check_handshake_reset_pinned(module, port)
         check_wrap_socket_failure_cleanup(module)
         check_real_tls_handshake_reset(module)
         check_node_handshake_grace(module)
+        check_grace_constants_match(module)
+        check_node_post_handshake_error(module)
+        check_node_connect_error_not_grace(module)
         check_grace_debug_line(module, port)
         check_release_notes_doh_wording()
         check_doh_test_origin_requires_test_env(module, port, fixture)

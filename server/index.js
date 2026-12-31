@@ -300,11 +300,6 @@ const requestDoh = (url, fixture, signal, handshake = null) => new Promise((reso
   }, resolve);
   request.on('socket', (socket) => {
     if (handshake) {
-      // The TLS handshake starts only after the TCP connect: a dial that fails never
-      // reaches `connect`, so its error is not inside the handshake grace window.
-      socket.once('connect', () => {
-        handshake.active = true;
-      });
       socket.once('secureConnect', () => {
         handshake.active = false;
       });
@@ -315,7 +310,11 @@ const requestDoh = (url, fixture, signal, handshake = null) => new Promise((reso
         // Refuse the address that answered, before Node flushes the request to it.
         socket.destroy();
         reject(new BlockedDoHTarget(DOH_BLOCKED_MESSAGE));
+        return;
       }
+      // The TLS handshake starts only after the TCP connect: a failed dial never reaches
+      // this point, so its error is not inside the handshake grace window.
+      if (handshake) handshake.active = true;
     });
   });
   request.on('upgrade', (response, socket) => {

@@ -264,10 +264,7 @@ class TlsDelayedClose:
         tls = None
         try:
             connection.settimeout(5)
-            try:
-                tls = self.context.wrap_socket(connection, server_side=True)
-            except (ssl.SSLError, OSError):
-                return
+            tls = self.context.wrap_socket(connection, server_side=True)
             self.handshaken += 1
             tls.settimeout(2)
             try:
@@ -275,11 +272,10 @@ class TlsDelayedClose:
             except OSError:
                 pass
             time.sleep(self.delay)
+        except (ssl.SSLError, OSError):
+            pass
         finally:
-            if tls is not None:
-                tls.close()
-            else:
-                connection.close()
+            (tls or connection).close()
 
     def __enter__(self):
         self.thread.start()
@@ -1164,21 +1160,35 @@ def node_constant(name):
     return int(match.group(1)) if match else None
 
 
-def check_node_handshake_grace(module):
-    """The Node server applies the same handshake grace as Python on TLS errors."""
+def node_grace_settings(case):
+    """The node executable and both deadline constants, or None when a check failed."""
     node = shutil.which("node")
     if node is None:
-        expect(False, "node is on PATH for the Node handshake grace case", "node was not found")
-        return
+        expect(False, f"node is on PATH for the {case}", "node was not found")
+        return None
     timeout_ms = node_constant("DOH_TIMEOUT_MS")
     grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
-    expect(
-        timeout_ms is not None and grace_ms is not None,
-        "the Node server names its deadline and handshake grace constants",
-        f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
-    )
     if timeout_ms is None or grace_ms is None:
+        expect(
+            False,
+            f"the Node server names its deadline and handshake grace constants for the {case}",
+            f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
+        )
+        return None
+    return node, timeout_ms, grace_ms
+
+
+def node_doh_result(answer):
+    """The structured tool result in one Node `doh_test` answer, or an empty dict."""
+    return ((answer or {}).get("result") or {}).get("structuredContent") or {}
+
+
+def check_node_handshake_grace(module):
+    """The Node server applies the same handshake grace as Python on TLS errors."""
+    settings = node_grace_settings("Node handshake grace case")
+    if settings is None:
         return
+    node, timeout_ms, grace_ms = settings
     inside = (timeout_ms - grace_ms / 2) / 1000
     outside = min(1.0, timeout_ms / 1000 / 2)
     timeout_message = f"DoH request exceeded {timeout_ms / 1000:g} seconds"
@@ -1191,7 +1201,7 @@ def check_node_handshake_grace(module):
             env = dict(os.environ, CNDT_ENV="test", CNDT_DOH_TEST_ORIGIN=origin)
             env.pop("CNDT_DEBUG", None)
             answer, _ = node_doh(node, env, f"node-grace-{when.split()[0]}", f"{origin}/host")
-        result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+        result = node_doh_result(answer)
         expect(
             result.get("error") == expected,
             f"the Node server reports a TLS handshake error {when} as expected",
@@ -1203,14 +1213,9 @@ def check_grace_constants_match(module):
     """The Node and Python handshake grace constants name the same half second."""
     grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
     expect(
-        grace_ms is not None,
-        "the Node server names its handshake grace constant",
-        f"DOH_DEADLINE_GRACE_MS={grace_ms!r}",
-    )
-    expect(
         grace_ms is not None and grace_ms == round(module.DOH_DEADLINE_GRACE_SECONDS * 1000),
         "the Node and Python handshake grace constants match",
-        f"Node {grace_ms!r} ms, Python {module.DOH_DEADLINE_GRACE_SECONDS!r} s",
+        f"Node DOH_DEADLINE_GRACE_MS={grace_ms!r}, Python DOH_DEADLINE_GRACE_SECONDS={module.DOH_DEADLINE_GRACE_SECONDS!r}",
     )
 
 
@@ -1221,19 +1226,10 @@ def check_node_post_handshake_error(module):
     request waits for a response, inside the handshake grace window. `secureConnect`
     must clear the handshake state, so the answer is `Request failed`.
     """
-    node = shutil.which("node")
-    if node is None:
-        expect(False, "node is on PATH for the Node post-handshake error case", "node was not found")
+    settings = node_grace_settings("Node post-handshake error case")
+    if settings is None:
         return
-    timeout_ms = node_constant("DOH_TIMEOUT_MS")
-    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
-    if timeout_ms is None or grace_ms is None:
-        expect(
-            False,
-            "the Node server names its deadline and handshake grace constants",
-            f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
-        )
-        return
+    node, timeout_ms, grace_ms = settings
     delay = (timeout_ms - grace_ms / 2) / 1000
     with TlsDelayedClose(delay) as listener:
         origin = f"https://127.0.0.1:{listener.port}"
@@ -1245,7 +1241,7 @@ def check_node_post_handshake_error(module):
         )
         env.pop("CNDT_DEBUG", None)
         answer, _ = node_doh(node, env, "node-post-handshake", f"{origin}/host")
-    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    result = node_doh_result(answer)
     expect(
         listener.handshaken == 1,
         "the Node TLS fixture completes the handshake before the post-handshake error",
@@ -1294,19 +1290,10 @@ def check_node_connect_error_not_grace(module):
     closed loopback port fails with ECONNREFUSED. The TLS handshake never starts, so the
     answer must be `Request failed`, not the timeout message.
     """
-    node = shutil.which("node")
-    if node is None:
-        expect(False, "node is on PATH for the Node connect error case", "node was not found")
+    settings = node_grace_settings("Node connect error case")
+    if settings is None:
         return
-    timeout_ms = node_constant("DOH_TIMEOUT_MS")
-    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
-    if timeout_ms is None or grace_ms is None:
-        expect(
-            False,
-            "the Node server names its deadline and handshake grace constants",
-            f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
-        )
-        return
+    node, timeout_ms, grace_ms = settings
     closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     closed.bind(("127.0.0.1", 0))
     try:
@@ -1324,7 +1311,7 @@ def check_node_connect_error_not_grace(module):
             answer, _ = node_doh(node, env, "node-connect-refused", f"{origin}/host")
     finally:
         closed.close()
-    result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+    result = node_doh_result(answer)
     expect(
         result.get("status") == "error",
         "a Node connect error before the handshake is an error result",

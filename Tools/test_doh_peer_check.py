@@ -775,7 +775,8 @@ def check_post_handshake_error_deadline(module, port):
 
 
 def check_post_handshake_reset(module, port):
-    """A real successful handshake clears tls_handshake, so a later error is not a timeout.
+    """A connect that succeeds through wrap_socket clears tls_handshake,
+    so a later error is not a timeout.
 
     The fake connection in `check_post_handshake_error_deadline` has no `tls_handshake`
     attribute, so it cannot catch a missing reset. This check runs the real
@@ -835,6 +836,28 @@ def check_post_handshake_reset(module, port):
         getattr(seen.get("connection"), "tls_handshake", None) is False,
         "a successful handshake resets tls_handshake to False",
         repr(getattr(seen.get("connection"), "tls_handshake", None)),
+    )
+
+
+def check_handshake_reset_pinned(module, port):
+    """The reset of tls_handshake is pinned in source, so a future edit cannot drop it.
+
+    Removing either assignment makes `check_post_handshake_reset` pass for the wrong
+    reason or skip the reset, which the behavioural test above cannot see on its own.
+    This check reads `server/index.py` and fails when either line is gone.
+    """
+    import pathlib
+    source = pathlib.Path(__file__).resolve().parent.parent / "server" / "index.py"
+    text = source.read_text(encoding="utf-8")
+    expect(
+        "self.tls_handshake = True" in text,
+        "CheckedHTTPSConnection sets tls_handshake before the handshake",
+        "missing `self.tls_handshake = True`",
+    )
+    expect(
+        "self.tls_handshake = False" in text,
+        "CheckedHTTPSConnection resets tls_handshake after the handshake",
+        "missing `self.tls_handshake = False`",
     )
 
 
@@ -1009,6 +1032,7 @@ def main():
         check_complete_body_deadline(module, port)
         check_post_handshake_error_deadline(module, port)
         check_post_handshake_reset(module, port)
+        check_handshake_reset_pinned(module, port)
         check_doh_test_origin_requires_test_env(module, port, fixture)
         check_doh_test_origin_allowed_in_test_env(module, port, fixture)
         check_node_test_origin_gate(module, port, fixture)

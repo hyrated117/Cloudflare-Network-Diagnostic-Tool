@@ -86,12 +86,17 @@ require a macOS verification run.
   the verdicts of other releases when one read fails, and redacts credentials from API
   error bodies. `Tools/check-workflows.py` pins the `run-name`, both verification job
   names and the macOS run name.
-- **Windows DoH timeouts report the timeout message.** `doh_test` now reports
-  `DoH request exceeded 5 seconds` when a Windows TLS handshake raises another error type
-  within half a second of the deadline, before the Python deadline timer fires. The grace
-  period covers only the TLS handshake; an error after the handshake is `Request failed`
-  unless the deadline has passed, and a body cut after the deadline reports the timeout.
-  The Windows CI job runs `Tools/test_doh_peer_check.py`.
+- **DoH timeouts report the timeout message.** `doh_test` now reports
+  `DoH request exceeded 5 seconds` when a TLS handshake raises another error type, such
+  as `ssl.SSLError` or `OSError`, within half a second of the deadline, before the
+  Python deadline timer fires. The grace applies on every platform and covers only the
+  TLS handshake; an error after the handshake is `Request failed` unless the deadline has
+  passed, and a body cut after the deadline reports the timeout.
+  `Tools/test_doh_peer_check.py`
+  pins the handshake error inside and outside the grace window, a post-handshake error near
+  the deadline, a connect that succeeds through `wrap_socket` and resets `tls_handshake`,
+  the body deadline cases and a real loopback TLS listener that stays silent until the
+  deadline, and the Windows CI job runs that file.
 - **Capped audit issue bodies keep the finding.** `Tools/cap-issue-body.sh` keeps the
   first lines while they fit 20,000 bytes, always keeps the last ten lines, and cuts a
   long line to its first 400 bytes and last 100 around ` [...] `. A finding past the first

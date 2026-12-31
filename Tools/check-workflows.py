@@ -652,6 +652,12 @@ VERIFY_ORDER_ENV = {
 VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
 VERIFY_ASSETS_OUTPUT = "${{ steps.verified_assets.outputs.id }}"
 VERIFY_REPORT_GROUP = "verify-release-report-${{ github.event.release.tag_name || inputs.tag }}"
+# Phase 3 of moving the report job into Tools/report_job.py: a non-blocking
+# `report-python` job runs the same inputs through the module in `--shadow` mode beside
+# the shell reporter, so a drill can compare the two without changing an issue. The shell
+# job stays the source of truth, so the report must not wait on this job, and the job must
+# stay non-blocking, read-only and shadow-only.
+VERIFY_SHADOW_JOB = "report-python"
 VERIFY_ASSET_ENV = {
     "VERIFY_ASSETS": "${{ needs.verify.outputs.verified_assets }}",
     "VERIFY_WINDOWS_ASSETS": "${{ needs.verify-windows.outputs.verified_assets }}",
@@ -3486,6 +3492,14 @@ def check_verify_report(label, data):
     on its `success()` branch, closing an issue instead of filing one; and a reporter that
     never asks the input — or asks it after the wording it prints for a real failure —
     files a drilled run as a failed verification, a false accusation where people read it.
+
+    Phase 3 of the Python report rewrite adds a `report-python` job that runs the same
+    inputs through the module in `--shadow` mode beside the shell reporter, so a drill can
+    compare the two while the shell stays the source of truth. It is not a verification
+    job the report waits on, but it must stay `continue-on-error`, read-only, wait on both
+    verifications, run under `if: always()`, and call the module with `--shadow`: without
+    those, the comparison could block the run, write issues, skip a failed verification or
+    compare nothing.
     """
     if not isinstance(data, dict):
         return fail(f"{label} is missing")
@@ -3556,7 +3570,61 @@ def check_verify_report(label, data):
         waited = list(needs)
     else:
         waited = []
-    missing = [other for other in jobs if other != name and other not in waited]
+    shadow = jobs.get(VERIFY_SHADOW_JOB)
+    if shadow is not None:
+        if not isinstance(shadow, dict):
+            return fail(f"{label}: job {VERIFY_SHADOW_JOB!r} is not a mapping")
+        if shadow.get("continue-on-error") is not True:
+            return fail(
+                f"{label}: job {VERIFY_SHADOW_JOB!r} is the comparison run beside the "
+                "shell reporter, so it must set `continue-on-error: true`; without it "
+                "a difference in the shadow can fail the verification the shell "
+                "reporter already handled"
+            )
+        shadow_permissions = shadow.get("permissions")
+        if (
+            not isinstance(shadow_permissions, dict)
+            or shadow_permissions.get("issues") != "read"
+            or any(value == "write" for value in shadow_permissions.values())
+        ):
+            return fail(
+                f"{label}: job {VERIFY_SHADOW_JOB!r} must grant `issues: read` and no "
+                "write permission, so the shadow comparison cannot change the issues "
+                "it compares"
+            )
+        shadow_needs = shadow.get("needs")
+        if isinstance(shadow_needs, str):
+            shadow_needs = [shadow_needs]
+        if not isinstance(shadow_needs, (list, tuple)) or any(
+            needed not in shadow_needs for needed in VERIFY_RELEASE_JOBS
+        ):
+            return fail(
+                f"{label}: job {VERIFY_SHADOW_JOB!r} must wait on both verification "
+                "jobs so it compares the same inputs the shell reporter gets"
+            )
+        if "always()" not in str(shadow.get("if") or ""):
+            return fail(
+                f"{label}: job {VERIFY_SHADOW_JOB!r} must run under `if: always()` so a "
+                "failed verification, the case the comparison exists for, still "
+                "reaches the shadow run"
+            )
+        shadow_runs = [
+            str(step.get("run") or "")
+            for step in shadow.get("steps") or ()
+            if isinstance(step, dict)
+            and "Tools/report_job.py" in str(step.get("run") or "")
+        ]
+        if not shadow_runs or any("--shadow" not in run for run in shadow_runs):
+            return fail(
+                f"{label}: job {VERIFY_SHADOW_JOB!r} must run Tools/report_job.py "
+                "with --shadow on every step that calls it, so the comparison sends "
+                "no GitHub writes"
+            )
+    missing = [
+        other
+        for other in jobs
+        if other != name and other not in waited and other != VERIFY_SHADOW_JOB
+    ]
     if missing:
         return fail(
             f"{label}: job '{name}' does not wait on {', '.join(missing)}: a report that "

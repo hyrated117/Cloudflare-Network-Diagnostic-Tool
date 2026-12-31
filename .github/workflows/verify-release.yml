@@ -1467,3 +1467,74 @@ jobs:
             --assets "$assets" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --run-id "${{ github.run_id }}"
+
+  # Phase 3 of moving the report job into Tools/report_job.py: a non-blocking shadow
+  # copy runs the same inputs through the Python module beside the shell reporter above.
+  # The shell job stays the source of truth and is the only one that writes issues; the
+  # Python run reads GitHub, keeps every issue write in memory, and prints the writes it
+  # would make, so a drilled run can compare the two. `continue-on-error` keeps a
+  # difference in the shadow run from failing a release verification the shell reporter
+  # already handled.
+  report-python:
+    name: Compare the Python report job (shadow)
+    needs: [verify, verify-windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: read
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      AUDIT_ISSUE: 'Verify release: ${{ github.event.release.tag_name || inputs.tag }} failed verification'
+    steps:
+      - name: Checkout the reporter
+        uses: *checkout
+        with:
+          persist-credentials: false
+
+      - name: Shadow the failure report with Python
+        if: ${{ needs.verify.result == 'failure' || needs.verify-windows.result == 'failure' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 Tools/report_job.py \
+            --phase file-failure \
+            --shadow \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --audit-issue "$AUDIT_ISSUE" \
+            --server-url "${{ github.server_url }}" \
+            --run-id "${{ github.run_id }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --verify-result "${{ needs.verify.result }}" \
+            --verify-windows-result "${{ needs.verify-windows.result }}" \
+            --verify-order "${{ needs.verify.outputs.verified_at }}" \
+            --verify-windows-order "${{ needs.verify-windows.outputs.verified_at }}" \
+            --verify-assets "${{ needs.verify.outputs.verified_assets }}" \
+            --verify-windows-assets "${{ needs.verify-windows.outputs.verified_assets }}" \
+            --simulate-failure "${{ inputs.simulate_failure }}"
+
+      - name: Shadow the closing report with Python
+        if: ${{ needs.verify.result == 'success' && needs.verify-windows.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 Tools/report_job.py \
+            --phase close-issue \
+            --shadow \
+            --repo "$GH_REPO" \
+            --tag "$RELEASE_TAG" \
+            --audit-issue "$AUDIT_ISSUE" \
+            --server-url "${{ github.server_url }}" \
+            --run-id "${{ github.run_id }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --verify-result "${{ needs.verify.result }}" \
+            --verify-windows-result "${{ needs.verify-windows.result }}" \
+            --verify-order "${{ needs.verify.outputs.verified_at }}" \
+            --verify-windows-order "${{ needs.verify-windows.outputs.verified_at }}" \
+            --verify-assets "${{ needs.verify.outputs.verified_assets }}" \
+            --verify-windows-assets "${{ needs.verify-windows.outputs.verified_assets }}"

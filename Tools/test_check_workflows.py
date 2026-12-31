@@ -3486,6 +3486,57 @@ class VerifyReportRule(unittest.TestCase):
     def test_the_report_job_passes(self):
         self.assertEqual(self.failures(self.workflow()), [])
 
+    def shadow(self):
+        return {
+            "needs": ["verify", "verify-windows"],
+            "if": "always()",
+            "continue-on-error": True,
+            "permissions": {"contents": "read", "issues": "read"},
+            "steps": [
+                {
+                    "run": "python3 Tools/report_job.py --phase file-failure "
+                    "--shadow"
+                }
+            ],
+        }
+
+    def test_a_parallel_shadow_job_passes(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        self.assertEqual(self.failures(data), [])
+
+    def test_a_shadow_job_without_continue_on_error_fails(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        data["jobs"]["report-python"].pop("continue-on-error")
+        self.assert_fails(data, "continue-on-error")
+
+    def test_a_shadow_job_that_can_write_issues_fails(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        data["jobs"]["report-python"]["permissions"]["issues"] = "write"
+        self.assert_fails(data, "issues: read")
+
+    def test_a_shadow_job_that_skips_a_verification_fails(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        data["jobs"]["report-python"]["needs"] = ["verify"]
+        self.assert_fails(data, "wait on both verification")
+
+    def test_a_shadow_job_skipped_on_a_failed_verification_fails(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        data["jobs"]["report-python"].pop("if")
+        self.assert_fails(data, "always()")
+
+    def test_a_shadow_job_that_runs_the_module_for_real_fails(self):
+        data = self.workflow()
+        data["jobs"]["report-python"] = self.shadow()
+        data["jobs"]["report-python"]["steps"][0]["run"] = (
+            "python3 Tools/report_job.py --phase file-failure"
+        )
+        self.assert_fails(data, "--shadow")
+
     def test_a_workflow_without_a_tagged_run_name_fails(self):
         for value in (None, "Verify release", "Verify release ${{ inputs.tag }}"):
             with self.subTest(value=value):

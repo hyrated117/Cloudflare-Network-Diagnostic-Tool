@@ -658,5 +658,218 @@ class TestTransferAlertFailures(unittest.TestCase):
         self.assertEqual(self.transfer(markers), [valid])
 
 
+class TestMergedJournalBodyByteBound(unittest.TestCase):
+    """The journal body bound counts UTF-8 bytes, as awk's `length()` does."""
+
+    HEADER = "Latest successful release verification on each platform.\n\n"
+
+    def job(self):
+        job = object.__new__(report_job.ReportJob)
+        job.tag_key = TAG
+        job.served_id = ""
+        job.journal_body = ""
+        return job
+
+    def test_a_pass_marker_over_the_byte_bound_is_dropped(self):
+        # 25,000 two-byte characters: over 50,000 bytes, under 50,000 code points.
+        line = report_job.result_marker(
+            "pass", TAG, "linux", "1", "\u00e9" * 25000
+        )
+        self.assertLess(len(line), 50000)
+        self.assertGreater(len(line.encode("utf-8")), 50000)
+        self.assertEqual(self.job()._merged_journal_body(line), self.HEADER)
+
+    def test_a_pass_marker_under_the_byte_bound_is_kept(self):
+        line = report_job.result_marker(
+            "pass", TAG, "linux", "1", "\u00e9" * 20000
+        )
+        self.assertLess(len(line.encode("utf-8")), 50000)
+        self.assertEqual(
+            self.job()._merged_journal_body(line),
+            self.HEADER + line + "\n",
+        )
+
+
+class TestShadowGh(unittest.TestCase):
+    """Reads go to the backend; issue writes stay in the overlay."""
+
+    class Backend:
+        def __init__(self):
+            self.calls = []
+            self.timeouts = []
+
+        def __call__(self, command, cwd=None, timeout=None):
+            args = [str(part) for part in command]
+            self.calls.append(args)
+            self.timeouts.append(timeout)
+            if args[:3] == ["gh", "issue", "view"] and args[3] == "1":
+                field = args[args.index("--json") + 1]
+                value = {
+                    "title": "other", "body": "real body", "state": "OPEN",
+                }[field]
+                return report_job.Completed(0, value + "\n", "")
+            if args[:3] == ["gh", "issue", "list"]:
+                title = report_job.ShadowGh._jq_title(
+                    args[args.index("--jq") + 1]
+                )
+                return report_job.Completed(
+                    0, "1\n" if title == "other" else "", ""
+                )
+            if args[:2] == ["gh", "api"] and args[2] == "--paginate":
+                if "/comments" in args[3]:
+                    return report_job.Completed(0, "bot comment\n", "")
+                return report_job.Completed(0, "7\n", "")
+            if args[:3] == ["gh", "release", "download"]:
+                return report_job.Completed(0, "", "")
+            raise AssertionError(f"unexpected backend call: {args}")
+
+    def test_a_created_issue_is_visible_to_later_reads(self):
+        shadow = report_job.ShadowGh(self.Backend(), repo="o/r")
+        created = shadow([
+            "gh", "api", "repos/o/r/issues",
+            "-f", "title=Journal", "-f", "body=body text",
+            "--jq", ".number",
+        ])
+        number = created.stdout.strip()
+        self.assertEqual(shadow.writes[0]["action"], "create")
+        self.assertEqual(shadow.writes[0]["title"], "Journal")
+        body = shadow([
+            "gh", "issue", "view", number, "--repo", "o/r",
+            "--json", "body", "--jq", ".body",
+        ])
+        self.assertEqual(body.stdout, "body text\n")
+        listing = shadow([
+            "gh", "issue", "list", "--repo", "o/r", "--state", "open",
+            "--limit", "1000", "--json", "number,title,author",
+            "--jq", '.[] | select(.title == "Journal") | .number',
+        ])
+        self.assertEqual(listing.stdout, number + "\n")
+        journals = shadow([
+            "gh", "api", "--paginate",
+            "repos/o/r/issues?state=all&creator=github-actions%5Bbot%5D"
+            "&per_page=100",
+            "--jq", '.[] | select(.title == "Journal") | .number',
+        ])
+        self.assertEqual(journals.stdout, number + "\n7\n")
+        edited = shadow([
+            "gh", "api", "--method", "PATCH",
+            f"repos/o/r/issues/{number}",
+            "-f", "body=changed", "-f", "state=closed", "--silent",
+        ])
+        self.assertEqual(edited.returncode, 0)
+        body = shadow([
+            "gh", "issue", "view", number, "--repo", "o/r",
+            "--json", "body", "--jq", ".body",
+        ])
+        self.assertEqual(body.stdout, "changed\n")
+        state = shadow([
+            "gh", "issue", "view", number, "--repo", "o/r",
+            "--json", "state", "--jq", ".state",
+        ])
+        self.assertEqual(state.stdout, "CLOSED\n")
+
+    def test_comments_close_and_reopen_update_the_overlay(self):
+        shadow = report_job.ShadowGh(self.Backend(), repo="o/r")
+        shadow([
+            "gh", "issue", "comment", "1", "--repo", "o/r",
+            "--body", "shadow note",
+        ])
+        comments = shadow([
+            "gh", "api", "--paginate", "repos/o/r/issues/1/comments",
+            "--jq", ".[] | .body",
+        ])
+        self.assertEqual(
+            comments.stdout, "bot comment\nshadow note\n"
+        )
+        shadow([
+            "gh", "issue", "close", "1", "--repo", "o/r",
+            "--comment", "closed note",
+        ])
+        state = shadow([
+            "gh", "issue", "view", "1", "--repo", "o/r",
+            "--json", "state", "--jq", ".state",
+        ])
+        self.assertEqual(state.stdout, "CLOSED\n")
+        listing = shadow([
+            "gh", "issue", "list", "--repo", "o/r", "--state", "open",
+            "--limit", "1000", "--json", "number,title,author",
+            "--jq", '.[] | select(.title == "other") | .number',
+        ])
+        self.assertEqual(listing.stdout, "")
+        reopened = shadow([
+            "gh", "issue", "reopen", "1", "--repo", "o/r",
+            "--comment", "open note",
+        ])
+        self.assertEqual(reopened.returncode, 0)
+        state = shadow([
+            "gh", "issue", "view", "1", "--repo", "o/r",
+            "--json", "state", "--jq", ".state",
+        ])
+        self.assertEqual(state.stdout, "OPEN\n")
+
+    def test_reads_and_downloads_delegate_to_the_backend(self):
+        backend = self.Backend()
+        shadow = report_job.ShadowGh(backend, repo="o/r")
+        body = shadow([
+            "gh", "issue", "view", "1", "--repo", "o/r",
+            "--json", "body", "--jq", ".body",
+        ])
+        self.assertEqual(body.stdout, "real body\n")
+        listing = shadow([
+            "gh", "issue", "list", "--repo", "o/r", "--state", "open",
+            "--limit", "1000", "--json", "number,title,author",
+            "--jq", '.[] | select(.title == "other") | .number',
+        ])
+        self.assertEqual(listing.stdout, "1\n")
+        download = shadow([
+            "gh", "release", "download", TAG, "--repo", "o/r",
+            "--pattern", "mcp-installer-pack.tar.gz", "--dir", "dist",
+        ])
+        self.assertEqual(download.returncode, 0)
+        self.assertEqual(shadow.writes, [])
+        self.assertEqual(backend.timeouts, [300, 300, 300])
+
+    def test_an_unhandled_write_is_refused_not_sent(self):
+        backend = self.Backend()
+        shadow = report_job.ShadowGh(backend, repo="o/r")
+        commands = (
+            ["gh", "issue", "edit", "1", "--body", "new"],
+            ["gh", "api", "--method", "DELETE", "repos/o/r/issues/1"],
+            [
+                "gh", "issue", "create", "--title", "T",
+                "--body-file", "/no/such/file",
+            ],
+            [
+                "gh", "issue", "comment", "1",
+                "--body-file", "/no/such/file",
+            ],
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                result = shadow(command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("refused", result.stderr)
+        self.assertEqual(backend.calls, [])
+        self.assertEqual(shadow.writes, [])
+        self.assertEqual(shadow.issues, {})
+        self.assertEqual(shadow.comments, {})
+
+    def test_the_report_lists_recorded_writes(self):
+        text = report_job.format_shadow_writes([
+            {
+                "action": "create", "issue": "5",
+                "title": "Alert", "body": "body text",
+            },
+            {
+                "action": "comment", "issue": "5", "body": "note",
+            },
+            {"action": "edit", "issue": "6", "body": "new", "state": "closed"},
+        ])
+        self.assertIn("3 issue write(s) recorded", text)
+        self.assertIn('shadow write: create issue "Alert"', text)
+        self.assertIn("shadow write: comment on issue #5", text)
+        self.assertIn("shadow write: edit issue #6 (state=closed, body)", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

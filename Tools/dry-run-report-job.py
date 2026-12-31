@@ -4,7 +4,8 @@
 Runs the report job's two phases (file-failure and close-issue) against a fake
 `gh` shim with fixtures, without needing GitHub or a network connection. It
 covers filing a failure, an idempotent re-run, closing the alert after a later
-pass, a drilled run with a retried download, and a suppressed failure.
+pass, a drilled run with a retried download, a suppressed failure, and shadow
+runs whose recorded writes match the same real run.
 
 Usage:
     python3 Tools/dry-run-report-job.py
@@ -76,6 +77,7 @@ class FakeGh:
         self.issues = []
         self.next_number = 1
         self.commands = []
+        self.writes = []
         self.download_failures = 0
         self.download_error = "HTTP 503 Service Unavailable"
 
@@ -153,10 +155,14 @@ class FakeGh:
             if method != "PATCH":
                 raise AssertionError(f"unexpected API method: {method} {url}")
             issue = self.find(item.group(1))
-            if "state" in fields:
-                issue.state = fields["state"].upper()
+            event = {"action": "edit", "issue": item.group(1)}
             if "body" in fields:
                 issue.body = fields["body"]
+                event["body"] = fields["body"]
+            if "state" in fields:
+                issue.state = fields["state"].upper()
+                event["state"] = fields["state"]
+            self.writes.append(event)
             return Response(0, "")
         if url == f"repos/{REPO}/issues":
             title = fields["title"]
@@ -164,6 +170,10 @@ class FakeGh:
             issue = self.add_issue(title, body)
             if jq_expression != ".number":
                 raise AssertionError(f"unexpected jq: {jq_expression}")
+            self.writes.append({
+                "action": "create", "issue": str(issue.number),
+                "title": title, "body": body,
+            })
             return Response(0, f"{issue.number}\n")
         raise AssertionError(f"unexpected API call: {method} {url}")
 
@@ -176,6 +186,8 @@ class FakeGh:
                 return Response(0, issue.body + "\n")
             if field == "state":
                 return Response(0, issue.state + "\n")
+            if field == "title":
+                return Response(0, issue.title + "\n")
             raise AssertionError(f"unexpected view field: {field}")
         if verb == "list":
             title = title_in_jq(args[args.index("--jq") + 1])
@@ -201,23 +213,31 @@ class FakeGh:
             issue.comments.append(
                 {"body": body, "author": "github-actions[bot]"}
             )
+            self.writes.append({
+                "action": "comment", "issue": str(issue.number), "body": body,
+            })
             return Response(0, f"commented on #{issue.number}\n")
         if verb in ("close", "reopen"):
             issue = self.find(args[1])
+            event = {"action": verb, "issue": str(issue.number)}
             if "--comment" in args:
+                comment = args[args.index("--comment") + 1]
                 issue.comments.append(
-                    {
-                        "body": args[args.index("--comment") + 1],
-                        "author": "github-actions[bot]",
-                    }
+                    {"body": comment, "author": "github-actions[bot]"}
                 )
+                event["comment"] = comment
             issue.state = "CLOSED" if verb == "close" else "OPEN"
+            self.writes.append(event)
             return Response(0, "")
         if verb == "create":
             title = args[args.index("--title") + 1]
             path = pathlib.Path(args[args.index("--body-file") + 1])
             body = path.read_text(encoding="utf-8")
             issue = self.add_issue(title, body)
+            self.writes.append({
+                "action": "create", "issue": str(issue.number),
+                "title": title, "body": body,
+            })
             return Response(0, f"https://github.com/{REPO}/issues/{issue.number}\n")
         raise AssertionError(f"unexpected issue command: {args}")
 
@@ -245,6 +265,15 @@ def run_cli(gh, *args):
 def check(label, condition):
     if not condition:
         print(f"FAIL: {label}", file=sys.stderr)
+        sys.exit(1)
+    print(f"ok: {label}")
+
+
+def check_same(label, actual, expected):
+    if actual != expected:
+        print(f"FAIL: {label}", file=sys.stderr)
+        print(f"  real:   {expected!r}", file=sys.stderr)
+        print(f"  shadow: {actual!r}", file=sys.stderr)
         sys.exit(1)
     print(f"ok: {label}")
 
@@ -293,6 +322,69 @@ def close_args(workdir, **overrides):
     }
     values.update(overrides)
     return args_for(**values)
+
+
+def seed_suppressed_journal(gh):
+    covered = report_job.result_marker(
+        "pass", TAG, "linux", "300", SERVED, "50"
+    )
+    gh.add_issue(
+        JOURNAL,
+        "Latest successful release verification on each platform.\n\n"
+        + covered
+        + "\n",
+        "CLOSED",
+    )
+    return covered
+
+
+def prepare_failure(gh):
+    status, out, err = run_cli(
+        gh, *failure_args(pathlib.Path(tempfile.mkdtemp()))
+    )
+    if status != 0:
+        raise AssertionError(
+            f"prepare failure exited {status}: {out}\n{err}"
+        )
+
+
+def prepare_pair(prepare):
+    stores = [FakeGh(), FakeGh(), FakeGh()]
+    for gh in stores:
+        prepare(gh)
+        gh.writes = []
+        gh.next_number = 1000000000
+    return stores
+
+
+def paired_run(label, prepare, make_args):
+    real_gh, shadow_gh, cli_gh = prepare_pair(prepare)
+    args = make_args()
+    real_status, real_out, real_err = run_cli(real_gh, *args)
+    shadow = report_job.ShadowGh(shadow_gh, repo=REPO)
+    shadow_status, shadow_out, shadow_err = run_cli(shadow, *args)
+    cli_status, cli_out, cli_err = run_cli(cli_gh, *args, "--shadow")
+    check(f"{label}: real run exits 0", real_status == 0)
+    check_same(f"{label}: exit status", shadow_status, real_status)
+    check_same(f"{label}: stdout", shadow_out, real_out)
+    check_same(f"{label}: stderr", shadow_err, real_err)
+    check_same(
+        f"{label}: shadow writes match the real writes",
+        shadow.writes, real_gh.writes,
+    )
+    check(f"{label}: shadow run sent no write", shadow_gh.writes == [])
+    check(
+        f"{label}: --shadow exits like the real run",
+        cli_status == real_status,
+    )
+    check_same(f"{label}: --shadow stderr", cli_err, real_err)
+    check(f"{label}: --shadow sent no write", cli_gh.writes == [])
+    summary = report_job.format_shadow_writes(shadow.writes) + "\n"
+    check(f"{label}: --shadow prints the write list", summary in cli_out)
+    check_same(
+        f"{label}: --shadow keeps the real output",
+        cli_out.replace(summary, "", 1), real_out,
+    )
 
 
 def main():
@@ -443,16 +535,7 @@ def main():
 
     # 5. A failure already covered by a journal pass is suppressed.
     suppressed_gh = FakeGh()
-    linux_covered = report_job.result_marker(
-        "pass", TAG, "linux", "300", SERVED, "50"
-    )
-    suppressed_gh.add_issue(
-        JOURNAL,
-        "Latest successful release verification on each platform.\n\n"
-        + linux_covered
-        + "\n",
-        "CLOSED",
-    )
+    linux_covered = seed_suppressed_journal(suppressed_gh)
     suppressed_workdir = pathlib.Path(tempfile.mkdtemp())
     status, out, err = run_cli(
         suppressed_gh, *failure_args(suppressed_workdir)
@@ -475,6 +558,28 @@ def main():
         report_job.result_marker(
             "pass", TAG, "windows", "90", SERVED, RUN1
         ) in suppressed_gh.issues[0].body,
+    )
+
+    # 6. Shadow runs record exactly the writes the real runs make and send none.
+    paired_run(
+        "fresh failure",
+        lambda gh: None,
+        lambda: failure_args(pathlib.Path(tempfile.mkdtemp())),
+    )
+    paired_run(
+        "re-run failure",
+        prepare_failure,
+        lambda: failure_args(pathlib.Path(tempfile.mkdtemp())),
+    )
+    paired_run(
+        "close after pass",
+        prepare_failure,
+        lambda: close_args(pathlib.Path(tempfile.mkdtemp())),
+    )
+    paired_run(
+        "suppressed failure",
+        seed_suppressed_journal,
+        lambda: failure_args(pathlib.Path(tempfile.mkdtemp())),
     )
 
     print("\nAll dry-run phases passed.")

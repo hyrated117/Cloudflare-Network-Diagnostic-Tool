@@ -12,6 +12,8 @@ The side-effect part ports the two workflow steps as two phases: `file-failure` 
 `close-issue`. It calls `gh` through a small wrapper and reads and writes the history
 journal, the alert issue and the downloaded release assets.
 `Tools/dry-run-report-job.py` runs both phases offline against a fake `gh` shim.
+`--shadow` runs a phase against the real GitHub reads and keeps issue writes in memory,
+so the parallel compare job can print what Python would write without changing an issue.
 
 Each function follows the shell and awk it replaces step for step. Marker fields are
 whitespace-separated inside an HTML comment; an order must be ASCII digits; and an older
@@ -1721,6 +1723,331 @@ class ReportJob:
         self.marker = "\n".join(lines)
         return self.reconcile_alert()
 
+
+class ShadowGh:
+    """A `run` wrapper that reads GitHub and keeps issue writes in memory.
+
+    Used by `--shadow` to compare the Python report job with the shell step
+    without changing an issue: reads and release downloads go to the real
+    `gh`, while issue writes update an in-memory overlay and are recorded in
+    `writes`. Later reads of an issue see its overlay, as the shell step sees
+    its own writes.
+    """
+
+    def __init__(self, backend=run_command, repo=""):
+        self.backend = backend
+        self.repo = repo
+        self.writes = []
+        self.issues = {}
+        self.comments = {}
+        self.created = {}
+        self.next_number = 1000000000
+
+    def __call__(self, command, cwd=None, timeout=300):
+        args = [str(part) for part in command]
+        if args[:2] == ["gh", "api"]:
+            return self._api(args)
+        if args[:2] == ["gh", "issue"]:
+            return self._issue(args)
+        if args[:3] == ["gh", "release", "download"]:
+            return self._delegate(args, cwd, timeout)
+        return self._refuse(args)
+
+    def _delegate(self, args, cwd=None, timeout=300):
+        return self.backend(args, cwd=cwd, timeout=timeout)
+
+    @staticmethod
+    def _refuse(args):
+        return Completed(
+            1,
+            "",
+            "shadow refused a command that is not a read: "
+            + " ".join(args[:4]),
+        )
+
+    @staticmethod
+    def _after(args, flag):
+        if flag in args:
+            index = args.index(flag)
+            if index + 1 < len(args):
+                return args[index + 1]
+        return ""
+
+    @staticmethod
+    def _body(args):
+        if "--body-file" in args:
+            path = pathlib.Path(args[args.index("--body-file") + 1])
+            if not path.is_file():
+                return None
+            return path.read_text(encoding="utf-8")
+        if "--body" in args:
+            return args[args.index("--body") + 1]
+        return ""
+
+    @staticmethod
+    def _jq_title(expression):
+        match = re.search(r'\.title == ("(?:[^"\\]|\\.)*")', expression)
+        if not match:
+            return ""
+        try:
+            return json.loads(match.group(1))
+        except ValueError:
+            return ""
+
+    def _new_number(self):
+        number = str(self.next_number)
+        self.next_number += 1
+        return number
+
+    def _view(self, args):
+        number = args[3]
+        field = self._after(args, "--json")
+        if number in self.created:
+            return Completed(
+                0, self.created[number].get(field, "") + "\n", ""
+            )
+        record = self.issues.get(number)
+        if record and field in record:
+            return Completed(0, record[field] + "\n", "")
+        return None
+
+    def _remember_state(self, number, state):
+        if number in self.created:
+            self.created[number]["state"] = state
+        self.issues.setdefault(number, {})["state"] = state
+
+    def _remember_title(self, number):
+        record = self.created.get(number) or self.issues.get(number) or {}
+        if record.get("title") is not None:
+            return
+        completed = self._delegate([
+            "gh", "issue", "view", number, "--repo", self.repo,
+            "--json", "title", "--jq", ".title",
+        ])
+        title = completed.stdout.strip() if completed.returncode == 0 else ""
+        self.issues.setdefault(number, {})["title"] = title
+
+    def _issue(self, args):
+        verb = args[2] if len(args) > 2 else ""
+        if verb == "view":
+            return self._view(args) or self._delegate(args)
+        if verb == "list":
+            return self._list(args)
+        if verb == "comment":
+            number = args[3]
+            body = self._body(args)
+            if body is None:
+                return self._refuse(args)
+            self.comments.setdefault(number, []).append(body)
+            self.writes.append(
+                {"action": "comment", "issue": number, "body": body}
+            )
+            return Completed(0, "", "")
+        if verb in ("close", "reopen"):
+            return self._set_state_command(args, verb)
+        if verb == "create":
+            title = self._after(args, "--title")
+            body = self._body(args)
+            if body is None:
+                return self._refuse(args)
+            number = self._new_number()
+            self.created[number] = {
+                "title": title, "body": body, "state": "OPEN",
+            }
+            self.writes.append({
+                "action": "create", "issue": number,
+                "title": title, "body": body,
+            })
+            return Completed(
+                0, f"https://github.com/{self.repo}/issues/{number}\n", ""
+            )
+        return self._refuse(args)
+
+    def _set_state_command(self, args, verb):
+        number = args[3]
+        comment = self._after(args, "--comment")
+        if verb == "reopen":
+            self._remember_title(number)
+        self._remember_state(number, "CLOSED" if verb == "close" else "OPEN")
+        if comment:
+            self.comments.setdefault(number, []).append(comment)
+        event = {"action": verb, "issue": number}
+        if comment:
+            event["comment"] = comment
+        self.writes.append(event)
+        return Completed(0, "", "")
+
+    def _list(self, args):
+        completed = self._delegate(args)
+        if completed.returncode != 0:
+            return completed
+        title = self._jq_title(self._after(args, "--jq"))
+        state_filter = self._after(args, "--state")
+        kept = []
+        for line in completed.stdout.splitlines():
+            number = line.strip()
+            if not number:
+                continue
+            record = (
+                self.created.get(number) or self.issues.get(number) or {}
+            )
+            if record.get("state") == "CLOSED":
+                continue
+            kept.append(number)
+        if state_filter == "open":
+            overlay = dict(self.issues)
+            overlay.update(self.created)
+            for number, record in overlay.items():
+                if number in kept or record.get("state") != "OPEN":
+                    continue
+                if record.get("title") == title:
+                    kept.append(number)
+        return Completed(
+            0, "".join(number + "\n" for number in kept), ""
+        )
+
+    def _api(self, args):
+        method = "GET"
+        fields = {}
+        expression = ""
+        url = ""
+        rest = args[2:]
+        index = 0
+        while index < len(rest):
+            token = rest[index]
+            if token == "--method" and index + 1 < len(rest):
+                method = rest[index + 1]
+                index += 2
+            elif token == "-f" and index + 1 < len(rest):
+                key, _, value = rest[index + 1].partition("=")
+                fields[key] = value
+                index += 2
+            elif token == "--jq" and index + 1 < len(rest):
+                expression = rest[index + 1]
+                index += 2
+            elif token in ("--silent", "--paginate"):
+                index += 1
+            else:
+                url = token
+                index += 1
+        if method == "PATCH" and url.startswith(
+            f"repos/{self.repo}/issues/"
+        ):
+            return self._api_edit(url.rsplit("/", 1)[-1], fields)
+        if url == f"repos/{self.repo}/issues" and fields:
+            title = fields.get("title", "")
+            body = fields.get("body", "")
+            number = self._new_number()
+            self.created[number] = {
+                "title": title, "body": body, "state": "OPEN",
+            }
+            self.writes.append({
+                "action": "create", "issue": number,
+                "title": title, "body": body,
+            })
+            return Completed(0, f"{number}\n", "")
+        if url.startswith(f"repos/{self.repo}/issues?"):
+            return self._api_journal_list(args, expression)
+        match = re.fullmatch(
+            rf"repos/{re.escape(self.repo)}/issues/(\d+)/comments", url
+        )
+        if match:
+            return self._api_comments(args, match.group(1))
+        if method == "GET" and not fields:
+            return self._delegate(args)
+        return self._refuse(args)
+
+    def _api_edit(self, number, fields):
+        record = self.issues.setdefault(number, {})
+        created = self.created.get(number)
+        event = {"action": "edit", "issue": number}
+        if "body" in fields:
+            record["body"] = fields["body"]
+            if created is not None:
+                created["body"] = fields["body"]
+            event["body"] = fields["body"]
+        if "state" in fields:
+            self._remember_state(number, fields["state"].upper())
+            event["state"] = fields["state"]
+        self.writes.append(event)
+        return Completed(0, "", "")
+
+    def _api_journal_list(self, args, expression):
+        completed = self._delegate(args)
+        if completed.returncode != 0:
+            return completed
+        title = self._jq_title(expression)
+        existing = {
+            line.strip() for line in completed.stdout.splitlines()
+            if line.strip()
+        }
+        prefix = []
+        for number in reversed(list(self.created)):
+            record = self.created[number]
+            if record.get("title") != title or number in existing:
+                continue
+            prefix.append(number + "\n")
+        return Completed(0, "".join(prefix) + completed.stdout, "")
+
+    def _api_comments(self, args, number):
+        base = ""
+        if number not in self.created:
+            completed = self._delegate(args)
+            if completed.returncode != 0:
+                return completed
+            base = completed.stdout
+        extra = "".join(
+            text + "\n" for text in self.comments.get(number, [])
+        )
+        return Completed(0, base + extra, "")
+
+
+def format_shadow_writes(writes):
+    """Text listing the issue writes a shadow run recorded and did not send."""
+    lines = [
+        f"shadow: {len(writes)} issue write(s) recorded, none sent to GitHub"
+    ]
+    for write in writes:
+        action = write["action"]
+        if action == "create":
+            lines.append(
+                f'shadow write: create issue "{write["title"]}"'
+            )
+            lines.extend(
+                ["--- body ---", write.get("body", ""), "--- end ---"]
+            )
+        elif action == "edit":
+            parts = []
+            if "state" in write:
+                parts.append("state=" + write["state"])
+            if "body" in write:
+                parts.append("body")
+            lines.append(
+                f"shadow write: edit issue #{write['issue']} "
+                f"({', '.join(parts)})"
+            )
+            if "body" in write:
+                lines.extend(
+                    ["--- body ---", write["body"], "--- end ---"]
+                )
+        elif action == "comment":
+            lines.append(
+                f"shadow write: comment on issue #{write['issue']}"
+            )
+            lines.extend(
+                ["--- body ---", write.get("body", ""), "--- end ---"]
+            )
+        else:
+            lines.append(
+                f"shadow write: {action} issue #{write['issue']}"
+            )
+            if write.get("comment"):
+                lines.extend(
+                    ["--- comment ---", write["comment"], "--- end ---"]
+                )
+    return "\n".join(lines)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -1744,6 +2071,11 @@ def build_parser():
     parser.add_argument("--verify-windows-assets", default="")
     parser.add_argument("--simulate-failure", default="false")
     parser.add_argument("--workdir", default=".")
+    parser.add_argument(
+        "--shadow",
+        action="store_true",
+        help="read-only compare run: print the issue writes instead of sending them",
+    )
     return parser
 
 
@@ -1767,6 +2099,7 @@ def main(argv=None, run=run_command, sleep=time.sleep):
         args.run_url
         or f"{server_url}/{args.repo}/actions/runs/{args.run_id}"
     )
+    shadow = ShadowGh(run, repo=args.repo) if args.shadow else None
     job = ReportJob(
         repo=args.repo,
         tag=args.tag,
@@ -1782,9 +2115,10 @@ def main(argv=None, run=run_command, sleep=time.sleep):
         verify_assets=args.verify_assets,
         verify_windows_assets=args.verify_windows_assets,
         simulate_failure=args.simulate_failure,
-        run=run,
+        run=shadow if shadow is not None else run,
         sleep=sleep,
     )
+    status = 1
     try:
         if args.phase == "file-failure":
             status = job.file_failure()
@@ -1792,10 +2126,12 @@ def main(argv=None, run=run_command, sleep=time.sleep):
             status = job.close_issue()
     except ActionError as error:
         print(f"::error::{error}", file=sys.stderr)
-        return 1
+        status = 1
     except ReportError as error:
         print(f"ERROR: report job failed: {error}", file=sys.stderr)
-        return 1
+        status = 1
+    if shadow is not None:
+        print(format_shadow_writes(shadow.writes))
     if status not in (0, None):
         return status
     print(f"ok release {args.tag}: report job {args.phase} finished")

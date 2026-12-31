@@ -13,7 +13,7 @@ The side-effect part ports the two workflow steps as two phases: `file-failure` 
 journal, the alert issue and the downloaded release assets.
 `Tools/dry-run-report-job.py` runs both phases offline against a fake `gh` shim.
 `--shadow` runs a phase against the real GitHub reads and keeps issue writes in memory,
-so the parallel compare job can print what Python would write without changing an issue.
+so the compare job can print what Python would write without changing an issue.
 
 Each function follows the shell and awk it replaces step for step. Marker fields are
 whitespace-separated inside an HTML comment; an order must be ASCII digits; and an older

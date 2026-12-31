@@ -653,10 +653,11 @@ VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
 VERIFY_ASSETS_OUTPUT = "${{ steps.verified_assets.outputs.id }}"
 VERIFY_REPORT_GROUP = "verify-release-report-${{ github.event.release.tag_name || inputs.tag }}"
 # Phase 3 of moving the report job into Tools/report_job.py: a non-blocking
-# `report-python` job runs the same inputs through the module in `--shadow` mode beside
+# `report-python` job runs the same inputs through the module in `--shadow` mode before
 # the shell reporter, so a drill can compare the two without changing an issue. The shell
-# job stays the source of truth, so the report must not wait on this job, and the job must
-# stay non-blocking, read-only and shadow-only.
+# job stays the source of truth; the report waits on the shadow job so the shadow reads
+# the issues before the shell writes them, and the shadow job must stay non-blocking,
+# read-only and shadow-only.
 VERIFY_SHADOW_JOB = "report-python"
 VERIFY_ASSET_ENV = {
     "VERIFY_ASSETS": "${{ needs.verify.outputs.verified_assets }}",
@@ -3494,12 +3495,12 @@ def check_verify_report(label, data):
     files a drilled run as a failed verification, a false accusation where people read it.
 
     Phase 3 of the Python report rewrite adds a `report-python` job that runs the same
-    inputs through the module in `--shadow` mode beside the shell reporter, so a drill can
-    compare the two while the shell stays the source of truth. It is not a verification
-    job the report waits on, but it must stay `continue-on-error`, read-only, wait on both
-    verifications, run under `if: always()`, and call the module with `--shadow`: without
-    those, the comparison could block the run, write issues, skip a failed verification or
-    compare nothing.
+    inputs through the module in `--shadow` mode before the shell reporter, so a drill can
+    compare the two while the shell stays the source of truth. It must stay
+    `continue-on-error`, read-only, wait on both verifications, run under `if: always()`,
+    and call the module with `--shadow`, and the report must wait on it so the shadow reads
+    the issues before the shell reporter writes them: without those, the comparison could
+    block the run, write issues, read the report's own writes or compare nothing.
     """
     if not isinstance(data, dict):
         return fail(f"{label} is missing")
@@ -3570,6 +3571,7 @@ def check_verify_report(label, data):
         waited = list(needs)
     else:
         waited = []
+    verifiers = [other for other in waited if other != VERIFY_SHADOW_JOB]
     shadow = jobs.get(VERIFY_SHADOW_JOB)
     if shadow is not None:
         if not isinstance(shadow, dict):
@@ -3620,6 +3622,12 @@ def check_verify_report(label, data):
                 "with --shadow on every step that calls it, so the comparison sends "
                 "no GitHub writes"
             )
+        if VERIFY_SHADOW_JOB not in waited:
+            return fail(
+                f"{label}: job '{name}' must wait on {VERIFY_SHADOW_JOB!r} so the "
+                "shadow reads the issues before the shell reporter writes them; add "
+                f"{VERIFY_SHADOW_JOB!r} to the report job's `needs`"
+            )
     missing = [
         other
         for other in jobs
@@ -3631,7 +3639,7 @@ def check_verify_report(label, data):
             "starts before a verification finishes files a body about a job still "
             "running, so `needs` must name every job it reports on"
         )
-    for verifier in waited:
+    for verifier in verifiers:
         vjob = jobs.get(verifier)
         outputs = vjob.get("outputs") if isinstance(vjob, dict) else None
         if not isinstance(outputs, dict) or outputs.get("verified_at") != VERIFY_OUTPUT:
@@ -3751,7 +3759,7 @@ def check_verify_report(label, data):
     filing_guard = str(step.get("if") or "")
     unread = [
         other
-        for other in waited
+        for other in verifiers
         if f"needs.{other}.result == 'failure'" not in filing_guard
     ]
     if unread:
@@ -3981,7 +3989,7 @@ def check_verify_report(label, data):
     close_guard = str(closed_step.get("if") or "")
     unclosed = [
         other
-        for other in waited
+        for other in verifiers
         if f"needs.{other}.result == 'success'" not in close_guard
     ]
     if unclosed:

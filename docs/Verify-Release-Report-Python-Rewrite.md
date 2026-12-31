@@ -196,3 +196,6 @@ longer depends on the shell helper.
 - Final gate: one drilled run on a real published tag with
 `simulate_failure=true`, after the offline tests and dry-run pass. Ask the user
 before the drill.
+- Phase 3 shadow ordering: `report` waits on `report-python`, so the shadow reads
+the issues before the shell reporter writes them. The shadow job stays
+`continue-on-error` and read-only.

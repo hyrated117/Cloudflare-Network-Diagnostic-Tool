@@ -349,7 +349,7 @@ jobs:
   # closes the issue again.
   report:
     name: Report a verification that failed
-    needs: [verify, verify-windows]
+    needs: [verify, verify-windows, report-python]
     # `always()`, because a job that needs the verifications runs only when both pass
     # without it: the failure report would never be reached, and the issue would be filed
     # by nothing. The job-level condition is also why the two steps read the conclusions
@@ -1469,12 +1469,13 @@ jobs:
             --run-id "${{ github.run_id }}"
 
   # Phase 3 of moving the report job into Tools/report_job.py: a non-blocking shadow
-  # copy runs the same inputs through the Python module beside the shell reporter above.
+  # copy runs the same inputs through the Python module before the shell reporter above.
   # The shell job stays the source of truth and is the only one that writes issues; the
   # Python run reads GitHub, keeps every issue write in memory, and prints the writes it
-  # would make, so a drilled run can compare the two. `continue-on-error` keeps a
-  # difference in the shadow run from failing a release verification the shell reporter
-  # already handled.
+  # would make, so a drilled run can compare the two. The report job waits on this job so
+  # the shadow reads the issues before the shell reporter writes them. `continue-on-error`
+  # keeps a difference in the shadow run from failing a release verification the shell
+  # reporter already handled.
   report-python:
     name: Compare the Python report job (shadow)
     needs: [verify, verify-windows]

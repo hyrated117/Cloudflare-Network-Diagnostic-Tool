@@ -8207,6 +8207,10 @@ RECHECKS = {
             "re-runs the TLS handshake timeout path on Windows, where the race "
             "occurs, since the suite runs on Linux"
         ),
+        "check-idna-tables.py": (
+            "runs the IDNA2003 table check as a named step so a failure is visible "
+            "in the run log"
+        ),
     },
 }
 # A file no workflow can run: the skip is a decision rather than a claim about a step

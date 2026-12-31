@@ -99,6 +99,10 @@ NOT_HERE = {
         "compares the two servers; core-checks.yml runs it on both runtimes and, called "
         "with a macOS runner, on macOS"
     ),
+    "check-idna-tables.py": (
+        "checks the IDNA2003 tables in server/index.js against Python's; ci.yml runs "
+        "it as a named step in the Validate job"
+    ),
     "check-main-health.py": (
         "asks the GitHub API for the tip of main; main-health-audit.yml judges it on "
         "every push to main and on demand, and dates its cron in its header"

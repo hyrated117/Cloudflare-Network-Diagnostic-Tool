@@ -8277,6 +8277,11 @@ NOT_CHECKS = {
         "offline dry-run harness for publish-verification-record.py; exercises phase "
         "logic with fixtures and no GitHub, run by hand rather than by a workflow"
     ),
+    "report_job.py": (
+        "holds the verify-release report job's pure marker and reconciliation logic as "
+        "it moves from shell to Python; Tools/test_report_job.py tests it offline, and "
+        "no workflow calls it until the report job is wired to it"
+    ),
 }
 # The subprocess entry points that take a text mode. A call naming one of these with
 # `text=True` or `universal_newlines=True` and no `encoding` decodes with the locale's

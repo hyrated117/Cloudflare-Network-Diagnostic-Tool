@@ -28,8 +28,8 @@ before the request is written. What this file pins:
   half-second grace window keeps that message too, while the same error earlier or after
   the handshake is not called a timeout, and a body cut short or finished before the
   deadline is not called a timeout;
-- a real handshake clears `tls_handshake`, so a later error near the deadline is
-  `Request failed`, not the timeout message;
+- a connect that succeeds through `wrap_socket` clears `tls_handshake`, so a later error
+  near the deadline is `Request failed`, not the timeout message;
 - a real loopback TLS listener that accepts TCP and stays silent is cut at the deadline
   with the same timeout message, so the handshake timeout path itself is exercised and
   not only a fake connection raising `ssl.SSLError`.
@@ -49,6 +49,7 @@ Usage: python3 Tools/test_doh_peer_check.py
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -62,6 +63,8 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parent.parent / "server" / "index.py"
 NODE_SERVER = Path(__file__).resolve().parent.parent / "server" / "index.js"
+TLS_CERT = Path(__file__).resolve().with_name("doh-tls-reset-cert.pem")
+TLS_KEY = Path(__file__).resolve().with_name("doh-tls-reset-key.pem")
 # Pre-flight answers are public and the connection-time answers are the fixture's loopback.
 PEER_NAME = "peer.test"
 MIXED_NAME = "mixed.test"
@@ -118,6 +121,19 @@ def load_server():
     return module
 
 
+class FakeConnectionBase:
+    """The connection surface `doh_test` touches, without socket work."""
+
+    def __init__(self, host, port, timeout=None):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.sock = None
+
+    def close(self):
+        self.sock = None
+
+
 class Fixture(BaseHTTPRequestHandler):
     """Answer the Host header, stall before the status line, and drip an error body."""
 
@@ -166,6 +182,56 @@ def start_fixture():
     server.hits = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def start_tls_fixture():
+    """A loopback HTTPS fixture with a real certificate and TLS handshake."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(TLS_CERT), str(TLS_KEY))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    server.daemon_threads = True
+    server.hits = []
+    port = server.server_address[1]
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, port
+
+
+class DelayedClose:
+    """Accept one TCP connection, read its ClientHello, then close after a delay."""
+
+    def __init__(self, delay):
+        self.delay = delay
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.server.settimeout(5)
+        self.port = self.server.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        try:
+            connection, _ = self.server.accept()
+        except OSError:
+            return
+        try:
+            connection.settimeout(2)
+            try:
+                connection.recv(4096)
+            except OSError:
+                pass
+            time.sleep(self.delay)
+        finally:
+            connection.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exception):
+        self.thread.join(max(5, self.delay + 2))
+        self.server.close()
 
 
 class ByteRecorder:
@@ -515,22 +581,13 @@ def check_tls_failure(module, port):
     """A TLS failure is reported for the request that made it, not retried."""
     attempts = []
 
-    class FakeConnection:
+    class FakeConnection(FakeConnectionBase):
         """Establishes the socket, then fails the handshake, as `wrap_socket` would."""
-
-        def __init__(self, host, port, timeout=None):
-            self.host = host
-            self.port = port
-            self.timeout = timeout
-            self.sock = None
 
         def connect(self):
             attempts.append(self.host)
             self.sock = object()
             raise ssl.SSLError("certificate verify failed")
-
-        def close(self):
-            self.sock = None
 
     original = module.CheckedHTTPSConnection
     module.CheckedHTTPSConnection = FakeConnection
@@ -558,18 +615,15 @@ def check_tls_handshake_timeout(module, port):
     the grace window, or after the deadline, the result must be the shared timeout
     message; outside the window it is 'Request failed'.
     """
+    inside = module.DOH_DEADLINE_GRACE_SECONDS - 0.1
+    outside = module.DOH_DEADLINE_GRACE_SECONDS + 0.1
     for offset, expected, when in (
-        (0.4, module.doh_timeout_message(), "inside the grace window"),
-        (1.0, module.DOH_REQUEST_FAILED_MESSAGE, "outside the grace window"),
+        (inside, module.doh_timeout_message(), "inside the grace window"),
+        (outside, module.DOH_REQUEST_FAILED_MESSAGE, "outside the grace window"),
         (-1, module.doh_timeout_message(), "after the deadline"),
     ):
-        class FakeConnection:
+        class FakeConnection(FakeConnectionBase):
             """Connects, then fails the handshake at the given deadline offset."""
-
-            def __init__(self, host, port, timeout=None):
-                self.host = host
-                self.port = port
-                self.sock = None
 
             def connect(self):
                 # Simulate the race: the timer has not fired, but the clock has moved.
@@ -577,9 +631,6 @@ def check_tls_handshake_timeout(module, port):
                     self.guard.expires = time.monotonic() + offset
                 self.tls_handshake = True
                 raise ssl.SSLError("The handshake operation timed out")
-
-            def close(self):
-                self.sock = None
 
         original = module.CheckedHTTPSConnection
         module.CheckedHTTPSConnection = FakeConnection
@@ -611,7 +662,16 @@ def check_silent_tls_handshake(module):
     actual handshake blocks until the deadline ends it with the shared timeout message.
     """
     budget = 1.0
+    seen = {}
     original_timeout = module.DOH_TIMEOUT_SECONDS
+    original_class = module.CheckedHTTPSConnection
+
+    class RecordingConnection(original_class):
+        def __init__(self, host, port, timeout=None):
+            super().__init__(host, port, timeout=timeout)
+            seen["connection"] = self
+
+    module.CheckedHTTPSConnection = RecordingConnection
     module.DOH_TIMEOUT_SECONDS = budget
     try:
         with ByteRecorder(hold=budget + 5) as listener:
@@ -619,6 +679,7 @@ def check_silent_tls_handshake(module):
             with with_origin(origin):
                 elapsed, error, result = timed(module, f"{origin}/dns-query")
     finally:
+        module.CheckedHTTPSConnection = original_class
         module.DOH_TIMEOUT_SECONDS = original_timeout
     expect(error is None, "a silent TLS listener is a tool result, not an exception", repr(error))
     result = result or {}
@@ -639,6 +700,17 @@ def check_silent_tls_handshake(module):
         repr(listener.received[:16]),
     )
     expect(elapsed < 4, "the silent TLS handshake ends at the deadline, not later", f"{elapsed:.2f}s")
+    connection = seen.get("connection")
+    expect(
+        getattr(connection, "tls_handshake", None) is False,
+        "a silent TLS timeout clears tls_handshake to False",
+        repr(getattr(connection, "tls_handshake", None)),
+    )
+    expect(
+        getattr(connection, "handshake_failed", None) is True,
+        "a silent TLS timeout records the handshake failure",
+        repr(getattr(connection, "handshake_failed", None)),
+    )
 
 
 class FakeSock:
@@ -649,6 +721,22 @@ class FakeSock:
 
     def close(self):
         pass
+
+
+class FakeContext:
+    """The SSLContext surface `HTTPSConnection` reads, with an optional wrap callback."""
+
+    verify_mode = ssl.CERT_NONE
+    check_hostname = False
+
+    def __init__(self, wrap=None):
+        self.wrap = wrap
+
+    def wrap_socket(self, sock, server_hostname=None):
+        if self.wrap is not None:
+            return self.wrap(sock, server_hostname)
+        sock.close()
+        return FakeSock()
 
 
 class FakeResponse:
@@ -667,12 +755,7 @@ class FakeResponse:
 def deadline_offset_connection(make_response, offset):
     """A connection whose guard has the given offset from its deadline, timer unfired."""
 
-    class FakeConnection:
-        def __init__(self, host, port, timeout=None):
-            self.host = host
-            self.port = port
-            self.sock = None
-
+    class FakeConnection(FakeConnectionBase):
         def connect(self):
             self.sock = FakeSock()
             # Simulate the race: the timer has not fired, but the clock has moved.
@@ -684,10 +767,6 @@ def deadline_offset_connection(make_response, offset):
 
         def getresponse(self):
             return make_response()
-
-        def close(self):
-            if self.sock is not None:
-                self.sock.close()
 
     return FakeConnection
 
@@ -785,18 +864,14 @@ def check_post_handshake_reset(module, port):
     """
     seen = {}
 
-    class FakeContext:
-        verify_mode = ssl.CERT_NONE
-        check_hostname = False
-
-        def wrap_socket(self, sock, server_hostname=None):
-            seen["handshake_flag"] = seen["connection"].tls_handshake
-            sock.close()
-            return FakeSock()
+    def wrap(sock, server_hostname=None):
+        seen["handshake_flag"] = seen["connection"].tls_handshake
+        sock.close()
+        return FakeSock()
 
     class StubConnection(module.CheckedHTTPSConnection):
         def __init__(self, host, port, timeout=None):
-            super().__init__(host, port, timeout=timeout, context=FakeContext())
+            super().__init__(host, port, timeout=timeout, context=FakeContext(wrap))
             seen["connection"] = self
 
         def request(self, method, target, headers=None):
@@ -813,28 +888,28 @@ def check_post_handshake_reset(module, port):
         module.CheckedHTTPSConnection = original
     expect(
         error is None,
-        "a real handshake then a post-handshake error is a tool result, not an exception",
+        "a connect that succeeds through wrap_socket then a post-handshake error is a tool result",
         repr(error),
     )
     result = result or {}
     expect(
         result.get("status") == "error",
-        "a real handshake then a post-handshake error is an error result",
+        "a connect through wrap_socket then a post-handshake error is an error result",
         json.dumps(result)[:200],
     )
     expect(
         result.get("error") == module.DOH_REQUEST_FAILED_MESSAGE,
-        "a post-handshake error after a real handshake is not called a timeout",
+        "a post-handshake error after a wrap_socket connect is not called a timeout",
         repr(result.get("error")),
     )
     expect(
         seen.get("handshake_flag") is True,
-        "the real connect sets tls_handshake before wrap_socket",
+        "the connect sets tls_handshake before wrap_socket",
         repr(seen.get("handshake_flag")),
     )
     expect(
         getattr(seen.get("connection"), "tls_handshake", None) is False,
-        "a successful handshake resets tls_handshake to False",
+        "a successful wrap_socket connect resets tls_handshake to False",
         repr(getattr(seen.get("connection"), "tls_handshake", None)),
     )
 
@@ -859,6 +934,219 @@ def check_handshake_reset_pinned(module, port):
         "CheckedHTTPSConnection resets tls_handshake after the handshake",
         "missing `self.tls_handshake = False`",
     )
+
+
+def check_wrap_socket_failure_cleanup(module):
+    """A failed wrap_socket clears the flag, stops the guard and closes the socket."""
+
+    class FailingContext:
+        verify_mode = ssl.CERT_NONE
+        check_hostname = False
+
+        def wrap_socket(self, sock, server_hostname=None):
+            raise ssl.SSLError("handshake failed")
+
+    class FakeGuard:
+        def __init__(self):
+            self.stopped = 0
+
+        def stop(self):
+            self.stopped += 1
+
+    class CloseableSock:
+        def __init__(self):
+            self.closed = False
+
+        def settimeout(self, value):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    connection = module.CheckedHTTPSConnection(
+        "example.test", 443, timeout=1, context=FailingContext()
+    )
+    connection.deadline = time.monotonic() + 5
+    connection.guard = FakeGuard()
+    sock = CloseableSock()
+    connection.dial = lambda: sock
+    raised = None
+    try:
+        connection.connect()
+    except BaseException as error:  # noqa: BLE001 - the type is the assertion
+        raised = error
+    expect(isinstance(raised, ssl.SSLError), "a failed wrap_socket raises its TLS error", repr(raised))
+    expect(
+        connection.tls_handshake is False,
+        "a failed wrap_socket leaves tls_handshake False",
+        repr(connection.tls_handshake),
+    )
+    expect(
+        connection.handshake_failed is True,
+        "a failed wrap_socket records the handshake failure",
+        repr(connection.handshake_failed),
+    )
+    expect(
+        connection.guard.stopped == 1,
+        "a failed wrap_socket stops the guard timer",
+        f"{connection.guard.stopped} stops",
+    )
+    expect(
+        sock.closed and connection.sock is None,
+        "a failed wrap_socket closes and clears the socket",
+        f"closed {sock.closed}, sock {connection.sock!r}",
+    )
+
+
+def check_real_tls_handshake_reset(module):
+    """A real wrap_socket handshake resets tls_handshake after it succeeds."""
+    server, port = start_tls_fixture()
+    seen = {}
+    client_context = ssl.create_default_context(cafile=str(TLS_CERT))
+
+    class RealHandshakeConnection(module.CheckedHTTPSConnection):
+        def __init__(self, host, port, timeout=None):
+            super().__init__(host, port, timeout=timeout, context=client_context)
+            seen["connection"] = self
+
+    original = module.CheckedHTTPSConnection
+    module.CheckedHTTPSConnection = RealHandshakeConnection
+    try:
+        with with_origin(f"https://127.0.0.1:{port}"):
+            _elapsed, error, result = timed(module, f"https://127.0.0.1:{port}/host")
+    finally:
+        module.CheckedHTTPSConnection = original
+        server.shutdown()
+        server.server_close()
+    expect(error is None, "a real TLS handshake is a tool result, not an exception", repr(error))
+    result = result or {}
+    expect(
+        result.get("status") == "ok",
+        "a real TLS handshake reaches the fixture",
+        json.dumps(result)[:200],
+    )
+    connection = seen.get("connection")
+    expect(
+        getattr(connection, "tls_handshake", None) is False,
+        "a real TLS handshake resets tls_handshake to False",
+        repr(getattr(connection, "tls_handshake", None)),
+    )
+    expect(
+        getattr(connection, "handshake_failed", None) is False,
+        "a successful handshake is not marked as failed",
+        repr(getattr(connection, "handshake_failed", None)),
+    )
+
+
+def node_constant(name):
+    """Read one integer constant from server/index.js so tests do not hard-code it."""
+    source = NODE_SERVER.read_text(encoding="utf-8")
+    match = re.search(rf"const {name} = (\d+);", source)
+    return int(match.group(1)) if match else None
+
+
+def check_node_handshake_grace(module):
+    """The Node server applies the same handshake grace as Python on TLS errors."""
+    node = shutil.which("node")
+    if node is None:
+        expect(False, "node is on PATH for the Node handshake grace case", "node was not found")
+        return
+    timeout_ms = node_constant("DOH_TIMEOUT_MS")
+    grace_ms = node_constant("DOH_DEADLINE_GRACE_MS")
+    expect(
+        timeout_ms is not None and grace_ms is not None,
+        "the Node server names its deadline and handshake grace constants",
+        f"DOH_TIMEOUT_MS={timeout_ms!r}, DOH_DEADLINE_GRACE_MS={grace_ms!r}",
+    )
+    if timeout_ms is None or grace_ms is None:
+        return
+    inside = (timeout_ms - grace_ms / 2) / 1000
+    outside = min(1.0, timeout_ms / 1000 / 2)
+    timeout_message = f"DoH request exceeded {timeout_ms / 1000:g} seconds"
+    for delay, expected, when in (
+        (inside, timeout_message, "inside the grace window"),
+        (outside, module.DOH_REQUEST_FAILED_MESSAGE, "outside the grace window"),
+    ):
+        with DelayedClose(delay) as listener:
+            origin = f"https://127.0.0.1:{listener.port}"
+            env = dict(os.environ, CNDT_ENV="test", CNDT_DOH_TEST_ORIGIN=origin)
+            env.pop("CNDT_DEBUG", None)
+            answer, _ = node_doh(node, env, f"node-grace-{when.split()[0]}", f"{origin}/host")
+        result = ((answer or {}).get("result") or {}).get("structuredContent") or {}
+        expect(
+            result.get("error") == expected,
+            f"the Node server reports a TLS handshake error {when} as expected",
+            json.dumps(answer)[:200],
+        )
+
+
+def check_grace_debug_line(module, port):
+    """The grace writes one fixed debug line when CNDT_DEBUG is set."""
+    messages = []
+    original_debug = module.write_debug
+    previous = os.environ.get("CNDT_DEBUG")
+
+    class FakeConnection(FakeConnectionBase):
+        def connect(self):
+            if self.guard is not None:
+                self.guard.expires = time.monotonic() + module.DOH_DEADLINE_GRACE_SECONDS - 0.1
+            self.tls_handshake = True
+            raise ssl.SSLError("certificate verify failed for secret.example")
+
+    module.write_debug = messages.append
+    os.environ["CNDT_DEBUG"] = "1"
+    original = module.CheckedHTTPSConnection
+    module.CheckedHTTPSConnection = FakeConnection
+    try:
+        with Resolution(port):
+            _elapsed, error, result = timed(module, f"https://{FALLBACK_NAME}:{port}/host")
+    finally:
+        module.CheckedHTTPSConnection = original
+        module.write_debug = original_debug
+        if previous is None:
+            os.environ.pop("CNDT_DEBUG", None)
+        else:
+            os.environ["CNDT_DEBUG"] = previous
+    expect(
+        error is None and (result or {}).get("error") == module.doh_timeout_message(),
+        "a grace timeout returns the timeout message with CNDT_DEBUG set",
+        repr(error) if error else json.dumps(result)[:200],
+    )
+    expect(len(messages) == 1, "the grace writes one debug line", repr(messages))
+    line = messages[0] if messages else ""
+    expect(
+        "handshake error" in line and "reported as timeout" in line,
+        "the debug line names the handshake grace as the timeout reason",
+        repr(line),
+    )
+    expect(
+        "secret.example" not in line and "certificate verify failed" not in line,
+        "the grace debug line carries no transport detail",
+        repr(line),
+    )
+
+
+def check_release_notes_doh_wording():
+    """The release notes and changelog keep the DoH grace wording platform-neutral."""
+    root = Path(__file__).resolve().parent.parent
+    for relative in ("release/v1.1.1/release-notes.md", "CHANGELOG.md"):
+        text = (root / relative).read_text(encoding="utf-8")
+        expect(
+            "Windows TLS handshake" not in text,
+            f"{relative} avoids the Windows-only DoH handshake wording",
+            "found 'Windows TLS handshake'",
+        )
+        expect(
+            "The Windows CI job runs that file" not in text
+            and "The Windows CI job now runs that file" not in text,
+            f"{relative} does not name only the Windows CI job for the DoH test",
+            "found a Windows-only CI sentence",
+        )
+        expect(
+            "applies on every platform" in text,
+            f"{relative} states the grace applies on every platform",
+            "missing platform-neutral grace sentence",
+        )
 
 
 def check_doh_test_origin_requires_test_env(module, port, fixture):
@@ -1033,6 +1321,11 @@ def main():
         check_post_handshake_error_deadline(module, port)
         check_post_handshake_reset(module, port)
         check_handshake_reset_pinned(module, port)
+        check_wrap_socket_failure_cleanup(module)
+        check_real_tls_handshake_reset(module)
+        check_node_handshake_grace(module)
+        check_grace_debug_line(module, port)
+        check_release_notes_doh_wording()
         check_doh_test_origin_requires_test_env(module, port, fixture)
         check_doh_test_origin_allowed_in_test_env(module, port, fixture)
         check_node_test_origin_gate(module, port, fixture)

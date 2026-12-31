@@ -251,7 +251,6 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
     deadline = None
     fixture = False
     guard = None
-    tls_handshake = False
 
     def open_socket(self, timeout):
         """A connected TCP socket: a literal dialed as itself,
@@ -298,6 +297,12 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
 class CheckedHTTPSConnection(CheckedHTTPConnection, http.client.HTTPSConnection):
     """The same peer check, then a TLS handshake that verifies the URL's own host name."""
 
+    # The handshake state belongs to this class only. `tls_handshake` is true while
+    # `wrap_socket` runs; `handshake_failed` records the exception it raised, so the
+    # handler can keep the grace window without leaving the in-progress flag set.
+    tls_handshake = False
+    handshake_failed = False
+
     def connect(self):
         self.sock = self.dial()
         remaining = self.deadline - time.monotonic()
@@ -305,8 +310,19 @@ class CheckedHTTPSConnection(CheckedHTTPConnection, http.client.HTTPSConnection)
             raise TimeoutError(doh_timeout_message())
         self.sock.settimeout(remaining)
         self.tls_handshake = True
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
-        self.tls_handshake = False
+        try:
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        except BaseException:
+            self.handshake_failed = True
+            if self.guard is not None:
+                self.guard.stop()
+            if self.sock is not None:
+                with contextlib.suppress(OSError):
+                    self.sock.close()
+                self.sock = None
+            raise
+        finally:
+            self.tls_handshake = False
 
 
 class DeadlineGuard:
@@ -1572,9 +1588,18 @@ class DiagnosticServer:
             # rather than socket.timeout, and the guard timer may not have fired yet. Only
             # the handshake gets the grace window; after it, only a passed deadline turns
             # another error into the timeout message.
-            grace = DOH_DEADLINE_GRACE_SECONDS if getattr(connection, "tls_handshake", False) else 0
-            timed_out = isinstance(exc, (TimeoutError, socket.timeout)) or guard.remaining() <= grace
+            handshake = getattr(connection, "tls_handshake", False) or getattr(connection, "handshake_failed", False)
+            grace = DOH_DEADLINE_GRACE_SECONDS if handshake else 0
+            remaining = guard.remaining()
+            direct_timeout = isinstance(exc, (TimeoutError, socket.timeout))
+            timed_out = direct_timeout or remaining <= grace
             if timed_out:
+                if grace and not direct_timeout and 0 < remaining <= grace and os.environ.get("CNDT_DEBUG", "").strip():
+                    with contextlib.suppress(Exception):
+                        write_debug(
+                            f"doh_test: handshake error within {DOH_DEADLINE_GRACE_SECONDS:g} "
+                            "seconds of deadline reported as timeout"
+                        )
                 return {"tool": "doh_test", "url": url, "status": "error", "error": doh_timeout_message(), "timestamp": now()}
             # The detail stays out of the caller's answer: it names the endpoint, the
             # certificate and the platform. `CNDT_DEBUG` puts it on stderr for an operator.

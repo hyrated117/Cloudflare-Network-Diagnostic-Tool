@@ -180,12 +180,13 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   body — therefore cannot hold the synchronous server open, and a connect that outlives the
   deadline, a handshake that never finishes and a stalled body all come back as the shared
   `DoH request exceeded 5 seconds`. `Tools/check-conformance.py` asserts the handshake case
-  on both servers, since it is the one stage no dripped header or body reaches. The
-  Python server also treats another TLS handshake error within half a second of the
-  deadline as that timeout. A socket timeout during the handshake can raise
-  `ssl.SSLError` or `OSError` before the timer fires. The same error earlier is
-  `Request failed`, and after the handshake only a passed deadline gives the timeout
-  message. The body is parsed as JSON; a non-JSON body is returned as a
+  on both servers, since it is the one stage no dripped header or body reaches. Both
+  servers also treat another TLS handshake error within half a second of the deadline as
+  that timeout. A socket timeout during the handshake can raise `ssl.SSLError` or
+  `OSError` before the deadline ends it. The same error earlier is `Request failed`, and
+  after the handshake only a passed deadline gives the timeout message. With `CNDT_DEBUG`
+  set, a grace timeout writes one fixed stderr line without the transport detail. The
+  body is parsed as JSON; a non-JSON body is returned as a
   `raw` string, and both servers keep
   at most the first 4096 characters of it. A body nesting objects or arrays more than 100
   levels deep is not parsed either: it comes back as that same `raw` text, so a hostile
@@ -246,7 +247,8 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - A request that fails with an unexpected transport error answers
   `"error": "Request failed"`. The transport's own text is not returned, and is written
   to stderr only when `CNDT_DEBUG` is set. Timeouts, DNS failures and incomplete bodies
-  keep their own messages.
+  keep their own messages; with `CNDT_DEBUG` set, a TLS handshake error the grace turns
+  into the timeout writes one fixed stderr line.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,

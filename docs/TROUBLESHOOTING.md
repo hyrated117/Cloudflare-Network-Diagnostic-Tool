@@ -149,7 +149,8 @@ A tool that completes but fails returns a normal result with
   implementation makes a logging call, so an empty stderr alongside a working
   handshake is expected, not a fault. The one setting that writes there is
   `CNDT_DEBUG`, which prints one line for a `doh_test` that failed with an unexpected
-  transport error; timeouts, DNS failures and incomplete bodies print nothing. stdout
+  transport error and one when the TLS handshake grace reports a timeout; other timeouts,
+  DNS failures and incomplete bodies print nothing. stdout
   carries protocol frames and nothing else.
 - The one exception is a fatal startup error — Node prints `Server error: …` and
   Python a traceback — so capture stderr (`2>/dev/null` hides exactly that).

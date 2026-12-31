@@ -99,14 +99,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `Tools/test_check_workflows.py` cover the new cases.
 - `doh_test` now reports `DoH request exceeded 5 seconds` when a TLS handshake raises
   another error type, such as `ssl.SSLError` or `OSError`, within half a second of the
-  deadline, before the Python deadline timer fires. The grace applies on every platform
-  and covers only the TLS handshake: an error after the handshake is `Request failed`
-  unless the deadline has passed, and a body cut after the deadline reports the timeout
-  rather than the incomplete-body message. `Tools/test_doh_peer_check.py` pins the
-  handshake error inside and outside the grace window, a post-handshake error near the
-  deadline, a real handshake that resets `tls_handshake`, the body deadline cases and a
-  real loopback TLS listener that stays silent until the deadline, and the Windows CI job
-  now runs that file.
+  deadline, before the deadline timer fires. The grace applies on every platform, and
+  both servers use the same half second; it covers only the TLS handshake: an error
+  after the handshake is `Request failed` unless the deadline has passed, and a body cut
+  after the deadline reports the timeout rather than the incomplete-body message. With
+  `CNDT_DEBUG` set, a grace timeout writes one fixed stderr line without the transport
+  detail. `Tools/test_doh_peer_check.py` pins the handshake error inside and outside the
+  grace window, the grace edge, a post-handshake error near the deadline, a connect
+  that succeeds through `wrap_socket` and resets `tls_handshake`, a real TLS handshake
+  that clears the flag, the body deadline cases and a real loopback TLS listener that
+  stays silent until the deadline; CI runs that file on Linux and Windows.
 - `Tools/cap-issue-body.sh` now keeps findings in a capped audit issue body instead of
   keeping only the first page. It keeps the first lines while they fit 20,000 bytes,
   always keeps the last ten lines, and cuts a long line to its first 400 bytes and last

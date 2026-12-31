@@ -3,7 +3,8 @@
 
 The reproducibility check extracts the published archive, so a malicious member must
 never escape the temporary tree. These tests cover the `data` filter path, the fallback
-used by Pythons without the `filter` argument, and the refusal of unsafe members.
+used by Pythons without the `filter` argument, the refusal of unsafe members, and the
+exit codes of `main()`.
 
     python3 Tools/test_check_reproducibility.py
 
@@ -14,6 +15,9 @@ import contextlib
 import importlib.util
 import io
 import pathlib
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -98,10 +102,7 @@ class Extraction(unittest.TestCase):
     def test_unsafe_member_never_escapes_the_destination(self):
         archive = self.archive_with(self.file_member("../escaped.txt"))
         with contextlib.redirect_stderr(io.StringIO()):
-            try:
-                result = check_reproducibility.extract(archive, self.root / "out")
-            except tarfile.TarError:
-                result = False
+            result = check_reproducibility.extract(archive, self.root / "out")
         self.assertIs(result, False)
         self.assertFalse((self.root / "escaped.txt").exists())
 
@@ -131,6 +132,63 @@ class Extraction(unittest.TestCase):
         self.assertIs(result, False)
         self.assertFalse((self.root / "out" / "fine.txt").exists())
         self.assertFalse((self.root / "bad.txt").exists())
+
+
+class Main(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = pathlib.Path(self.temporary.name)
+        self.version = (check_reproducibility.REPO_ROOT / "VERSION").read_text(
+            encoding="utf-8"
+        ).strip()
+
+    def run_main(self, assets):
+        argv = ["check-reproducibility.py", self.version, str(assets)]
+        error = io.StringIO()
+        with unittest.mock.patch.object(sys, "argv", argv):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                error
+            ):
+                code = check_reproducibility.main()
+        return code, error.getvalue()
+
+    def test_main_returns_zero_for_matching_archives(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        build_root = self.root / "build"
+        subprocess.run(
+            [
+                str(check_reproducibility.REPO_ROOT / "Tools" / "build-package.sh"),
+                self.version,
+                str(build_root),
+            ],
+            check=True,
+            cwd=str(check_reproducibility.REPO_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        built_archive = build_root / f"v{self.version}" / "mcp-installer-pack.tar.gz"
+        shutil.copyfile(built_archive, assets / "mcp-installer-pack.tar.gz")
+
+        code, _ = self.run_main(assets)
+        self.assertEqual(code, 0)
+
+    def test_main_returns_one_for_unsafe_archive_without_crashing(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        unsafe = self.root / "unsafe.tar.gz"
+        with tarfile.open(unsafe, "w:gz") as tar:
+            info = tarfile.TarInfo("../escaped.txt")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        shutil.copyfile(unsafe, assets / "mcp-installer-pack.tar.gz")
+
+        code, error = self.run_main(assets)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL:", error)
+        self.assertIn("escaped.txt", error)
+        self.assertIn("outside the destination", error)
 
 
 if __name__ == "__main__":

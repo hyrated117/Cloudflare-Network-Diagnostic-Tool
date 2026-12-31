@@ -49,21 +49,20 @@ def extract(archive, destination):
         root = staging.resolve()
         try:
             with tarfile.open(archive, "r:gz") as handle:
-                members = handle.getmembers()
-                refused = [(member.name, refusal(member, root)) for member in members]
-                refused = [(name, why) for name, why in refused if why]
-                for name, why in refused:
-                    print(f"FAIL: {name} {why}", file=sys.stderr)
-                if refused:
-                    return False
                 try:
                     handle.extractall(staging, filter="data")
                 except TypeError:
                     # A Python without the `filter` argument (before 3.8.17, 3.9.17,
                     # 3.10.12, 3.11.4 and 3.12): apply the same refusals by hand rather
                     # than extract unfiltered.
-                    for member in members:
-                        handle.extract(member, staging)
+                    members = handle.getmembers()
+                    refused = [(member.name, refusal(member, root)) for member in members]
+                    refused = [(name, why) for name, why in refused if why]
+                    for name, why in refused:
+                        print(f"FAIL: {name} {why}", file=sys.stderr)
+                    if refused:
+                        return False
+                    handle.extractall(staging)  # noqa: S202 - every member was checked above
         except (tarfile.TarError, EOFError, OSError) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return False

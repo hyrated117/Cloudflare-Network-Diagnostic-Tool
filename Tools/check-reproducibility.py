@@ -67,8 +67,26 @@ def extract(archive, destination):
         except (tarfile.TarError, EOFError, OSError) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return False
-        for entry in staging.iterdir():
-            entry.rename(destination / entry.name)
+        entries = list(staging.iterdir())
+        for entry in entries:
+            target = destination / entry.name
+            if target.exists() or target.is_symlink():
+                print(f"FAIL: {target} already exists", file=sys.stderr)
+                return False
+        moved = []
+        try:
+            for entry in entries:
+                target = destination / entry.name
+                entry.rename(target)
+                moved.append((entry, target))
+        except OSError as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            for source, target in reversed(moved):
+                try:
+                    target.rename(source)
+                except OSError:
+                    pass
+            return False
     return True
 
 

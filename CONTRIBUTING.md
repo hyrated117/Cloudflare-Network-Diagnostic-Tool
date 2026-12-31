@@ -30,12 +30,14 @@ named in its `NOT_HERE` table with what it needs instead, and
 `Tools/check-workflows.py` fails when that table goes stale or when a workflow step or a
 document like this one runs a file the runner already runs with no argument of its own.
 
-A push is the one step the suite never sees. `Tools/pre-push.py` reads the branch checked
-out here before it leaves: whether the work on it is already in `origin/main`, how many
-commits it has that `main` does not and how far behind it is, and whether `origin/<branch>`
-still exists. That last question is the one that matters, because a branch GitHub deleted
-on merge is recreated by an ordinary push with nothing but a `* [new branch]` line to show
-it, and the change it duplicates is then on `main` with its pull request closed.
+A commit is still local, but `Tools/pre-commit.py` can run the IDNA2003 table check on
+staged files before each one when linked as `.git/hooks/pre-commit`. The push is the one
+step the suite never sees. `Tools/pre-push.py` reads the branch checked out here before it
+leaves: whether the work on it is already in `origin/main`, how many commits it has that
+`main` does not and how far behind it is, and whether `origin/<branch>` still exists. That
+last question is the one that matters, because a branch GitHub deleted on merge is
+recreated by an ordinary push with nothing but a `* [new branch]` line to show it, and the
+change it duplicates is then on `main` with its pull request closed.
 
 Whether the work is already in `main` is read three ways, because this repository
 squash-merges. The branch's tip may be an ancestor of `main`. Or `git cherry` may mark
@@ -215,9 +217,9 @@ A skip's reason is prose, so the rule holds it to the tree as well: every workfl
 reason names must exist and must run that file in a `run:` block, a reason that names no
 workflow fails because a file some other step happens to mention backs no claim, and a
 file no workflow can run would be named in the check's `NOT_IN_CI` with why, so an
-exception stays one visible line instead of a reason nothing verifies. That table is
-empty: the image check needs the network, and the `lint` job pulls that image anyway, so
-it runs there.
+exception stays one visible line instead of a reason nothing verifies. That table names
+the local commands no workflow can run, such as `check-release-record.py` and
+`check-release-readiness.py`.
 
 The runner discovers by two filename families, so a script under any other name would be
 run by nothing and reported by nothing. A further rule closes that: every `Tools/*.py`
@@ -446,21 +448,37 @@ run files an issue, so a flaky response would open one about a schema that is so
 401, 403 or 404 is not retried: the refusal is the whole answer. Neither is a body that
 does not parse, since a second read returns the same bytes.
 
-`.github/workflows/ruleset-audit.yml` runs `Tools/check-ruleset.py` daily and on demand. The
-ruleset is what makes a check block: it lives in GitHub, not in the tree, so a context
+`.github/workflows/ruleset-audit.yml` runs `Tools/check-ruleset.py` daily and on demand.
+It also runs `Tools/check-duplicate-prs.py` in a read-only `duplicate-prs` job
+(`contents: read` and `pull-requests: read`), reporting open pull requests whose change
+is already on `main` or matches another open pull request in its log and step summary.
+That job opens no issue and its findings do not fail the run. The ruleset is what makes
+a check block: it lives in GitHub, not in the tree, so a context
 removed from it — or replaced by a name no workflow reports — leaves every check here green
 and the merge button back. The script reads the checks `main` pins from
 `Tools/check-workflows.py` — `REQUIRED_CONTEXTS`, the checks `ci.yml` reports, plus the pin
-review `REVIEW_CHECK`, which only `pin-review.yml` reports — and compares them with the
-ruleset the API returns, failing on a context the ruleset drops (it no longer blocks), a
-context it carries that nothing pins (it can wait forever and block every merge), a required
-context it does not pin to app `15368` (a run any app posts under that name would satisfy
-it), a missing `required_status_checks` rule, a missing `pull_request` rule — which reopens
+review `REVIEW_CHECK`, which only `pin-review.yml` reports — and adds the external
+`qlty check` status that Qlty's GitHub App posts on pull requests. It compares them with
+the ruleset the API returns, failing on a context the ruleset drops (it no longer blocks),
+a context it carries that nothing pins (it can wait forever and block every merge), a
+required context it does not pin to its app (`15368` for the workflow checks, `890766` for
+`qlty check`, since a run any app posts under that name would satisfy it), a missing
+`required_status_checks` rule, a missing `pull_request` rule — which reopens
 direct pushes, where a commit never becomes a pull request and the review and checks never
 run — a ruleset whose `enforcement` is not `active`, one whose `target` is not `branch` (it
 then enforces on tags while `main` is blocked by nothing, because `~ALL` still covers the
 default branch), a `bypass_actors` entry (that actor merges past the checks), and a
-`ref_name` condition that no longer covers the default branch or excludes it. The read is
+`ref_name` condition that no longer covers the default branch or excludes it. It also
+audits the tag ruleset that restricts `refs/tags/v*` tags: it must be `active`, target
+`tag`, cover version tags with `creation`, `update` and `deletion` rules, and let only
+`RepositoryRole 5` (Admin) bypass it with `bypass_mode` `always`. GitHub returns
+`bypass_actors` only with write access to the ruleset, so a missing list skips only that
+bypass check and prints a note
+naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
+scheduled run or reading the list as empty. When `RULESET_TOKEN` is set but the list is
+still hidden, the run fails so a token with too few permissions cannot leave the check
+silently off. A readable list that is wrong still fails.
+The read is
 retried a bounded five times, with a doubling pause from five seconds, when the failure is
 one another attempt can survive — a connection that does not open, a timeout (including
 Python 3.8 `socket.timeout` during a read), or a status in `RETRY_STATUSES` (500, 502, 503
@@ -471,15 +489,21 @@ whole answer, and the message would only be delayed. A 403 is read before it is 
 permissions, since GitHub answers an exhausted quota with 403 too:
 `x-ratelimit-remaining: 0`, `retry-after`, or a body that says "rate limit" makes it a rate
 limit that judged nothing, with the reset time, rather than a missing `RULESET_TOKEN`.
-`Tools/test_check_ruleset.py` pins those both ways without the network. The read needs no
-secret while this repository is public: the endpoint answers an unauthenticated request, and
-`GITHUB_TOKEN` is passed only to lift the unauthenticated quota. A private repository would
+`Tools/test_check_ruleset.py` pins those both ways without the network. The branch read
+needs no secret while this repository is public: the endpoint answers an unauthenticated
+request, and `GITHUB_TOKEN` is passed only to lift the unauthenticated quota. The tag
+audit's `bypass_actors` check needs a token with `Administration: write` stored as
+`RULESET_TOKEN`; the workflow passes that secret when it exists, and without it the bypass
+check is skipped with a note and the run stays green. If the secret is set but the list
+is still hidden, the run fails and asks for `Administration: write` or for the secret to
+be unset. A private repository would also
 need `Administration: read`, which a workflow cannot request — `administration` is not a
-`permissions:` key — so it would have to come from a fine-grained token stored as
-`RULESET_TOKEN`; the refused-read message says exactly that. A failed run files an issue the
-way the pin audit does — one issue, opened by the first failure, commented on by each later
-one and closed when the audit passes, with the `FAIL` lines in the body — so a drift is read
-instead of sitting as a red scheduled row; that is why the workflow asks for `issues: write`,
+`permissions:` key — so the refused-read
+message says a fine-grained token stored as `RULESET_TOKEN` is the fix. A failed run files
+an issue the way the pin audit does — one issue, opened by the first failure, commented on
+by each later one and closed when the audit passes, with the `FAIL` lines in the body — so
+a drift is read instead of sitting as a red scheduled row; that is why the workflow asks
+for `issues: write`,
 and `Tools/check-workflows.py` holds its issue steps in place beside the pin audit's. Those
 steps are also the half a passing run never reaches, and the fault they report is not
 something to stage — un-requiring a check reopens merges to `main`, and a pin is only
@@ -1056,6 +1080,17 @@ hands node, checked against a Windows-shaped path, and the `PATH` lookup `trace_
 does before spawning, so a binary outside `PATH` or one it cannot execute is
 `unavailable` rather than a trace or an error.
 
+`Tools/check-idna-tables.py` keeps the IDNA2003 tables embedded in `server/index.js` equal
+to Python's `stringprep` and `unicodedata.ucd_3_2_0` tables. It checks the B.1 set, the
+prohibited, Bidi and assigned ranges, then runs the server's own mapping functions in Node
+for every Unicode code point (0..10FFFF) and compares each result with Python's,
+including all 650 B.3 exceptions. For points unassigned in Unicode 3.2 it maps the server's
+prepared text with Python's tables, so runtime case or NFC differences do not hide mapping
+drift. `Tools/test_check_idna_tables.py` pins the parser, the failure messages and the
+Node comparison. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data
+when a change is needed. To run the table check on staged files before every commit, link
+the hook: `ln -s ../../Tools/pre-commit.py .git/hooks/pre-commit`.
+
 `Tools/test_parity.py` pushes the Python/Node comparison past the fixed conformance cases: a
 seeded random corpus (plus a fixed edge list) of odd argument types, missing and extra keys,
 nulls, malformed lines, credentials and non-HTTP schemes in a DoH URL, a NUL byte in a
@@ -1068,17 +1103,21 @@ de-duplicated copy of itself. The paths that normally need a network are compare
 resolution is stubbed in both runtimes from one table (A, AAAA, both, neither, and Unicode
 names) and DoH is served by a loopback fixture (200, 404, 503, a redirect, empty, non-JSON,
 over the 64 KiB cap), with each outcome asserted rather than merely diffed. The Unicode cases
-cover what the standard library lets the servers share — case and NFC normalisation land on
-one punycode name, and a malformed label is refused by both — and the two characters the
-standards cannot agree on: `faß.test` and `ς.test` encode differently under Python's IDNA2003
-and Node's UTS#46, so `IDN_DIVERGENT` pins each server's exact answer, keeps them out of the
-strict diff, and fails if they ever stop differing. Two structurally invalid ASCII names
-(`a..b`, an over-long label) are compared too: the resolver is asked and rejects them, and
-both servers must report the same `domain is not a valid hostname` result instead of
-CPython's `UnicodeError` or c-ares's `EBADNAME`. MX, NS, SOA and TXT record lookups are
-stubbed from one record table as well: the Python stub answers the server's UDP DNS query
-through a socket fake, the Node stub answers the `Resolver` call, and each answer is
-asserted for its documented shape, sort order and de-duplication. It is deterministic and
+cover case and NFC normalisation, the IDNA2003 deviation mappings (`ß` to `ss`, final
+sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed), leading combining
+marks, Bidi context for Arabic-Indic digits, compatibility expansion (including labels
+split by a mapped dot), format characters, Hebrew presentation forms, Unicode 3.2 case
+mapping, fullwidth digits, Unicode dot separators and numeric final labels:
+`faß.test`, `ς.test`, `ς.1`, joiner names, `a\u0660b.test` and `a\u2488b.test` reach
+one ASCII name on both servers, and malformed, prohibited or Bidi-invalid labels are
+refused by both. Two structurally invalid ASCII names (`a..b`, an
+over-long label) are compared too:
+the resolver is asked and rejects them, and both servers must report the same
+`domain is not a valid hostname` result instead of CPython's `UnicodeError` or c-ares's
+`EBADNAME`. MX, NS, SOA and TXT record lookups are stubbed from one record table as well:
+the Python stub answers the server's UDP DNS query through a socket fake, the Node stub
+answers the `Resolver` call, and each answer is asserted for its documented shape, sort
+order and de-duplication. It is deterministic and
 offline — `trace_route` runs a shim traceroute that succeeds for one destination and exits
 1 for another, and `health_score` is never generated — and `Validate` runs it as
 `Diff the servers on randomized requests`.
@@ -1377,6 +1416,37 @@ into all of them. To bump:
 `python3 Tools/check-version.py` checks all of it locally: it fails when a site
 drifts from `VERSION`, when the changelog's newest dated section names another
 version, or when that version's release notes are missing or mis-titled.
+
+Before tagging, `python3 Tools/check-release-changelog.py` compares the non-merge
+commits since the previous reachable version tag with the newest `CHANGELOG.md`
+section. It fails when a commit that changes code, workflows or tooling shares no
+word of four or more letters with that section, apart from generic words. Merge
+commits are skipped because the commits on their branches are checked. Commits that
+touch only docs or tests, and empty commits, need no entry. A commit is skipped as a
+release bump only when its subject says `release bump`, it touches only version files
+and docs, and its version-file diff replaces version strings alone; any other change
+makes it checked.
+A commit whose message has a `Changelog: none` line opts out as internal release work
+that needs no entry.
+
+For the single pre-tag gate, `python3 Tools/check-release-readiness.py` runs
+`python3 Tools/run-tests.py`, `python3 Tools/check-version.py` and
+`python3 Tools/check-release-changelog.py`, then checks that the newest `CHANGELOG.md`
+section and `release/v<version>/release-notes.md` are dated today (UTC), that npm and
+PyPI do not already hold the target version, that `git status --porcelain` is empty,
+and that `HEAD` is an ancestor of the local `origin/main` ref, so fetch `main` first.
+It is read-only and neither tags nor publishes. It needs network access to both
+registries, unless `--dry-run` is passed to skip the npm and PyPI checks. When the
+version is not published but the package itself does not exist on its registry, the
+gate prints a `warning:` line and still passes: npm trusted publishing cannot create
+a new npm package, so the first npm publish needs a token or a manual publish, and
+PyPI needs a pending trusted publisher or a first publish with a token.
+
+A GitHub tag ruleset, `Restrict v* tag creation to repository admins`, allows only
+repository admins to create tags matching `refs/tags/v*`. The ruleset audit checks that it
+stays active, keeps its `creation`, `update` and `deletion` rules for `refs/tags/v*`, and
+lets only repository admins bypass it. `release.yml` also verifies that the tagged commit
+is on `main` before it builds or publishes, so tag a commit that is on `main`.
 
 ## Conventions
 

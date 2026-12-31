@@ -12,15 +12,27 @@
 ## MCP protocol
 
 - `server/index.js` and `server/index.py` speak JSON-RPC 2.0, one message per line,
-  over stdio, and both speak protocol version `2024-11-05`: `initialize` echoes it when
-  asked for and answers `2024-11-05` for any other requested version.
+  over stdio. They support legacy protocol versions `2024-11-05`, `2025-03-26`,
+  `2025-06-18` and `2025-11-25` through `initialize`: echo a requested legacy version,
+  and answer `2025-11-25` for any other requested version. They also support the
+  modern `2026-07-28` stateless protocol: `server/discover`, per-request `_meta`
+  (`io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`), `resultType: "complete"`, a result
+  `_meta["io.modelcontextprotocol/serverInfo"]`, cache hints `ttlMs` / `cacheScope` on
+  discovery and tool listing, and `-32022` with `data.supported` / `data.requested`
+  for an unsupported modern version. Keep both servers identical on these rules.
+- Every tool in `tools/list` carries MCP `annotations` (`title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, `openWorldHint` true except
+  `export_results`). Keep them identical on both servers.
 - Protocol frames go to stdout and nothing else: never write logs, diagnostics or
   warnings there. The servers make no logging calls, so stderr stays empty except
   for a fatal startup error.
 - Preserve error behaviour: `-32700` parse error, `-32600` invalid request,
-  `-32601` method not found, `-32602` invalid params. Notifications receive no reply.
+  `-32601` method not found, `-32602` invalid params, `-32022` unsupported protocol
+  version. Notifications receive no reply.
 - Keep the result shape: `content[0].text` (the result as a JSON string),
-  `structuredContent`, and `isError` when `status == "error"`.
+  `structuredContent`, and `isError` when `status == "error"`. Legacy results keep it
+  unchanged; modern results add `resultType: "complete"` and the server info `_meta`.
 - Tool names, input schemas and status values are part of the interface — keep them
   backward compatible.
 
@@ -60,14 +72,21 @@
   the string that was sent. Both servers de-duplicate and sort `dns_check` addresses; keep
   the order identical, because the parity diff checks every list against a sorted copy of
   itself rather than only against the other server.
-- `dns_check` lowercases and NFC-normalises a Unicode domain, then converts it with each
-  runtime's IDNA (Python: IDNA2003, Node: UTS#46) and reports the resolved ASCII name.
-  Keep the shared steps identical; `faß.test` and `ς.test` still encode differently by
-  standard, and `Tools/test_parity.py`'s `IDN_DIVERGENT` pins both answers. Only a name
-  that needed conversion is label-checked: one that is not a valid hostname is refused
-  with `domain is not a valid hostname` on both servers. Plain ASCII input still goes to
-  the resolver, but a malformed ASCII name the resolver rejects gets that same shared
-  message instead of CPython's `UnicodeError` or c-ares's `EBADNAME`.
+- `dns_check` lowercases and NFC-normalises a Unicode domain, then converts it with
+  IDNA2003 on both servers and reports the resolved ASCII name. Python uses its `idna`
+  codec; Node applies the same RFC 3454/Unicode 3.2 tables, per-label bounds, Bidi checks
+  and punycode encoder, not WHATWG `domainToASCII` (UTS#46). Lowercasing still follows
+  each runtime's Unicode version, so avoid newer cased code points unless both runtimes
+  agree. `Tools/check-idna-tables.py` checks the embedded tables against Python's and
+  runs the server's mapping in Node for every Unicode code point (0..10FFFF);
+  `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data. Keep lone
+  surrogates prohibited. Keep those steps identical: `faß.test` resolves to `fass.test`,
+  `ς.test` to `xn--4xa.test`, `ς.1` to `xn--4xa.1`,
+  and leading combining marks, Bidi context, compatibility expansion and numeric final
+  labels agree. Only a name that needed conversion is label-checked: one that is not a
+  valid hostname is refused with `domain is not a valid hostname` on both servers. Plain
+  ASCII input still goes to the resolver, but a malformed ASCII name the resolver rejects
+  gets that same shared message instead of CPython's `UnicodeError` or c-ares's `EBADNAME`.
 - A name that produced no addresses reports the shared `domain does not resolve` on both
   servers, never the resolver's own wording, which differs by runtime and platform. Both
   call the system resolver, so the hosts file is consulted before DNS: Node uses

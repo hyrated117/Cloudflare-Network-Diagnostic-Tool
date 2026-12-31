@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+# qlty-ignore(bandit:B404): the test runs the Worker's signer in Node.js.
 import subprocess
 import tempfile
 import unittest
@@ -47,8 +48,8 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 WORKER_CODE = HERE.parent / "infra" / "main-health-dispatch" / "src" / "index.js"
 AT = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
-SECRET = "test-worker-heartbeat-secret"
-OTHER_SECRET = "another-worker-heartbeat-secret"
+KEY = "test-worker-heartbeat-secret"
+OTHER_KEY = "another-worker-heartbeat-secret"
 # A name the Worker does not read, for a code file built to name it.
 OTHER = "GITHUB_RELEASE_TOKEN"
 
@@ -64,7 +65,7 @@ def load(name, filename):
 dispatcher = load("check_dispatcher", "check-dispatcher.py")
 
 
-def proof(issued, secret=SECRET):
+def proof(issued, secret=KEY):
     """A valid `v1.<seconds>.<hex>` proof for the checker's signed scope."""
     message = f"{dispatcher.PROOF_SCOPE}:{issued}"
     signature = hmac.new(
@@ -78,7 +79,7 @@ def run(
     worker=True,
     proof_token=None,
     issued=None,
-    secret=SECRET,
+    secret=KEY,
     **fields,
 ):
     """One entry from the runs listing, started `hours` before the held clock."""
@@ -104,7 +105,7 @@ def run(
 class VerdictTest(unittest.TestCase):
     """What each answer from the API means, with the clock held still."""
 
-    def judge(self, answer, bound=3.0, secret=SECRET):
+    def judge(self, answer, bound=3.0, secret=KEY):
         """One verdict against a fake runs listing, read as `report` reads it."""
         if "workflow_runs" in answer:
             body = answer
@@ -192,11 +193,11 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("unverified dispatch", line)
 
     def test_a_run_signed_with_another_secret_does_not_count(self):
-        fresh, line = self.judge(run(hours=0.05, secret=OTHER_SECRET))
+        fresh, line = self.judge(run(hours=0.05, secret=OTHER_KEY))
         self.assertIsNone(fresh)
         self.assertIn("signature does not verify", line)
         self.assertIn("wrong signature", line)
-        self.assertNotIn(OTHER_SECRET, line)
+        self.assertNotIn(OTHER_KEY, line)
 
     def test_a_tampered_proof_does_not_count(self):
         created = AT - timedelta(hours=0.05)
@@ -218,14 +219,14 @@ class VerdictTest(unittest.TestCase):
         self.assertNotIn("wrong signature", line)
 
     def test_a_missing_secret_verifies_nothing(self):
-        fresh, line = self.judge(run(hours=0.05), secret="")
+        fresh, line = self.judge(run(hours=0.05), secret=None)
         self.assertIsNone(fresh)
         self.assertIn("unverified dispatch", line)
         self.assertIn("missing secret", line)
 
     def test_unverified_signed_attempts_inside_the_bound_stay_unknown(self):
         fresh, line = self.judge(
-            [run(hours=0.05), run(hours=1.0)], secret=OTHER_SECRET
+            [run(hours=0.05), run(hours=1.0)], secret=OTHER_KEY
         )
         self.assertIsNone(fresh)
         self.assertIn("does not report a stop yet", line)
@@ -237,7 +238,7 @@ class VerdictTest(unittest.TestCase):
         # sending recent unverified dispatches. Once those signed attempts are older than
         # the bound, the unknown state ends and a stop is reported.
         fresh, line = self.judge(
-            [run(hours=0.05), run(hours=4.0)], secret=OTHER_SECRET
+            [run(hours=0.05), run(hours=4.0)], secret=OTHER_KEY
         )
         self.assertIs(fresh, False)
         self.assertIn("oldest signed dispatch that does not verify", line)
@@ -249,12 +250,12 @@ class VerdictTest(unittest.TestCase):
 
     def test_the_unverified_bound_moves_with_the_flag(self):
         runs = [run(hours=0.05), run(hours=4.0)]
-        self.assertIsNone(self.judge(runs, bound=6.0, secret=OTHER_SECRET)[0])
-        self.assertIs(self.judge(runs, bound=3.0, secret=OTHER_SECRET)[0], False)
+        self.assertIsNone(self.judge(runs, bound=6.0, secret=OTHER_KEY)[0])
+        self.assertIs(self.judge(runs, bound=3.0, secret=OTHER_KEY)[0], False)
 
     def test_a_missing_secret_reports_a_stop_after_the_bound(self):
         fresh, line = self.judge(
-            [run(hours=0.05), run(hours=4.0)], secret=""
+            [run(hours=0.05), run(hours=4.0)], secret=None
         )
         self.assertIs(fresh, False)
         self.assertIn("secret is missing", line)
@@ -322,7 +323,7 @@ class VerdictTest(unittest.TestCase):
 class WorkerSignerTest(unittest.TestCase):
     """The Worker's JavaScript signer and this Python checker agree on one real proof."""
 
-    def worker_inputs(self, secret=SECRET):
+    def worker_inputs(self, secret=KEY):
         """Run the Worker's `scheduled` with a fake fetch and return its dispatch inputs."""
         with tempfile.TemporaryDirectory() as folder:
             worker = Path(folder) / "index.mjs"
@@ -351,6 +352,7 @@ class WorkerSignerTest(unittest.TestCase):
                 "__WORKER__", json.dumps(worker.as_uri())
             ).replace("__HEARTBEAT__", json.dumps(secret))
             node = shutil.which("node")
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             completed = subprocess.run(
                 [node, "--input-type=module", "--eval", script],
                 cwd=str(HERE.parent),
@@ -376,22 +378,22 @@ class WorkerSignerTest(unittest.TestCase):
         entry["created_at"] = created.strftime(dispatcher.STAMP)
         entry["run_started_at"] = created.strftime(dispatcher.STAMP)
         entry["display_title"] = f"{dispatcher.WORKER_TITLE} {worker_proof}"
-        self.assertTrue(dispatcher.valid_proof(entry, SECRET))
+        self.assertTrue(dispatcher.valid_proof(entry, KEY))
         fresh, line = dispatcher.verdict(
-            [entry], created + timedelta(minutes=1), 3.0, secret=SECRET
+            [entry], created + timedelta(minutes=1), 3.0, secret=KEY
         )
         self.assertIs(fresh, True)
         self.assertIn("signed with a valid Worker heartbeat", line)
-        self.assertFalse(dispatcher.valid_proof(entry, OTHER_SECRET))
+        self.assertFalse(dispatcher.valid_proof(entry, OTHER_KEY))
         last = "0" if worker_proof[-1] != "0" else "1"
         entry["display_title"] = f"{dispatcher.WORKER_TITLE} {worker_proof[:-1]}{last}"
-        self.assertFalse(dispatcher.valid_proof(entry, SECRET))
+        self.assertFalse(dispatcher.valid_proof(entry, KEY))
 
 
 class ReportTest(unittest.TestCase):
     """What the step prints, which the issue step reads."""
 
-    def report(self, body=None, error=None, arguments=None, secret=SECRET):
+    def report(self, body=None, error=None, arguments=None, secret=KEY):
         """Run the report against a fake read, and return its lines."""
 
         def reader(repo, token):
@@ -432,7 +434,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("ok: ", text)
         self.assertNotIn("stalled: ", text)
         self.assertNotIn("::warning", text)
-        self.assertNotIn(SECRET, text)
+        self.assertNotIn(KEY, text)
         self.assertTrue(text.rstrip().endswith("state: complete"))
 
     def test_one_signed_dispatch_is_a_clear(self):
@@ -444,7 +446,7 @@ class ReportTest(unittest.TestCase):
 
     def test_a_missing_heartbeat_secret_is_unknown_when_recent(self):
         code, text = self.report(
-            body={"workflow_runs": [run(hours=0.03)]}, secret=""
+            body={"workflow_runs": [run(hours=0.03)]}, secret=None
         )
         self.assertEqual(code, 0)
         self.assertIn("::warning::WORKER_HEARTBEAT_SECRET is not set", text)
@@ -455,14 +457,14 @@ class ReportTest(unittest.TestCase):
 
     def test_a_missing_heartbeat_secret_files_a_stop_after_the_bound(self):
         code, text = self.report(
-            body={"workflow_runs": [run(hours=0.05), run(hours=4.0)]}, secret=""
+            body={"workflow_runs": [run(hours=0.05), run(hours=4.0)]}, secret=None
         )
         self.assertEqual(code, 0)
         self.assertIn("::warning::WORKER_HEARTBEAT_SECRET is not set", text)
         self.assertIn("\nstalled: ", "\n" + text)
         self.assertIn("secret is missing", text)
         self.assertIn("missing secret", text)
-        self.assertNotIn(SECRET, text)
+        self.assertNotIn(KEY, text)
         self.assertTrue(text.rstrip().endswith("state: complete"))
 
     def test_each_failed_proof_cause_reaches_the_log_and_summary(self):
@@ -473,25 +475,25 @@ class ReportTest(unittest.TestCase):
                 "recent stale",
                 "stale timestamp",
                 {"workflow_runs": [run(hours=0.05, proof_token=proof(stale_issued))]},
-                SECRET,
+                KEY,
             ),
             (
                 "old stale",
                 "stale timestamp",
                 {"workflow_runs": [run(hours=4.0, issued=old_issued)]},
-                SECRET,
+                KEY,
             ),
             (
                 "recent wrong",
                 "wrong signature",
-                {"workflow_runs": [run(hours=0.05, secret=OTHER_SECRET)]},
-                SECRET,
+                {"workflow_runs": [run(hours=0.05, secret=OTHER_KEY)]},
+                KEY,
             ),
             (
                 "old wrong",
                 "wrong signature",
-                {"workflow_runs": [run(hours=4.0, secret=OTHER_SECRET)]},
-                SECRET,
+                {"workflow_runs": [run(hours=4.0, secret=OTHER_KEY)]},
+                KEY,
             ),
             (
                 "recent missing",
@@ -531,7 +533,7 @@ class ReportTest(unittest.TestCase):
                 summary = path.read_text(encoding="utf-8")
                 self.assertIn(cause, text)
                 self.assertIn(cause, summary)
-                for value in (SECRET, OTHER_SECRET):
+                for value in (KEY, OTHER_KEY):
                     self.assertNotIn(value, text)
                     self.assertNotIn(value, summary)
 
@@ -568,7 +570,7 @@ class ReportTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             dispatcher.main(
-                ["--repo", "someone/else"], reader=reader, now=AT, secret=SECRET
+                ["--repo", "someone/else"], reader=reader, now=AT, secret=KEY
             )
         self.assertEqual(seen, ["someone/else"])
 
@@ -616,7 +618,7 @@ class SecretTest(unittest.TestCase):
     def test_the_stalled_line_names_the_secret_the_worker_reads(self):
         name = dispatcher.binding_name()
         self.assertIsNotNone(name, dispatcher.CODE_NAME)
-        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=SECRET)
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=KEY)
         self.assertIn(f"npx wrangler secret put {name}", line)
 
     def test_a_code_that_reads_another_name_moves_the_stalled_line(self):
@@ -624,7 +626,7 @@ class SecretTest(unittest.TestCase):
         name = dispatcher.binding_name(code)
         self.assertEqual(name, OTHER)
         _, line = dispatcher.verdict(
-            [run(hours=4.0)], AT, 3.0, binding=name, secret=SECRET
+            [run(hours=4.0)], AT, 3.0, binding=name, secret=KEY
         )
         self.assertIn(f"npx wrangler secret put {OTHER}", line)
         self.assertNotIn("GITHUB_DISPATCH_TOKEN", line)
@@ -632,13 +634,23 @@ class SecretTest(unittest.TestCase):
     def test_a_code_that_names_no_binding_gives_the_stalled_line_no_name(self):
         self.assertIsNone(dispatcher.binding_name(self.code("export default {};\n")))
         _, line = dispatcher.verdict(
-            [run(hours=4.0)], AT, 3.0, binding=None, secret=SECRET
+            [run(hours=4.0)], AT, 3.0, binding=None, secret=KEY
         )
         self.assertIn(dispatcher.CODE_NAME, line)
+        self.assertIn("under the binding name the live Worker reports", line)
         self.assertNotIn("secret put None", line)
 
     def test_a_binding_in_code_that_cannot_be_read_is_no_name(self):
         self.assertIsNone(dispatcher.binding_name(HERE / "no-such-worker.js"))
+
+    def test_the_recovery_command_is_scoped_to_the_live_binding(self):
+        # A Worker-only rollback can leave the live Worker reading another binding. The
+        # report names the checkout's binding only when the live Worker reports that name.
+        name = dispatcher.binding_name()
+        _, line = dispatcher.verdict([run(hours=4.0)], AT, 3.0, secret=KEY)
+        self.assertIn(f"if the live Worker reports `{name}`", line)
+        self.assertIn(f"set it with `npx wrangler secret put {name}`", line)
+        self.assertIn("otherwise set the binding name the live Worker reports", line)
 
 
 class Redirects(unittest.TestCase):

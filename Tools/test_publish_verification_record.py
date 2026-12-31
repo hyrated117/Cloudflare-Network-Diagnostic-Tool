@@ -3,7 +3,8 @@
 
 Pins what the report job writes on a pass and on a failure, and that a provenance
 problem (tag commit off main, moved tag, target mismatch, replaced served assets) stops
-before any record asset, body marker or passing status is written.
+before any body marker or passing status is written. The record is written into the
+release body, not uploaded as an asset, so a published immutable release can record it.
 
     python3 Tools/test_publish_verification_record.py
 
@@ -144,7 +145,7 @@ class Publish(unittest.TestCase):
             run=gh,
         )
 
-    def test_a_pass_publishes_record_asset_marker_and_status(self):
+    def test_a_pass_writes_the_marker_and_status_without_uploading_an_asset(self):
         gh = Gh()
         record = self.publish(gh)
 
@@ -158,11 +159,17 @@ class Publish(unittest.TestCase):
         self.assertEqual({"sha256": SUMS_SHA}, record["assets"]["SHA256SUMS"])
         self.assertEqual("2026-12-01T10:00:00Z", record["verified_at"])
 
-        self.assertEqual(1, len(gh.uploads))
-        asset_tag, asset_name, asset_text = gh.uploads[0]
-        self.assertEqual((TAG, "verification-record.json"), (asset_tag, asset_name))
-        self.assertEqual(record, json.loads(asset_text))
-
+        self.assertEqual([], gh.uploads)
+        self.assertFalse(
+            any(command[:3] == ["gh", "release", "upload"] for command in gh.commands)
+        )
+        marker = (
+            "<!-- verify-release-record: "
+            + json.dumps(record, sort_keys=True, separators=(",", ":"))
+            + " -->"
+        )
+        self.assertIn(marker, gh.body)
+        self.assertNotIn("attached as", gh.body)
         self.assertIn("**Verification:** verified by [run 123]", gh.body)
         self.assertNotIn("old marker", gh.body)
         self.assertEqual(1, gh.body.count("<!-- verify-release-record:"))
@@ -196,7 +203,7 @@ class Publish(unittest.TestCase):
 
         record = record_module.finalize(prepared, run=gh)
         self.assertEqual(prepared.record, record)
-        self.assertEqual(1, len(gh.uploads))
+        self.assertEqual([], gh.uploads)
         self.assertEqual(1, len(gh.statuses))
         self.assertIn("**Verification:** verified", gh.body)
 
@@ -210,6 +217,19 @@ class Publish(unittest.TestCase):
         with self.assertRaises(record_module.RecordError) as caught:
             record_module.finalize(prepared, run=gh)
         self.assertIn("changed after it was prepared", str(caught.exception))
+        self.assertEqual([], gh.uploads)
+        self.assertEqual([], gh.statuses)
+
+    def test_finalize_refuses_a_body_changed_after_it_was_prepared(self):
+        gh = Gh()
+        prepared = record_module.prepare(
+            REPO, TAG, "success", RUN_URL, "123", ASSETS_ID, VERIFIED_AT, self.workdir, run=gh
+        )
+        prepared.body_file.write_text("Release notes\n", encoding="utf-8")
+
+        with self.assertRaises(record_module.RecordError) as caught:
+            record_module.finalize(prepared, run=gh)
+        self.assertIn("body changed after it was prepared", str(caught.exception))
         self.assertEqual([], gh.uploads)
         self.assertEqual([], gh.statuses)
 

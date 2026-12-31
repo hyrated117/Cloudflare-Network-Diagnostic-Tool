@@ -44,8 +44,15 @@ The servers speak JSON-RPC 2.0, one message per line:
 |---|---|---|
 | `-32700` | Parse error | not valid JSON, or a frame split across lines |
 | `-32600` | Invalid Request | missing `"jsonrpc": "2.0"` or a non-string `method` |
-| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` exist |
-| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format` |
+| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` and `server/discover` exist |
+| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format`, or a modern request (`server/discover`, or a request whose `_meta` names a non-legacy version) without the required `protocolVersion` or `clientCapabilities` |
+| `-32022` | Unsupported protocol version | a modern request whose `params._meta` names a version other than `2026-07-28`; `data.supported` lists all versions and `data.requested` names the value sent |
+
+Legacy clients negotiate with `initialize` and can request `2024-11-05`, `2025-03-26`,
+`2025-06-18` or `2025-11-25`; any other requested version is answered with `2025-11-25`.
+Modern `2026-07-28` clients call `server/discover` and send
+`_meta["io.modelcontextprotocol/protocolVersion"]` and
+`_meta["io.modelcontextprotocol/clientCapabilities"]` with every request.
 
 Notifications (messages without `id`) never get a reply — that is expected, so do
 not wait for one.
@@ -76,11 +83,11 @@ A tool that completes but fails returns a normal result with
   reports `ok`. Both servers de-duplicate and sort the merged list. Record lookups
   (`record_type`) are sorted and de-duplicated the same way.
 - There is no configurable timeout for resolution — it follows the system resolver.
-- A Unicode domain is converted to ASCII and reported in that form
-  (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case and
-  composition do not change the result, but the two servers use different IDNA standards
-  for a few characters, so `faß.test` is `fass.test` in Python and `xn--fa-hia.test` in
-  Node — see the differences table below.
+- A Unicode domain is converted to ASCII with IDNA2003 on both servers and reported in
+  that form (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed.
+  Case, composition, the deviation mappings, compatibility expansion, Bidi context and
+  numeric final labels agree: `faß.test` is `fass.test`, `ς.test` is `xn--4xa.test`, `ς.1`
+  is `xn--4xa.1`, and zero-width joiners U+200C and U+200D are removed.
 - `domain is not a valid hostname` means a name that needed IDNA conversion has an empty
   label, a label over 63 characters or a leading/trailing hyphen. It is refused before the
   resolver is asked, and the result echoes the name as typed. A plain ASCII name is still
@@ -167,7 +174,6 @@ A tool that completes but fails returns a normal result with
 | Behaviour | Node | Python |
 |---|---|---|
 | `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` | `json.dumps`, so `1.0` renders as `1.0` |
-| `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
 Timestamps are not a difference: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as

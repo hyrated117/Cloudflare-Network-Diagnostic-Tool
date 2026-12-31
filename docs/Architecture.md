@@ -24,15 +24,34 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 ## Transport and protocol
 
 - JSON-RPC 2.0, one message per line, over stdio (stdin/stdout).
-- Methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Protocol version: both servers speak `2024-11-05`. `initialize` echoes that version
-  when the client asks for it and answers with it for any other request — a newer or
-  older MCP version, or a value that is not a string — so a client is never told a
-  version the server does not speak.
+- Legacy methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
+  `notifications/initialized`, `ping`, `tools/list`, `tools/call`. The modern
+  `server/discover` method is also answered.
+- Legacy protocol versions: `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`
+  negotiate with `initialize`, which echoes a requested legacy version and answers
+  `2025-11-25` for any other value — a newer or older version, or a non-string — so a
+  client is never told a legacy version the server does not speak.
+- Modern protocol version: `2026-07-28`. `server/discover`, and any request whose
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` is not a legacy version,
+  use the stateless path and must also send
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
+  answers `supportedVersions: ["2026-07-28"]`, `capabilities: {"tools": {}}`,
+  `ttlMs: 3600000`, `cacheScope: "public"`, `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `tools/list` and `tools/call` add
+  `resultType: "complete"` and server info; `tools/list` also carries the same cache
+  hints. A request naming a legacy version in `_meta` stays on the legacy path; a
+  modern request missing `protocolVersion` (on `server/discover`) or
+  `clientCapabilities` is `-32602`; an unsupported version is `-32022` with
+  `data.supported` and `data.requested`. Legacy responses keep their old shape, and
+  notifications are never modern requests.
+- Every tool in `tools/list` carries MCP `annotations`: a `title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint` true for the
+  eight network or process tools and false for `export_results`. See
+  [Modules](./Modules.md#tool-annotations).
 - No MCP resources or prompts are served.
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
-  found, `-32602` invalid parameters. Notifications never receive a response.
+  found, `-32602` invalid parameters, `-32022` unsupported protocol version.
+  Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
   that failed with an unexpected transport error; timeouts, DNS failures and
@@ -40,8 +59,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 
 ## Tool dispatch
 
-Each server keeps a table of tools with a description, an input schema and a
-handler. `tools/call` validates the arguments, runs the handler and returns:
+Each server keeps a table of tools with a description, an input schema, annotations
+and a handler. `tools/list` returns `name`, `description`, `inputSchema` and
+`annotations`. `tools/call` validates the arguments, runs the handler and returns:
 
 - `content[0].text` — the result serialised as JSON
 - `structuredContent` — the same object, structured
@@ -121,20 +141,31 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/test_parity.py` — the same comparison over a seeded random corpus and a fixed
   edge list: odd argument types, missing and extra keys, nulls, malformed lines, bad DoH
   URLs, a NUL byte in a destination and non-ASCII exports. Name resolution is stubbed in
-  both runtimes from one table, which also holds Unicode names: case and NFC variants that
-  must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
-  which the two IDNA standards encode differently and the test pins as deliberate, plus
-  structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. MX, NS, SOA and TXT answers are stubbed from one record table — the
-  Python stub answers the server's wire query through a socket fake — and every record
-  answer is asserted for shape, sort order and de-duplication. DoH is served by a loopback
-  fixture, so the success and
-  error results that normally need a network are compared and asserted too. Timestamps are
+  both runtimes from one table, which also holds Unicode names: case and NFC variants,
+  IDNA2003 deviation characters, leading combining marks, Arabic-Indic Bidi context,
+  compatibility expansion, format characters, Hebrew presentation forms and numeric
+  final labels that encode the same ASCII name or refusal, a malformed label both servers
+  refuse, plus structurally invalid ASCII names the resolver rejects and both servers
+  must report with one shared message. MX, NS, SOA and TXT answers are stubbed from one
+  record table — the Python stub answers the
+  server's wire query through a socket fake — and every record answer is asserted for
+  shape, sort order and de-duplication. DoH is served by a loopback fixture, so the
+  success and error results that normally need a network are compared and asserted too.
+  Timestamps are
   compared by shape (`YYYY-MM-DDTHH:MM:SS.mmmZ`) rather than ignored, each `doh_test`
   result's `url` is compared with the string that was sent, including a fixture endpoint
   addressed without a path, so a normalising echo fails, and every `dns_check` address
   list is compared with a sorted, de-duplicated copy of itself. Deterministic;
   `Validate` runs it as `Diff the servers on randomized requests`.
+- `Tools/check-idna-tables.py` — every Unicode 3.2 IDNA2003 table in `server/index.js` is
+  built from `stringprep` and `unicodedata.ucd_3_2_0` and compared with the server's
+  declarations. The check also evaluates the server's own mapping functions in Node for
+  every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and compares
+  each result with Python's mapping. For points unassigned in Unicode 3.2 it maps the
+  server's prepared text with Python's tables, so runtime case or NFC differences do not
+  hide mapping drift. `Tools/test_check_idna_tables.py` pins the parser and each difference
+  message. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data, and
+  `Tools/pre-commit.py` runs the check on staged files before a commit.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.
@@ -337,10 +368,20 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   enforcing on tags, so `main` would be blocked by nothing. The `pull_request` rule must
   also be there: it is what keeps a commit from being pushed straight to the default
   branch, the one route where neither the pin review nor the required checks are ever
-  created. Each required context must also carry app `15368` (GitHub Actions): an entry
-  without that pin is satisfied by a run any app posts under the name, so a stranger's run
-  could stand in for the gate. The rule's approval settings are policy and only add gates,
-  so they are not compared.
+  created. Each required context must also carry its app: `15368` (GitHub Actions) for
+  workflow checks and `890766` (Qlty) for `qlty check`, which Qlty's GitHub App reports
+  outside the workflows. An entry without that pin is satisfied by a run any app posts
+  under the name, so a stranger's run could stand in for the gate. The rule's approval
+  settings are policy and only add gates,
+  so they are not compared. The same run audits the tag ruleset that restricts
+  `refs/tags/v*` tags: it must be active, target `tag`, cover version tags with `creation`,
+  `update` and `deletion` rules, and let only repository admins bypass it; a response that
+  leaves out
+  `bypass_actors` skips only the bypass check with a note naming `RULESET_TOKEN` (GitHub
+  returns the list only with write access to the ruleset) instead of failing the scheduled
+  run or reading the list as empty, while a readable list that is wrong still fails. If
+  `RULESET_TOKEN` is set but the list is still hidden, the run fails with a message about
+  the token's access rather than leaving the check silently off.
   The read is retried a bounded five times with a doubling pause from five seconds on a
   failure another attempt can survive — a connection that does not open, a timeout
   (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,
@@ -395,6 +436,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   macOS can: `libressl` derives the archive's key with the system `/usr/bin/openssl`, and
   `trace` runs `--live-trace 127.0.0.1`, so the BSD `traceroute` is executed instead of
   stubbed.
+- `.github/workflows/ruleset-audit.yml` — runs `Tools/check-ruleset.py` daily and on
+  demand, and its read-only `duplicate-prs` job runs `Tools/check-duplicate-prs.py` to
+  report open pull requests whose change is already on `main` or matches another open
+  pull request in its log and step summary. That job opens no issue and never fails for a
+  finding.
 - `.github/workflows/pin-audit.yml` — runs `Tools/check-pins.py` daily and on demand with
   the job's own `GITHUB_TOKEN`, since the audit's dozen lookups outrun the
   unauthenticated quota and a 403 from it reads like a stale pin. A failure opens an issue

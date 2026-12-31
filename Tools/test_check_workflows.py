@@ -11576,7 +11576,7 @@ class DispatcherIssueRule(unittest.TestCase):
             for step in job.get("steps") or []
             if "Tools/check-dispatcher.py" in str(step.get("run") or "")
         )
-        del reader["env"][check_workflows.DISPATCHER_HEARTBEAT_SECRET]
+        del reader["env"][check_workflows.DISPATCHER_HEARTBEAT_NAME]
         problems = self.failures(data)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("does not receive WORKER_HEARTBEAT_SECRET", problems[0])

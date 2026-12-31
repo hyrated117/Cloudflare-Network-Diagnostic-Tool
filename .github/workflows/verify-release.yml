@@ -378,10 +378,10 @@ jobs:
       cancel-in-progress: false
       queue: max
     permissions:
-      # The issue, the verification record asset and release body marker, and the tag
-      # commit status are the writes, granted on this job alone: the two verification jobs
-      # need nothing but reads. Signing the record needs an OIDC token and the attestations
-      # scope, which the attest step uses before the record is published.
+      # The issue, the release body record marker, and the tag commit status are the
+      # writes, granted on this job alone: the two verification jobs need nothing but
+      # reads. Signing the record needs an OIDC token and the attestations scope, which
+      # the attest step uses before the record is published.
       contents: write
       issues: write
       statuses: write
@@ -1402,11 +1402,14 @@ jobs:
           reconcile_alert
 
       # The release page is where a release reader looks, and the tag commit's status is
-      # where branch protection and package tools look. The pass is split into three steps
-      # so the record is signed before anything is published: prepare validates provenance
-      # and writes verification-record.json, actions/attest signs that exact file with a
-      # Sigstore certificate, and publish uploads it, writes the release body marker and
-      # posts the status. A failed attestation leaves no passing record or status behind.
+      # where branch protection and package tools look. A published release can be
+      # immutable, so its assets cannot be added after publishing, while its notes remain
+      # editable: the record is written into the body marker instead of uploaded as an
+      # asset. The pass is split into three steps so the record is signed before anything
+      # is published: prepare validates provenance and writes verification-record.json,
+      # actions/attest signs that exact file with a Sigstore certificate, and publish
+      # writes the release body marker and posts the status. A failed attestation leaves no
+      # passing record or status behind.
       # Prepare exits non-zero on a provenance problem (tag commit not on main, moved tag,
       # target mismatch, or served assets that no longer match the verified pair), so no
       # passing record is written for a tag that changed.

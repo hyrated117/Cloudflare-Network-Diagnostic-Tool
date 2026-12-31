@@ -71,26 +71,26 @@ same stdio server with no third-party dependencies.
 ### Verify a release
 
 The verifier records each result on the tag commit and the release page. A verified
-release carries `verification-record.json` as an asset, a `**Verification:** verified`
-line and a hidden record marker in its body, and a `release-verification` commit
-status. The report job signs the record with a GitHub artifact attestation, and the
-release audit requires the separate macOS verification job (`verify-release-macos.yml`)
-to pass before a release counts as verified. Check a release against GitHub yourself:
+release carries a `**Verification:** verified` line and a hidden record marker in its
+body, and a `release-verification` commit status. The record stays in the body because
+a published immutable release refuses new assets. The report job signs the canonical
+record bytes with a GitHub artifact attestation, and the release audit requires the
+separate macOS verification job (`verify-release-macos.yml`) to pass before a release
+counts as verified. Check a release against GitHub yourself:
 
 ```bash
-python3 Tools/check-release-record.py --tag v1.1.0
+python3 Tools/check-release-record.py --tag v1.1.1 \
+  --write-record verification-record.json
 ```
 
 The command checks that the tag still points at the recorded commit on `main`, the
 release target matches it, the verification run's two verification jobs passed, the
 macOS verification passed, the served asset SHA-256 digests match the record, and the
-record asset has a stored signed attestation. Set `GITHUB_TOKEN` (with
-`attestations: read`) to raise the API quota and read attestations. Verify the
-attestation's signature with the GitHub CLI:
+record marker has a stored signed attestation. `--write-record` writes the canonical
+record bytes to a file. Set `GITHUB_TOKEN` (with `attestations: read`) to raise the API
+quota and read attestations. Verify the attestation's signature with the GitHub CLI:
 
 ```bash
-gh release download v1.1.0 --repo hyrated117/Cloudflare-Network-Diagnostic-Tool \
-  --pattern verification-record.json
 gh attestation verify verification-record.json \
   --repo hyrated117/Cloudflare-Network-Diagnostic-Tool
 ```
@@ -279,6 +279,13 @@ of ending the run. `Tools/test_parity.py` widens the hand-written conformance ca
 seeded random corpus of odd arguments, malformed lines and hostile values, and fails on any
 response that differs between the two servers — including the success and error results of
 DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixture.
+
+`Tools/check-duplicate-prs.py --repo owner/name` reports open pull requests whose change
+is already on `main` (including a squash merge) or matches another open pull request.
+It compares the diffs from the GitHub API with each other and with `main`'s commits, and
+prints one `duplicate:` line per finding. `.github/workflows/ruleset-audit.yml` runs it
+daily and on demand in a read-only job and writes its findings to the step summary. Set
+`GITHUB_TOKEN` when running it by hand to raise the unauthenticated API quota.
 
 ## Documentation
 

@@ -12,12 +12,14 @@ The verifier's report job runs this after the two verification jobs conclude:
 - The success path has two phases so `verify-release.yml` can sign the record before it
   becomes public: `--phase prepare` writes `verification-record.json` and the release body
   file, the workflow's `actions/attest` step signs that exact file, and `--phase finalize`
-  uploads it, edits the release body and posts the status. Without `--phase` both run in
-  one call, which the failure path still uses.
-- `verification-record.json` is attached to the release as an asset on success, a short
-  `**Verification:** verified` (or `failed`) line and a hidden record marker are written
-  into the release body, and a `release-verification` commit status is posted on the tag
-  commit so the result shows on the commit and release pages.
+  writes the marker into the release body and posts the status. Without `--phase` both
+  run in one call, which the failure path still uses.
+- A published release can be immutable, so its assets cannot be added after publishing,
+  while its release notes stay editable. The record therefore stays in the hidden marker
+  in the release body, beside a short `**Verification:** verified` (or `failed`) line, and
+  a `release-verification` commit status is posted on the tag commit so the result shows
+  on the commit and release pages. `verification-record.json` is the canonical bytes of
+  the marker that the attestation covers; it is not uploaded as a release asset.
 
 A provenance problem exits non-zero: the report job turns red and the release does not
 get a passing record or status.
@@ -202,7 +204,7 @@ def canonical_record_text(record):
 
 
 class Prepared(NamedTuple):
-    """A validated verification record ready to be attested and then published."""
+    """A validated verification record ready to be attested and written to the body."""
 
     repo: str
     tag: str
@@ -221,8 +223,8 @@ def prepare(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
     """Validate provenance, check the served assets and write the record files.
 
     Nothing is uploaded, edited or posted here. The success path runs this first so the
-    signed attestation covers verification-record.json before the asset, body marker or
-    commit status exist, and a failed attestation leaves no passing record behind.
+    signed attestation covers verification-record.json before the body marker or commit
+    status exist, and a failed attestation leaves no passing record behind.
     """
     if not TAG_PATTERN.match(tag or ""):
         raise RecordError(f"tag {tag!r} is not vMAJOR.MINOR.PATCH")
@@ -316,7 +318,7 @@ def prepare(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
     if result == "success":
         visible = (
             f"{VERIFICATION_LINE} verified by [run {run_id}]({run_url}); the record is "
-            "attached as `verification-record.json` with a signed attestation."
+            "in this release body with a signed attestation."
         )
     else:
         visible = (
@@ -354,7 +356,7 @@ def prepare(repo, tag, result, run_url, run_id, assets_id, verified_at, workdir,
 
 
 def finalize(prepared, run=run_command):
-    """Upload the prepared record, write the release body marker and post the status."""
+    """Write the prepared record marker into the release body and post the status."""
     if not prepared.record_file.is_file():
         raise RecordError(f"the prepared record file {prepared.record_file} is missing")
     if prepared.record_file.read_text(encoding="utf-8") != canonical_record_text(
@@ -366,22 +368,22 @@ def finalize(prepared, run=run_command):
         )
     if not prepared.body_file.is_file():
         raise RecordError(f"the prepared release body file {prepared.body_file} is missing")
-    if prepared.result == "success":
-        completed = run(
-            [
-                "gh",
-                "release",
-                "upload",
-                prepared.tag,
-                str(prepared.record_file),
-                "--repo",
-                prepared.repo,
-                "--clobber",
-            ]
+    body_text = prepared.body_file.read_text(encoding="utf-8")
+    if body_text != prepared.body:
+        raise RecordError(
+            "the prepared release body changed after it was prepared; refusing to publish"
         )
-        if completed.returncode != 0:
-            detail = (completed.stderr or completed.stdout).strip()[:400]
-            raise RecordError(f"could not attach verification-record.json: {detail}")
+    expected_marker = (
+        MARKER_PREFIX
+        + " "
+        + json.dumps(prepared.record, sort_keys=True, separators=(",", ":"))
+        + " -->"
+    )
+    if expected_marker not in body_text:
+        raise RecordError(
+            "the prepared release body does not carry the prepared record marker; "
+            "refusing to publish a record the signed attestation does not cover"
+        )
     completed = run(
         [
             "gh",

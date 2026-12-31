@@ -40,7 +40,6 @@ fakes the opener the way the other audits' self-tests do.
 """
 
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -75,12 +74,6 @@ RED_THEN_GREEN = "2026-12-01T10:05:00Z"
 TAG_COMMIT = "a" * 40
 ARCHIVE_SHA = "1" * 64
 SUMS_SHA = "2" * 64
-
-
-def record_digest(record):
-    """SHA-256 of the canonical verification-record.json bytes."""
-    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def default_record(tag, **overrides):
@@ -129,13 +122,6 @@ def release(
             {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
             {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
         ]
-        if has_record:
-            assets.append(
-                {
-                    "name": verify.RECORD_ASSET,
-                    "digest": "sha256:" + record_digest(record),
-                }
-            )
     return {
         "tag_name": tag,
         "published_at": published,
@@ -856,6 +842,20 @@ class RecordChecks(Audit, unittest.TestCase):
         self.assertFalse(
             any("verify-release-macos" in path for path in server.asked), server.asked
         )
+
+    def test_a_record_without_the_record_asset_passes(self):
+        assets = [
+            {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
+            {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
+        ]
+        status, out, err, _server = self.report(
+            [
+                ("/releases", releases(release(assets=assets))),
+                ("/runs", runs(run())),
+            ]
+        )
+        self.assertEqual(0, status, err)
+        self.assertIn("ok release v1.0.1", out)
 
     def test_a_record_asset_that_does_not_match_the_marker_fails(self):
         assets = [

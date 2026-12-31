@@ -38,8 +38,6 @@ exist in this repository:
 
 ### Near term
 
-- Close the last difference the runtimes still impose: IDNA2003 vs UTS#46 for a few
-  characters
 - Clearer timeout configuration instead of fixed values
 
 ### Mid term

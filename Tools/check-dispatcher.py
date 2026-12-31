@@ -322,7 +322,7 @@ def runs_of(body):
     return [run for run in runs if isinstance(run, dict)]
 
 
-def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
+def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=None):
     """(state, line) for the dispatches read: True clears, False files, None judges nothing.
 
     The bound is exclusive — a dispatch exactly `bound_hours` old still counts — so the
@@ -401,14 +401,16 @@ def verdict(runs, now, bound_hours, binding=FROM_CODE, secret=""):
         name = binding_name() if binding is FROM_CODE else binding
         if name:
             setting = (
-                f"then set the secret with `npx wrangler secret put {name}`, the name "
-                f"{CODE_NAME} reads (infra/main-health-dispatch/README.md names both "
-                "ways)"
+                f"if the live Worker reports `{name}`, the name {CODE_NAME} reads in "
+                f"this checkout, set it with `npx wrangler secret put {name}`; "
+                "otherwise set the binding name the live Worker reports "
+                "(infra/main-health-dispatch/README.md names both ways)"
             )
         else:
             setting = (
-                f"then set the secret to the name {CODE_NAME} gives it, which this check "
-                "cannot read (infra/main-health-dispatch/README.md names both ways)"
+                "set the secret under the binding name the live Worker reports; "
+                f"this checkout's {CODE_NAME} names none that this check can read "
+                "(infra/main-health-dispatch/README.md names both ways)"
             )
         return False, (
             f"main-health-dispatch has not started {WORKFLOW} on {BRANCH} for {age:.1f}h: "
@@ -444,7 +446,7 @@ def summary(lines):
         print(f"::warning::could not write the step summary: {error}", file=sys.stderr)
 
 
-def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret=""):
+def report(repo, token, now=None, bound_hours=MAX_AGE_HOURS, reader=read, secret=None):
     """Print the line, write the summary, and return 0.
 
     A finding goes out as one `stalled: ` line and a `::warning` annotation, which the

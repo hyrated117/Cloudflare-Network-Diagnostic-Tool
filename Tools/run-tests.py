@@ -71,6 +71,14 @@ NOT_HERE = {
         "writes the verification record marker and tag commit status with gh; "
         "verify-release.yml's report job runs it after a verification"
     ),
+    "report_journal.py": (
+        "Python helpers for the report job's journal and alert logic; "
+        "extracted from verify-release.yml's shell for offline testing"
+    ),
+    "dry-run-publish-verification-record.py": (
+        "offline dry-run harness for publish-verification-record.py; "
+        "exercises phase logic with fixtures, no GitHub needed"
+    ),
     "check-release-record.py": (
         "checks a release's verification record against the GitHub API; it is the user "
         "command documented in README.md, not a workflow step"

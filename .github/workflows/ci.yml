@@ -120,6 +120,12 @@ jobs:
       - name: Validate JSON files
         run: python Tools/validate-json.py .
 
+      # The IDNA2003 tables in server/index.js are checked against Python's data. It
+      # is a named step so a failure is visible in the run log rather than buried in
+      # the suite's output.
+      - name: Check IDNA2003 tables
+        run: python Tools/check-idna-tables.py
+
       # GitHub only reads dependabot.yml from the default branch and reports nothing when
       # it is wrong, so the checks below parse it here instead of on the next update.
       # PyYAML comes from the two wheels committed under Tools/wheels, never from an index:

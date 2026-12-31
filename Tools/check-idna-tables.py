@@ -25,8 +25,8 @@ Unicode 3.2, the comparison maps the server's prepared text with Python's tables
 runtime's newer case mapping or NFC does not hide mapping drift.
 
 `Tools/regenerate-idna-tables.py` rewrites the tables from the same Python data.
-`Tools/pre-commit.py` runs this check before a commit. `Tools/run-tests.py` discovers this
-file, so CI runs it on every pull request.
+`Tools/pre-commit.py` runs this check before a commit. CI runs it as a named step in
+the Validate job, and `Tools/run-tests.py` leaves it to that step.
 
     python3 Tools/check-idna-tables.py
 

@@ -157,6 +157,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   addressed without a path, so a normalising echo fails, and every `dns_check` address
   list is compared with a sorted, de-duplicated copy of itself. Deterministic;
   `Validate` runs it as `Diff the servers on randomized requests`.
+- `Tools/check-idna-tables.py` — every Unicode 3.2 IDNA2003 table in `server/index.js` is
+  built from `stringprep` and `unicodedata.ucd_3_2_0` and compared with the server's
+  declarations. The filtered B.3 table is also run through Node for all 650 Python
+  exceptions and compared with Python's mapped result. `Tools/test_check_idna_tables.py`
+  pins the parser and each difference message.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.

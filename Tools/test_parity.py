@@ -135,12 +135,12 @@ for _host, _name, _address in UNICODE_CASES:
 UNICODE_HOSTS = [host for host, _, _ in UNICODE_CASES]
 # Names the IDNA2003 conversion or Bidi check refuses before lookup: empty labels, an
 # ignored joiner-only last label, format characters UTS#46 ignores, Arabic labels whose
-# Bidi context is invalid, prohibited private-use or noncharacter code points, and Hebrew
-# presentation forms Python refuses.
+# Bidi context is invalid, prohibited private-use or noncharacter code points, a lone
+# surrogate, and Hebrew presentation forms Python refuses.
 INVALID_UNICODE_HOSTS = [
     "münchen..test", "a.\u200c", "a\u180eb.test", "a\u2061b.test",
     "\u0627\u0661\u0662.test", "a\u05d0.test", "\ue000.test", "\ufdd0.test",
-    "\ufb1d.test", "a\ufb1db.test",
+    "\ud800.test", "\ufb1d.test", "a\ufb1db.test",
 ]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises

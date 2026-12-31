@@ -78,7 +78,8 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
   deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C and
   U+200D removed), Unicode dot separators and a numeric final label. Lowercasing still
   follows each runtime's Unicode version, so a few newer cased code points can differ
-  between runtime versions. Names such as
+  between runtime versions. `Tools/check-idna-tables.py` checks the embedded tables
+  against Python's tables. Names such as
   `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`), `ς.test`
   (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both servers,
   and each reports the name it resolved. A name that needed conversion but is not

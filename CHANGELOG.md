@@ -23,6 +23,12 @@ entries have been removed. The first version in this repository is `1.0.0`.
   the prose is updated. It reads `.yml` and `.yaml` workflow files and counts a concurrency
   declaration written as a scalar or as a block mapping. A count claim in the Unreleased
   notes stops being checked when the release carries it under a dated heading.
+- `Tools/check-idna-tables.py` and `Tools/test_check_idna_tables.py` compare every
+  IDNA2003 table embedded in `server/index.js` with Python's `stringprep` and Unicode
+  3.2 data: B.1 deletions, prohibited output, both Bidi classes, assigned code points
+  and the filtered B.3 exceptions. The B.3 check runs the server's mapping for all 650
+  Python exceptions through Node and compares each result with Python's. CI runs it
+  through `Tools/run-tests.py`.
 
 ### Fixed
 - `dns_check` and the record lookups now use IDNA2003 on both servers. Node replaces its
@@ -37,6 +43,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   classes in the strict diff, including `\u0301a.test`, `a\u0660b.test` and
   `a\u2488b.test`. Lowercasing still follows each runtime's Unicode version, so newer
   cased code points can differ between runtime versions.
+- Node's embedded IDNA2003 tables now include the surrogate range in the prohibited,
+  Bidi-L and assigned code points, as Python's tables do. A lone-surrogate hostname is
+  refused with `domain is not a valid hostname` instead of being sent to the resolver.
 
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to

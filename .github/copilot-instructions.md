@@ -77,7 +77,9 @@
   codec; Node applies the same RFC 3454/Unicode 3.2 tables, per-label bounds, Bidi checks
   and punycode encoder, not WHATWG `domainToASCII` (UTS#46). Lowercasing still follows
   each runtime's Unicode version, so avoid newer cased code points unless both runtimes
-  agree. Keep those steps identical: `faß.test` resolves to `fass.test`, `ς.test` to
+  agree. `Tools/check-idna-tables.py` checks the embedded tables against Python's and
+  runs the B.3 mappings in Node; update both sides together and keep lone surrogates
+  prohibited. Keep those steps identical: `faß.test` resolves to `fass.test`, `ς.test` to
   `xn--4xa.test`, `ς.1` to `xn--4xa.1`,
   and leading combining marks, Bidi context, compatibility expansion and numeric final
   labels agree. Only a name that needed conversion is label-checked: one that is not a

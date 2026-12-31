@@ -1078,6 +1078,12 @@ hands node, checked against a Windows-shaped path, and the `PATH` lookup `trace_
 does before spawning, so a binary outside `PATH` or one it cannot execute is
 `unavailable` rather than a trace or an error.
 
+`Tools/check-idna-tables.py` keeps the IDNA2003 tables embedded in `server/index.js` equal
+to Python's `stringprep` and `unicodedata.ucd_3_2_0` tables. It checks the B.1 set, the
+prohibited, Bidi and assigned ranges, and compares the filtered B.3 mappings with Python's
+result for all 650 exceptions; `Tools/test_check_idna_tables.py` pins the parser, the
+failure messages and the Node comparison.
+
 `Tools/test_parity.py` pushes the Python/Node comparison past the fixed conformance cases: a
 seeded random corpus (plus a fixed edge list) of odd argument types, missing and extra keys,
 nulls, malformed lines, credentials and non-HTTP schemes in a DoH URL, a NUL byte in a

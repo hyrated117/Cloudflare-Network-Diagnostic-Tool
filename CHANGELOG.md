@@ -197,6 +197,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   100 around ` [...] `, so the worst case stays within GitHub's body limit and a finding
   past the first twenty lines or 500 bytes is not dropped. `Tools/test_cap_issue_body.py`,
   `Tools/test_main_health_issue.py` and `Tools/test_ruleset_audit_issue.py` cover it.
+- Staged extraction in the release checks now moves entries only after a successful read.
 
 ## [1.1.0] - 2026-12-22
 

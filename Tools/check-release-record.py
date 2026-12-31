@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check a release's verification record against GitHub, without reading Actions history.
 
-Every verified release carries a `verification-record.json` asset and the same record as
-a hidden marker in its release body. This command reads the record and proves, against
-the repository API, that:
+Every verified release carries its record as a hidden marker in its release body. The
+canonical bytes of that record are signed with a GitHub artifact attestation, and
+`--write-record` writes them so `gh attestation verify` can check the signature. This
+command reads the record and proves, against the repository API, that:
 
 - the tag still points at the record's tag commit, and that commit is on `main`,
 - the record's rules commit is the tag commit the verification jobs checked out,
@@ -11,17 +12,20 @@ the repository API, that:
 - the verification run is a `Verify release <tag>` run created after the publish whose
   two verification jobs passed and checked out the release tag,
 - a `Verify release (macOS) <tag>` run created after the publish concluded success,
-- the served asset digests are the ones recorded at verification time, and the record
-  asset matches the marker and has a signed attestation stored for its digest.
+- the served asset digests are the ones recorded at verification time, the record
+  marker has a signed attestation stored for its canonical digest, and any
+  `verification-record.json` asset present still matches the marker.
 
     python3 Tools/check-release-record.py --repo owner/name --tag v1.2.3
     python3 Tools/check-release-record.py --tag v1.2.3   # repo from $GITHUB_REPOSITORY
+    python3 Tools/check-release-record.py --tag v1.2.3 \
+      --write-record verification-record.json
 
 Set `GITHUB_TOKEN` to raise the API quota and read attestations (`attestations: read`);
 a public repository's releases can be read without one, but the attestation endpoint
 needs a token. Releases verified before verification records existed have no record to
 check; the release audit accepts them as legacy releases. Use `gh attestation verify`
-on the downloaded record asset to verify the attestation's signature.
+on the file `--write-record` writes to verify the attestation's signature.
 Stdlib only, except that the verifier's job names are read from check-verify-release.py.
 """
 
@@ -105,10 +109,14 @@ def normalize_digest(value):
     return text if HEX64.match(text) else ""
 
 
+def canonical_record_text(record):
+    """The canonical verification-record.json bytes the attestation covers."""
+    return json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+
+
 def record_digest(record):
     """SHA-256 of the canonical verification-record.json bytes."""
-    text = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical_record_text(record).encode("utf-8")).hexdigest()
 
 
 def attestations_for(repo, digest, token, read):
@@ -335,11 +343,9 @@ def check_record(repo, tag, token=None, read=None):
             problems.append(
                 f"{name} digest is {served}, record says {recorded}: asset replaced after verification"
             )
-    record_asset = current_assets.get(RECORD_ASSET)
     expected_digest = record_digest(record)
-    if not isinstance(record_asset, dict):
-        problems.append(f"release has no {RECORD_ASSET} asset")
-    else:
+    record_asset = current_assets.get(RECORD_ASSET)
+    if isinstance(record_asset, dict):
         served_record = normalize_digest(record_asset.get("digest"))
         if not served_record:
             problems.append(f"release asset {RECORD_ASSET} has no digest to compare")
@@ -348,8 +354,8 @@ def check_record(repo, tag, token=None, read=None):
                 f"{RECORD_ASSET} digest is {served_record}, the record marker hashes "
                 f"to {expected_digest}: the record asset was replaced or edited"
             )
-        elif not attestations_for(repo, served_record, token, read):
-            problems.append(f"{RECORD_ASSET} has no signed attestation")
+    if not attestations_for(repo, expected_digest, token, read):
+        problems.append("the verification record has no signed attestation")
     return problems
 
 
@@ -369,6 +375,11 @@ def main(argv=None):
         help="owner/name; defaults to $GITHUB_REPOSITORY",
     )
     parser.add_argument("--tag", help="release tag to check; defaults to the latest release")
+    parser.add_argument(
+        "--write-record",
+        metavar="PATH",
+        help="write the canonical verification-record.json bytes to PATH after a pass",
+    )
     args = parser.parse_args(argv)
     if not args.repo:
         print("ERROR: no repository: pass --repo owner/name or set $GITHUB_REPOSITORY", file=sys.stderr)
@@ -384,6 +395,31 @@ def main(argv=None):
         for problem in problems:
             print(f"FAIL: release {tag}: {problem}", file=sys.stderr)
         return 1
+    if args.write_record:
+        try:
+            release = api(args.repo, f"/releases/tags/{tag}", token)
+        except ReadError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
+        record, error = extract_record(
+            release.get("body") if isinstance(release, dict) else ""
+        )
+        if error or not isinstance(record, dict):
+            print(
+                f"ERROR: could not write the verification record: {error}",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            pathlib.Path(args.write_record).write_text(
+                canonical_record_text(record), encoding="utf-8"
+            )
+        except OSError as error:
+            print(
+                f"ERROR: could not write {args.write_record}: {error}",
+                file=sys.stderr,
+            )
+            return 1
     print(
         f"ok release {tag}: verification record matches the tag commit on main, the "
         "verification run, the served asset digests, the signed attestation and the "

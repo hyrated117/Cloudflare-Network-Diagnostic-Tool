@@ -8246,6 +8246,14 @@ NOT_CHECKS = {
         "reads the branch checked out here and says what pushing it would do; a "
         "workflow has no branch of its own to judge, and the read writes nothing"
     ),
+    "pre-commit.py": (
+        "runs the IDNA2003 table check before a commit; git calls it as a local hook "
+        "and a workflow has no commit to check"
+    ),
+    "regenerate-idna-tables.py": (
+        "writes the IDNA2003 tables into server/index.js; run it by hand after a table "
+        "change, and no workflow rewrites the tree"
+    ),
     "stamp-version.py": (
         "writes a version bump into the tree; the release procedure runs it by hand, "
         "and a workflow that ran it would rewrite files instead of checking them"

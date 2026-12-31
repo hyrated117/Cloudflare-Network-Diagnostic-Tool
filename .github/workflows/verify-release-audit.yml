@@ -79,8 +79,8 @@ permissions:
   # read below that lists their runs.
   actions: write
   # `write` covers the read this audit needs for listing runs, and the dispatch of the
-  # verifiers for an unverified release. Reading the stored attestation for a record asset
-  # needs the attestations scope.
+  # verifiers for an unverified release. Reading the stored attestation for a verification
+  # record needs the attestations scope.
   attestations: read
 
 jobs:

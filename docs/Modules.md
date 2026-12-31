@@ -70,14 +70,21 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
 - **Python:** `socket.getaddrinfo` returns all address families.
 - **Both:** addresses are de-duplicated and sorted, so the two servers report the same
   order and `Tools/test_parity.py` checks every list against a sorted copy of itself.
-- **Both:** a Unicode domain is converted to ASCII before resolution. Both servers lower
-  and NFC-normalise the name first, and apply the IDNA2003 deviation mappings (`ß` to
-  `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed); Node maps
-  them before `domainToASCII` (UTS#46) and Python's `idna` codec (IDNA2003) applies them.
-  Node converts each label on its own so a numeric final label is not read as an IPv4
-  address. Names such as `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`),
-  `ς.test` (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both
-  servers, and each reports the name it resolved. A name that needed conversion but is not
+- **Both:** a Unicode domain is converted to ASCII before resolution with IDNA2003.
+  Both servers lower and NFC-normalise the name first, then apply the RFC 3454/Unicode
+  3.2 mapping and normalization tables, prohibited character and Bidi checks, per-label
+  punycode conversion and length rules. Python uses its `idna` codec; Node implements the
+  same IDNA2003 conversion instead of WHATWG `domainToASCII` (UTS#46), including the
+  deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C and
+  U+200D removed), Unicode dot separators and a numeric final label. Lowercasing still
+  follows each runtime's Unicode version, so a few newer cased code points can differ
+  between runtime versions. `Tools/check-idna-tables.py` checks the embedded tables
+  against Python's tables and runs the server's mapping for every Unicode code point
+  (0..10FFFF); `Tools/regenerate-idna-tables.py` rebuilds those tables from Python's
+  data. Names such as
+  `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`), `ς.test`
+  (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both servers,
+  and each reports the name it resolved. A name that needed conversion but is not
   a valid hostname (empty label, a label over 63 characters, a leading or trailing hyphen)
   is refused with `domain is not a valid hostname` and the name as typed, before any
   lookup. A plain ASCII name still goes to the resolver; if the resolver rejects it and the

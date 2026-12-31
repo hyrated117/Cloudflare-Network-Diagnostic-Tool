@@ -68,8 +68,8 @@ NOT_HERE = {
         "publish job runs it for the tag it just published"
     ),
     "publish-verification-record.py": (
-        "writes the verification record asset, release marker and tag commit status "
-        "with gh; verify-release.yml's report job runs it after a verification"
+        "writes the verification record marker and tag commit status with gh; "
+        "verify-release.yml's report job runs it after a verification"
     ),
     "check-release-record.py": (
         "checks a release's verification record against the GitHub API; it is the user "

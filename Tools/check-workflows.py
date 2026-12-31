@@ -8273,6 +8273,10 @@ NOT_CHECKS = {
         "the width rule `check-changelog-width.py` and `check-doc-width.py` import, "
         "not a script"
     ),
+    "dry-run-publish-verification-record.py": (
+        "offline dry-run harness for publish-verification-record.py; exercises phase "
+        "logic with fixtures and no GitHub, run by hand rather than by a workflow"
+    ),
 }
 # The subprocess entry points that take a text mode. A call naming one of these with
 # `text=True` or `universal_newlines=True` and no `encoding` decodes with the locale's

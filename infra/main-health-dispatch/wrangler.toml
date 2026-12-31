@@ -11,6 +11,10 @@ compatibility_date = "2026-12-10"
 # on a public hostname. `wrangler dev` still serves the handler for the test below.
 workers_dev = false
 
+# Required by `npx wrangler preview` for branch previews. Empty: this Worker uses the
+# same settings for previews as for production.
+previews = {}
+
 # Workers Logs keeps the line a cron throws, where a silent failure leaves nothing to
 # read. `npx wrangler tail` streams the same line live.
 [observability]

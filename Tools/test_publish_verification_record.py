@@ -354,5 +354,61 @@ class Publish(unittest.TestCase):
         self.assertIn("no repository", err.getvalue())
 
 
+class Idempotency(unittest.TestCase):
+    """Re-running the verifier on an already-verified release must not duplicate or
+    corrupt the body marker, commit status or record."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.workdir = pathlib.Path(self.temporary.name)
+
+    def publish(self, gh, result="success", assets_id=ASSETS_ID, workdir=None):
+        wd = workdir or self.workdir
+        return record_module.publish(
+            REPO,
+            TAG,
+            result,
+            RUN_URL,
+            "123",
+            assets_id,
+            VERIFIED_AT,
+            wd,
+            run=gh,
+        )
+
+    def test_re_running_on_an_already_verified_release_does_not_duplicate_the_marker(self):
+        gh = Gh()
+        first = self.publish(gh)
+        # The body now carries one marker. Re-run with a fresh workdir but the same
+        # Gh state (body already has the marker).
+        second_workdir = pathlib.Path(self.temporary.name) / "second"
+        second_workdir.mkdir(parents=True, exist_ok=True)
+        second = self.publish(gh, workdir=second_workdir)
+
+        self.assertEqual(first, second)
+        self.assertEqual(1, gh.body.count("<!-- verify-release-record:"))
+        self.assertIn("**Verification:** verified by [run 123]", gh.body)
+        # The commit status is posted on each pass (updated, not duplicated in the
+        # body). The number of status posts grows but the body stays clean.
+        self.assertEqual(2, len(gh.statuses))
+        for path, fields in gh.statuses:
+            self.assertEqual(f"repos/{REPO}/statuses/{COMMIT}", path)
+            self.assertEqual("release-verification", fields["context"])
+            self.assertEqual("success", fields["state"])
+
+    def test_re_running_with_a_changed_result_updates_the_visible_line(self):
+        gh = Gh()
+        self.publish(gh, result="success")
+        # Re-run as a failure: the visible line should switch to failed.
+        second_workdir = pathlib.Path(self.temporary.name) / "second"
+        second_workdir.mkdir(parents=True, exist_ok=True)
+        record = self.publish(gh, result="failure", assets_id="", workdir=second_workdir)
+        self.assertFalse(record["verified"])
+        self.assertEqual(1, gh.body.count("<!-- verify-release-record:"))
+        self.assertIn("**Verification:** failed", gh.body)
+        self.assertNotIn("**Verification:** verified", gh.body)
+
+
 if __name__ == "__main__":
     unittest.main()

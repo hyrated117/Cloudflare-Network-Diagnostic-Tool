@@ -285,6 +285,10 @@ def mapping_source(text):
     return text[start:end]
 
 
+from functools import lru_cache
+
+
+@lru_cache(maxsize=None)
 def python_mapping_text(text):
     """Python's IDNA2003 mapping for already-prepared text."""
     mapped = []

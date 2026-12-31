@@ -23,6 +23,29 @@ function defaultInstallDir() {
   return path.join(homeDir, '.local', 'cloudflare-mcp');
 }
 
+function commandExists(command) {
+  if (typeof command !== 'string' || command.length === 0) return false;
+  const isFile = (file) => {
+    try {
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
+  if (command.includes('/') || command.includes('\\')) return isFile(command);
+  const names = process.platform === 'win32' && path.extname(command) === ''
+    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+      .split(';')
+      .filter(Boolean)
+      .map((extension) => command + extension)
+    : [command];
+  for (const directory of (process.env.PATH || '').split(path.delimiter)) {
+    if (!directory) continue;
+    if (names.some((name) => isFile(path.join(directory, name)))) return true;
+  }
+  return false;
+}
+
 class MCPServerCLI {
   constructor() {
     this.installDir = defaultInstallDir();
@@ -112,15 +135,24 @@ Commands:
   readConfigEntry(file) {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     const entry = data.servers ? data.servers['cloudflare-diagnostics'] : data;
-    if (!entry || !entry.command || !entry.args) throw new Error(`${path.basename(file)} has no server entry`);
+    if (!entry || typeof entry.command !== 'string' || !entry.command || !Array.isArray(entry.args)) {
+      throw new Error(`${path.basename(file)} has no server entry`);
+    }
     return { command: entry.command, args: entry.args };
   }
 
   checkInstallation() {
-    const serverFile = path.join(this.serverDir, 'index.js');
     const serverConfig = path.join(this.configDir, 'mcp-server.json');
     const clientConfig = path.join(this.configDir, 'mcp-client.json');
-    const missing = [serverFile, serverConfig, clientConfig].filter((file) => !fs.existsSync(file));
+    const installedServers = [
+      path.join(this.serverDir, 'index.js'),
+      path.join(this.serverDir, 'node', 'index.js'),
+      path.join(this.serverDir, 'index.py'),
+      path.join(this.serverDir, 'python', 'index.py'),
+    ];
+    const installed = installedServers.filter((file) => fs.existsSync(file));
+    const missing = [serverConfig, clientConfig].filter((file) => !fs.existsSync(file));
+    if (installed.length === 0) missing.unshift(path.join(this.serverDir, 'index.js'));
     if (missing.length > 0) {
       this.warning(`Installation appears incomplete; run \`cloudflare-mcp install\` (missing ${missing.join(', ')})`);
       return false;
@@ -138,6 +170,26 @@ Commands:
     if (JSON.stringify(server) !== JSON.stringify(client)) {
       this.warning('The two config files name different servers; run `cloudflare-mcp install` again');
       return false;
+    }
+
+    const samePath = (left, right) => {
+      if (typeof left !== 'string' || typeof right !== 'string') return false;
+      const a = path.normalize(left);
+      const b = path.normalize(right);
+      return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+    };
+    const pointsAtInstalledServer = (entry) =>
+      entry.args.length === 1 &&
+      installed.some((file) => samePath(entry.args[0], file));
+    for (const [file, entry] of [[serverConfig, server], [clientConfig, client]]) {
+      if (!commandExists(entry.command)) {
+        this.warning(`${path.basename(file)} names a command that does not exist; run \`cloudflare-mcp install\` again`);
+        return false;
+      }
+      if (!pointsAtInstalledServer(entry)) {
+        this.warning(`${path.basename(file)} does not point at an installed server script; run \`cloudflare-mcp install\` again`);
+        return false;
+      }
     }
 
     this.log('Installation is complete');

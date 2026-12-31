@@ -38,6 +38,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   long labels and prohibited characters are compared on both servers.
 
 ### Fixed
+- The Python and Node installer `status` checks now accept both the flat server layout
+  and the unified `server/python/` and `server/node/` layout. The Node CLI rejects a
+  config whose command is missing or whose args do not point at an installed server
+  script. The Python installer accepts a configured `python3` shim that runs Python
+  3.8+ and rejects missing or non-Python commands. `Tools/test_installer_status.py`
+  covers these cases, `Tools/check-installers.ps1` runs both status commands after
+  the unified PowerShell install, and `Tools/test_check_release_changelog.py` skips
+  its shipped history check on a shallow clone.
 - Release verification records now stay in the release body marker instead of being
   uploaded as a `verification-record.json` asset. A published immutable release refuses
   new assets, which made the report job fail after attesting v1.1.1 and left the release

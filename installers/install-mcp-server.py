@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +31,32 @@ def default_install_dir():
             raise RuntimeError("APPDATA is not set, so the install folder is unknown")
         return Path(appdata) / "Cloudflare-MCP"
     return Path.home() / ".local" / "cloudflare-mcp"
+
+
+def command_runs_python_38(command):
+    """Whether command runs and reports Python 3.8 or newer."""
+    probe = "import sys; print('PYTHON', sys.version_info[0], sys.version_info[1])"
+    try:
+        completed = subprocess.run(
+            [command, "-c", probe],
+            capture_output=True,
+            encoding="utf-8",
+            text=True,
+            timeout=10,
+        )
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return False
+    if completed.returncode != 0:
+        return False
+    lines = completed.stdout.strip().splitlines()
+    parts = lines[-1].split() if lines else []
+    if (
+        len(parts) != 3
+        or parts[0] != "PYTHON"
+        or not all(part.isdigit() for part in parts[1:])
+    ):
+        return False
+    return (int(parts[1]), int(parts[2])) >= (3, 8)
 
 
 class MCPInstaller:
@@ -108,12 +135,25 @@ class MCPInstaller:
         """The launcher and the server script one config file names."""
         data = json.loads(path.read_text(encoding="utf-8"))
         entry = data["servers"]["cloudflare-diagnostics"] if "servers" in data else data
-        if not entry.get("command") or not entry.get("args"):
+        command = entry.get("command")
+        args = entry.get("args")
+        if (
+            not isinstance(command, str)
+            or not command
+            or not isinstance(args, list)
+            or not args
+            or not all(isinstance(arg, str) for arg in args)
+        ):
             raise ValueError(f"{path.name} has no server entry")
-        return entry["command"], list(entry["args"])
+        return command, list(args)
 
     def check_installation(self):
-        server_file = self.server_dir / "index.py"
+        server_files = (
+            self.server_dir / "index.py",
+            self.server_dir / "python" / "index.py",
+        )
+        installed_servers = tuple(path for path in server_files if path.is_file())
+        server_file = installed_servers[0] if installed_servers else server_files[0]
         server_config = self.config_dir / "mcp-server.json"
         client_config = self.config_dir / "mcp-client.json"
         missing = [
@@ -138,20 +178,20 @@ class MCPInstaller:
             self.log("The two config files name different servers; run install again", "WARN")
             return 1
 
-        expected_command = os.path.normcase(sys.executable)
-        expected_args = [os.path.normcase(str(server_file))]
-        for path, (command, args) in (
+        expected_args = {os.path.normcase(str(path)) for path in installed_servers}
+        for path, (_, args) in (
             (server_config, server),
             (client_config, client),
         ):
-            if os.path.normcase(command) != expected_command or [
-                os.path.normcase(arg) for arg in args
-            ] != expected_args:
+            if len(args) != 1 or os.path.normcase(args[0]) not in expected_args:
                 self.log(
                     f"{path.name} does not select the installed Python server; run install again",
                     "WARN",
                 )
                 return 1
+        if not command_runs_python_38(server[0]):
+            self.log("The configured command does not run Python 3.8+; run install again", "WARN")
+            return 1
 
         self.log(f"Install folder: {self.install_dir}")
         self.log("Installation is complete")

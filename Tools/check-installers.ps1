@@ -8,6 +8,8 @@
 # say so with one error. A node.exe that fails the version probe stands in for Node.js 16,
 # so the floor is tested on a runner whose own Node.js is new enough to install.
 #
+# After the unified PowerShell install, both status commands must accept its layout.
+#
 # By default the installers in this repository are checked. Pass -InstallersRoot to
 # check the copy inside an extracted release archive instead:
 #
@@ -227,6 +229,71 @@ function Invoke-OldNodeRefusal {
     }
 }
 
+function Invoke-StatusCheck {
+    param(
+        [string]$Label,
+        [string]$Executable,
+        [string[]]$Arguments
+    )
+
+    $output = & $Executable @Arguments 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Fail "$Label`: exited with code $LASTEXITCODE`: $($output.Trim())"
+        return
+    }
+    Write-Host "ok ${Label}: status exited 0" -ForegroundColor Green
+}
+
+function Invoke-UnifiedStatusChecks {
+    param(
+        [string]$Installer,
+        [string]$WorkDir
+    )
+
+    $label = "install-mcp-unified.ps1 status"
+    $savedAppData = $env:APPDATA
+    $appData = Join-Path $WorkDir "status"
+    $installDir = Join-Path $appData "Cloudflare-MCP"
+    try {
+        New-Item -ItemType Directory -Path $appData -Force | Out-Null
+        $env:APPDATA = $appData
+        try {
+            & $Installer -InstallDir $installDir | Out-Null
+        }
+        catch {
+            Fail "${label}: installer failed: $($_.Exception.Message)"
+            return
+        }
+
+        $pythonServer = Join-Path $installDir "server\python\index.py"
+        if (Test-Path -LiteralPath $pythonServer -PathType Leaf) {
+            $python = Get-Command python.exe -ErrorAction SilentlyContinue
+            if (-not $python) { $python = Get-Command py.exe -ErrorAction SilentlyContinue }
+            if ($python) {
+                Invoke-StatusCheck -Label "Python status after PS1 unified install" -Executable $python.Source -Arguments @((Join-Path $installersDir "install-mcp-server.py"), "status")
+            }
+            else {
+                Fail "${label}: Python server was installed but python.exe and py.exe are missing"
+            }
+        }
+
+        $nodeServer = Join-Path $installDir "server\node\index.js"
+        if (Test-Path -LiteralPath $nodeServer -PathType Leaf) {
+            $node = Get-Command node.exe -ErrorAction SilentlyContinue
+            if ($node) {
+                Invoke-StatusCheck -Label "Node CLI status after PS1 unified install" -Executable $node.Source -Arguments @((Join-Path $installersDir "cli.js"), "status")
+            }
+            else {
+                Fail "${label}: Node server was installed but node.exe is missing"
+            }
+        }
+    }
+    finally {
+        $env:APPDATA = $savedAppData
+        $global:LASTEXITCODE = 0
+    }
+}
+
 if (-not (Test-Path -LiteralPath $installersDir -PathType Container)) {
     Write-Host "FAIL: $root has no installers directory" -ForegroundColor Red
     exit 1
@@ -240,6 +307,7 @@ try {
     Invoke-Installer -Label "install-mcp-unified.ps1" -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -InstallDir (Join-Path $workDir "unified")
     Invoke-Installer -Label "install-mcp-server.ps1" -Installer (Join-Path $installersDir "install-mcp-server.ps1") -InstallDir (Join-Path $workDir "server")
     Invoke-OldNodeRefusal -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -WorkDir $workDir
+    Invoke-UnifiedStatusChecks -Installer (Join-Path $installersDir "install-mcp-unified.ps1") -WorkDir $workDir
 }
 finally {
     Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue

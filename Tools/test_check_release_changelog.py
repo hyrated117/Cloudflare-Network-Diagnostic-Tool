@@ -255,6 +255,8 @@ class Check(unittest.TestCase):
 
 class ShippedTree(unittest.TestCase):
     def test_shipped_commits_match_the_newest_section(self):
+        if (ROOT / ".git" / "shallow").exists():
+            self.skipTest("needs full history and release tags")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = checker.main([], root=ROOT)

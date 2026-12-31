@@ -109,6 +109,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
   against fake API answers. `.github/workflows/ruleset-audit.yml` runs it daily and on
   demand in a read-only job and writes its findings to the step summary.
+- `Tools/check-idna-tables.py` hardens the IDNA2003 table checks against Python's
+  data, so the embedded tables and mappings in `server/index.js` stay in sync.
 
 ### Changed
 - A GitHub tag ruleset now allows only repository admins to create tags matching

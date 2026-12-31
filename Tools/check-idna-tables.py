@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when the IDNA2003 tables embedded in server/index.js differ from Python's.
+"""Fail when the IDNA2003 tables or mapping in server/index.js differ from Python's.
 
 Node implements IDNA2003 with six tables in `server/index.js`: the B.1 deletions, the
 B.3 exceptions, the prohibited output, the two Bidi classes and the Unicode 3.2 assigned
@@ -16,12 +16,17 @@ from the standard library:
 - `IDNA_BIDI_R` and `IDNA_BIDI_L` are `in_table_d1` and `in_table_d2`.
 - `IDNA_ASSIGNED_32` is every code point `unicodedata.ucd_3_2_0` does not report as `Cn`.
 - `IDNA_B3` contains only mappings from `stringprep.b3_exceptions`, with the same values.
-  The server filters Python's full B.3 table to the entries Node's lowercasing and NFKC
-  do not already supply. To prove no needed entry was dropped, one Node process computes
-  the server's mapping for all 650 Python exceptions and compares each result with
-  Python's `stringprep.map_table_b2` followed by Unicode 3.2 NFKC.
 
-`Tools/run-tests.py` discovers this file, so CI runs it on every pull request.
+It then runs the server's own `idnaPrepare` and `idnaMapLabel` functions in Node for every
+Unicode code point (0..10FFFF) and compares each result with Python's mapping. This covers
+all 650 B.3 exceptions and every other code point, so normalization-version or mapping-rule
+drift fails even when the tables themselves still match. For a code point unassigned in
+Unicode 3.2, the comparison maps the server's prepared text with Python's tables, so a
+runtime's newer case mapping or NFC does not hide mapping drift.
+
+`Tools/regenerate-idna-tables.py` rewrites the tables from the same Python data.
+`Tools/pre-commit.py` runs this check before a commit. `Tools/run-tests.py` discovers this
+file, so CI runs it on every pull request.
 
     python3 Tools/check-idna-tables.py
 
@@ -54,62 +59,23 @@ PROHIBITED_TABLES = (
     stringprep.in_table_c9,
 )
 B3_PAIR = re.compile(r'(-?\d+)\s*:\s*("(?:[^"\\]|\\.)*")')
+MAPPING_START = "const hasNonAscii ="
+MAPPING_END = "const idnaEncodeDigit ="
 
-# Run the server's mapping steps for every Python B.3 exception. The tables come from the
-# parsed server source, so a changed key, value or assigned range changes this result.
+# Evaluate the server's own mapping functions for every Unicode code point. The source
+# comes from server/index.js, so a changed table or mapping function changes this result
+# and the Python comparison catches it.
 NODE_MAPPING_SCRIPT = r"""
 'use strict';
 const fs = require('node:fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const b3 = new Map();
-for (const key of Object.keys(input.b3)) b3.set(Number(key), input.b3[key]);
-const assigned = input.assigned;
-const inIdnaRanges = (cp, flat) => {
-  let lo = 0;
-  let hi = flat.length / 2 - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (cp < flat[mid * 2]) hi = mid - 1;
-    else if (cp > flat[mid * 2 + 1]) lo = mid + 1;
-    else return true;
-  }
-  return false;
-};
-const norm32 = (text) => {
-  let out = '';
-  let run = '';
-  for (const ch of text) {
-    if (inIdnaRanges(ch.codePointAt(0), assigned)) run += ch;
-    else {
-      if (run) {
-        out += run.normalize('NFKC');
-        run = '';
-      }
-      out += ch;
-    }
-  }
-  if (run) out += run.normalize('NFKC');
-  return out;
-};
-const b3map = (ch) => {
-  const value = b3.get(ch.codePointAt(0));
-  return value === undefined ? ch.toLowerCase() : value;
-};
-const mapChar = (ch) => {
-  const value = b3.get(ch.codePointAt(0));
-  const al = value === undefined ? ch : value;
-  const b = norm32(al);
-  let bl = '';
-  for (const c of b) bl += b3map(c);
-  const c = norm32(bl);
-  return b === c ? al : c;
-};
-const output = {};
+const api = new Function(input.source + '\nreturn { idnaPrepare, idnaMapLabel };')();
+const output = { mapped: {}, prepared: {} };
 for (const cp of input.cps) {
-  const lower = String.fromCodePoint(cp).normalize('NFC').toLowerCase();
-  let mapped = '';
-  for (const ch of lower) mapped += mapChar(ch);
-  output[String(cp)] = norm32(mapped);
+  const original = String.fromCodePoint(cp);
+  const prepared = api.idnaPrepare(original);
+  if (prepared !== original) output.prepared[cp] = prepared;
+  output.mapped[cp] = api.idnaMapLabel(prepared);
 }
 process.stdout.write(JSON.stringify(output));
 """
@@ -230,9 +196,7 @@ def expected_tables():
         "IDNA_PROHIBITED": compress(prohibited),
         "IDNA_BIDI_R": compress(stringprep.in_table_d1),
         "IDNA_BIDI_L": compress(stringprep.in_table_d2),
-        "IDNA_ASSIGNED_32": compress(
-            lambda ch: UCD_3_2.category(ch) != "Cn"
-        ),
+        "IDNA_ASSIGNED_32": compress(lambda ch: UCD_3_2.category(ch) != "Cn"),
     }
 
 
@@ -310,16 +274,40 @@ def b3_definition_problems(actual, expected):
     return problems
 
 
-def b3_mapping_problems(b3, assigned, node=NODE):
-    """Compare the server's B.3 mapping result with Python's for every exception."""
+def mapping_source(text):
+    """The server source block that defines the IDNA mapping functions."""
+    start = text.find(MAPPING_START)
+    if start < 0:
+        raise ValueError(f"server/index.js has no `{MAPPING_START}` declaration")
+    end = text.find(MAPPING_END, start)
+    if end < 0:
+        raise ValueError(f"server/index.js has no `{MAPPING_END}` declaration")
+    return text[start:end]
+
+
+def python_mapping_text(text):
+    """Python's IDNA2003 mapping for already-prepared text."""
+    mapped = []
+    for ch in text:
+        if not stringprep.in_table_b1(ch):
+            mapped.append(stringprep.map_table_b2(ch))
+    return UCD_3_2.normalize("NFKC", "".join(mapped))
+
+
+def python_mapping(cp):
+    """Python's IDNA2003 mapping for one code point after NFC and lowercasing."""
+    return python_mapping_text(unicodedata.normalize("NFC", chr(cp)).lower())
+
+
+def mapping_problems(text, node=NODE):
+    """Compare the server's IDNA mapping with Python's for every Unicode code point."""
     if node is None:
-        return ["IDNA_B3: node was not found on PATH, so the mappings cannot be checked"]
-    code_points = sorted(stringprep.b3_exceptions)
-    payload = json.dumps({
-        "b3": {str(key): value for key, value in b3.items()},
-        "assigned": assigned,
-        "cps": code_points,
-    })
+        return ["IDNA mapping: node was not found on PATH, so mappings cannot be checked"]
+    try:
+        source = mapping_source(text)
+    except ValueError as error:
+        return [str(error)]
+    payload = json.dumps({"source": source, "cps": list(range(MAX_CODE_POINT + 1))})
     try:
         completed = subprocess.run(
             [node, "-e", NODE_MAPPING_SCRIPT],
@@ -327,38 +315,49 @@ def b3_mapping_problems(b3, assigned, node=NODE):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=60,
+            timeout=120,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return [f"IDNA_B3: could not run Node to compare mappings ({error})"]
+        return [f"IDNA mapping: could not run Node to compare mappings ({error})"]
     if completed.returncode != 0:
         lines = completed.stderr.strip().splitlines()
         detail = lines[-1] if lines else f"exit status {completed.returncode}"
-        return [f"IDNA_B3: Node could not compute the mappings ({detail})"]
+        return [f"IDNA mapping: Node could not compute mappings ({detail})"]
     try:
-        actual = json.loads(completed.stdout)
+        output = json.loads(completed.stdout)
     except ValueError as error:
-        return [f"IDNA_B3: Node returned unreadable output ({error})"]
-    mismatches = []
-    for cp in code_points:
-        expected = UCD_3_2.normalize("NFKC", stringprep.map_table_b2(chr(cp)))
-        got = actual.get(str(cp))
+        return [f"IDNA mapping: Node returned unreadable output ({error})"]
+    mapped = output.get("mapped") if isinstance(output, dict) else None
+    prepared = output.get("prepared") if isinstance(output, dict) else None
+    if not isinstance(mapped, dict) or not isinstance(prepared, dict):
+        return ["IDNA mapping: Node returned output without mapping objects"]
+    count = 0
+    shown = []
+    for cp in range(MAX_CODE_POINT + 1):
+        expected = python_mapping(cp)
+        got = mapped.get(str(cp))
         if got != expected:
-            mismatches.append((cp, expected, got))
-    if not mismatches:
+            if UCD_3_2.category(chr(cp)) == "Cn":
+                node_prepared = prepared.get(str(cp), chr(cp))
+                if got == python_mapping_text(node_prepared):
+                    continue
+            count += 1
+            if len(shown) < 5:
+                shown.append((cp, expected, got))
+    if not count:
         return []
     problems = [
-        f"IDNA_B3: U+{cp:04X} maps to {got!r} in the server, Python's table gives "
+        f"IDNA mapping: U+{cp:04X} maps to {got!r} in the server, Python's tables give "
         f"{expected!r}"
-        for cp, expected, got in mismatches[:5]
+        for cp, expected, got in shown
     ]
-    if len(mismatches) > 5:
-        problems.append(f"IDNA_B3: {len(mismatches) - 5} more mapping(s) also differ")
+    if count > len(shown):
+        problems.append(f"IDNA mapping: {count - len(shown)} more mapping(s) also differ")
     return problems
 
 
 def check_text(text, node=NODE):
-    """Every table difference for one server source text."""
+    """Every table and mapping difference for one server source text."""
     try:
         actual = parse_server(text)
     except ValueError as error:
@@ -368,8 +367,7 @@ def check_text(text, node=NODE):
     for name in ("IDNA_PROHIBITED", "IDNA_BIDI_R", "IDNA_BIDI_L", "IDNA_ASSIGNED_32"):
         problems.extend(range_problems(name, actual[name], expected[name]))
     problems.extend(b3_definition_problems(actual["IDNA_B3"], stringprep.b3_exceptions))
-    flat_assigned = [value for pair in actual["IDNA_ASSIGNED_32"] for value in pair]
-    problems.extend(b3_mapping_problems(actual["IDNA_B3"], flat_assigned, node=node))
+    problems.extend(mapping_problems(text, node=node))
     return problems
 
 
@@ -383,8 +381,8 @@ def main():
     for problem in problems:
         print(f"FAIL: server/index.js: {problem}", file=sys.stderr)
     if problems:
-        return f"{len(problems)} IDNA2003 table problem(s) against Python"
-    print("ok IDNA2003 tables match Python's stringprep and Unicode 3.2 tables")
+        return f"{len(problems)} IDNA2003 table or mapping problem(s) against Python"
+    print("ok IDNA2003 tables and mappings match Python's stringprep and Unicode 3.2 tables")
     return 0
 
 

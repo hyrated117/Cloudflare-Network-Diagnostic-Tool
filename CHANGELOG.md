@@ -26,9 +26,16 @@ entries have been removed. The first version in this repository is `1.0.0`.
 - `Tools/check-idna-tables.py` and `Tools/test_check_idna_tables.py` compare every
   IDNA2003 table embedded in `server/index.js` with Python's `stringprep` and Unicode
   3.2 data: B.1 deletions, prohibited output, both Bidi classes, assigned code points
-  and the filtered B.3 exceptions. The B.3 check runs the server's mapping for all 650
-  Python exceptions through Node and compares each result with Python's. CI runs it
-  through `Tools/run-tests.py`.
+  and the filtered B.3 exceptions. The check runs the server's own mapping functions in
+  Node for every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and
+  compares each result with Python's. CI runs it through `Tools/run-tests.py`.
+- `Tools/regenerate-idna-tables.py` rebuilds the embedded IDNA2003 tables from Python's
+  data, and `Tools/pre-commit.py` runs the table check on staged files before a commit.
+  The B.3 table keeps only entries that Unicode 3.2 NFKC followed by lowercasing do not
+  supply.
+- `Tools/test_parity.py` adds seeded random valid and invalid Unicode host cases, so
+  mixed scripts, compatibility characters, joiners, combining marks, dot separators,
+  long labels and prohibited characters are compared on both servers.
 
 ### Fixed
 - `dns_check` and the record lookups now use IDNA2003 on both servers. Node replaces its

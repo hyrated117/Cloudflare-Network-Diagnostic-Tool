@@ -29,7 +29,9 @@ every `dns_check` address list is checked against a sorted copy of itself, and e
 record answer is checked for the documented shape, sort order and de-duplication.
 The pinned Unicode host cases cover deviation mappings, leading combining marks, Bidi
 context, compatibility expansion, format characters, presentation forms and numeric
-final labels; both servers must answer each with one ASCII name or one refusal. It also
+final labels; both servers must answer each with one ASCII name or one refusal. Seeded
+random Unicode hosts add mixed scripts, compatibility characters, joiners, combining
+marks, dot separators, long labels and prohibited characters. It also
 pins each tool's MCP annotations and both protocol eras: legacy `initialize` negotiation
 and the stateless 2026-07-28 requests
 (`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022` for an
@@ -49,6 +51,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -132,7 +135,6 @@ UNICODE_CASES = [
 ]
 for _host, _name, _address in UNICODE_CASES:
     DNS_TABLE.setdefault(_name, {"v4": [_address], "v6": []})
-UNICODE_HOSTS = [host for host, _, _ in UNICODE_CASES]
 # Names the IDNA2003 conversion or Bidi check refuses before lookup: empty labels, an
 # ignored joiner-only last label, format characters UTS#46 ignores, Arabic labels whose
 # Bidi context is invalid, prohibited private-use or noncharacter code points, a lone
@@ -142,6 +144,113 @@ INVALID_UNICODE_HOSTS = [
     "\u0627\u0661\u0662.test", "a\u05d0.test", "\ue000.test", "\ufdd0.test",
     "\ud800.test", "\ufb1d.test", "a\ufb1db.test",
 ]
+
+RANDOM_VALID_HOSTS = 24
+RANDOM_INVALID_HOSTS = 16
+HOST_POOLS = (
+    "abcdefghijklmnopqrstuvwxyzäöüßéñ",
+    "αβγςσ\u1f80\u1fb3",
+    "абвгдежзий",
+    "漢字中文日本語",
+    "あいうえおかきく",
+    "한글가나다",
+    "ＡＢＣＤ１２３",
+    "\u2474\u33c2\u2102\u212b",
+    "\u0660\u0661\u0662\u0627\u0628\u062a",
+    "\u05d0\u05d1\u05d2",
+    "\u0301\u0308\u05b0\u064b",
+    "\u200c\u200d\u00ad\u2060",
+)
+HOST_SEPARATORS = (".", ".", "\u3002", "\uff0e", "\uff61")
+
+
+def python_idna_name(host):
+    """The name Python's server hands to resolution, including its refusal fallback."""
+    name = unicodedata.normalize("NFC", host).lower()
+    try:
+        return name.encode("idna").decode("ascii")
+    except UnicodeError:
+        return name
+
+
+def valid_ascii_hostname(name):
+    """The ASCII label rules both servers apply before a lookup."""
+    if not name.isascii() or len(name) > 253:
+        return False
+    labels = (name[:-1] if name.endswith(".") else name).split(".")
+    return all(
+        label
+        and len(label) <= 63
+        and not label.startswith("-")
+        and not label.endswith("-")
+        and all(ch.isalnum() or ch == "-" for ch in label)
+        for label in labels
+    )
+
+
+def random_unicode_hosts(seed=DEFAULT_SEED):
+    """Seeded Unicode hosts that must convert or be refused identically by both servers."""
+    rng = random.Random(seed ^ 0x1D4A)
+    seen = {host for host, _, _ in UNICODE_CASES} | set(INVALID_UNICODE_HOSTS)
+    valid = []
+    for _ in range(5000):
+        if len(valid) >= RANDOM_VALID_HOSTS:
+            break
+        labels = []
+        for _ in range(rng.choice((1, 1, 2))):
+            pool = rng.choice(HOST_POOLS)
+            labels.append("".join(rng.choice(pool) for _ in range(rng.randint(1, 4))))
+        host = rng.choice(HOST_SEPARATORS).join(labels + ["test"])
+        if host in seen or host.isascii():
+            continue
+        name = python_idna_name(host)
+        if not valid_ascii_hostname(name):
+            continue
+        seen.add(host)
+        valid.append((host, name))
+    invalid = []
+    for _ in range(5000):
+        if len(invalid) >= RANDOM_INVALID_HOSTS:
+            break
+        mode = rng.randrange(6)
+        if mode == 0:
+            host = (
+                rng.choice(("a", "é", "α", "漢"))
+                + rng.choice(("\ue000\ue001", "\ufdd0\ufdd1\ufffe"))
+                + rng.choice(("a", "é", ""))
+                + ".test"
+            )
+        elif mode == 1:
+            host = rng.choice(("a", "é", "α")) + rng.choice(
+                ("\u0627\u0661\u0662", "\u05d0\u05d1", "a\u05d0")
+            ) + ".test"
+        elif mode == 2:
+            host = "".join(rng.choice("aéα漢") for _ in range(rng.randint(30, 80))) + ".test"
+        elif mode == 3:
+            host = rng.choice(("a", "é", "α")) + rng.choice(
+                ("..", ".\u200c\u200c.", ".\u0301\u0308.")
+            ) + "test"
+        elif mode == 4:
+            host = rng.choice(("a", "é", "α")) + "\u200c" + rng.choice(("", "a", "é")) + rng.choice((".test", ".1"))
+        else:
+            host = rng.choice(("\u200c", "\u00ad", "\u2060", "\u180e")) + ".test"
+        if host in seen or host.isascii():
+            continue
+        name = python_idna_name(host)
+        if valid_ascii_hostname(name):
+            continue
+        seen.add(host)
+        invalid.append(host)
+    return valid, invalid
+
+
+_random_valid_hosts, _random_invalid_hosts = random_unicode_hosts()
+for _index, (_host, _name) in enumerate(_random_valid_hosts):
+    _address = f"198.51.100.{100 + _index}"
+    UNICODE_CASES.append((_host, _name, _address))
+    DNS_TABLE.setdefault(_name, {"v4": [_address], "v6": []})
+INVALID_UNICODE_HOSTS.extend(_random_invalid_hosts)
+UNICODE_HOSTS = [host for host, _, _ in UNICODE_CASES]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
 # UnicodeError here, c-ares answers EBADNAME).

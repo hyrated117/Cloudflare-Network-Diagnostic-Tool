@@ -159,9 +159,13 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   `Validate` runs it as `Diff the servers on randomized requests`.
 - `Tools/check-idna-tables.py` — every Unicode 3.2 IDNA2003 table in `server/index.js` is
   built from `stringprep` and `unicodedata.ucd_3_2_0` and compared with the server's
-  declarations. The filtered B.3 table is also run through Node for all 650 Python
-  exceptions and compared with Python's mapped result. `Tools/test_check_idna_tables.py`
-  pins the parser and each difference message.
+  declarations. The check also evaluates the server's own mapping functions in Node for
+  every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and compares
+  each result with Python's mapping. For points unassigned in Unicode 3.2 it maps the
+  server's prepared text with Python's tables, so runtime case or NFC differences do not
+  hide mapping drift. `Tools/test_check_idna_tables.py` pins the parser and each difference
+  message. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data, and
+  `Tools/pre-commit.py` runs the check on staged files before a commit.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.

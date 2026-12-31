@@ -79,7 +79,9 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
   U+200D removed), Unicode dot separators and a numeric final label. Lowercasing still
   follows each runtime's Unicode version, so a few newer cased code points can differ
   between runtime versions. `Tools/check-idna-tables.py` checks the embedded tables
-  against Python's tables. Names such as
+  against Python's tables and runs the server's mapping for every Unicode code point
+  (0..10FFFF); `Tools/regenerate-idna-tables.py` rebuilds those tables from Python's
+  data. Names such as
   `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`), `ς.test`
   (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both servers,
   and each reports the name it resolved. A name that needed conversion but is not

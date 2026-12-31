@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Self-test for the table checks in Tools/check-idna-tables.py.
+"""Self-test for the checks in Tools/check-idna-tables.py.
 
 The check compares each embedded IDNA2003 table with Python's `stringprep` and Unicode
-3.2 data, and runs the server's B.3 mapping in Node for all 650 Python exceptions. This
-self-test pins the parser, the failure message for each kind of table difference, and
-the Node comparison against a removed mapping. One case runs the shipped server source
-through the whole check.
+3.2 data, then runs the server's own mapping functions for every Unicode code point. This
+self-test pins the parser, the failure message for each kind of table difference, and the
+Node comparison against a removed mapping and changed normalization, including a change
+that affects only code points unassigned in Unicode 3.2. One case runs the shipped server
+source through the whole check.
 
     python3 Tools/test_check_idna_tables.py
 
@@ -24,6 +25,7 @@ SPEC.loader.exec_module(check_idna_tables)
 SERVER = check_idna_tables.SERVER
 
 SAMPLE = """
+const hasNonAscii = (text) => /[^\\x00-\\x7F]/.test(text);
 const IDNA_B1 = new Set([173, 847]);
 const IDNA_B3 = {
   223: "ss", 962: "\\u03c3",
@@ -32,6 +34,7 @@ const IDNA_PROHIBITED = [128, 160, 57344, 63743];
 const IDNA_BIDI_R = [1470, 1470, 1472, 1472];
 const IDNA_BIDI_L = [65, 90, 57344, 64045];
 const IDNA_ASSIGNED_32 = [0, 544, 55296, 64045];
+const idnaEncodeDigit = (d) => String.fromCharCode(97 + d);
 """
 
 
@@ -51,27 +54,39 @@ class Parse(unittest.TestCase):
             check_idna_tables.parse_server(text)
 
     def test_unreadable_table_text_fails(self):
-        text = SAMPLE.replace("const IDNA_B1 = new Set([173, 847]);",
-                              "const IDNA_B1 = new Set([173, words]);")
+        text = SAMPLE.replace(
+            "const IDNA_B1 = new Set([173, 847]);",
+            "const IDNA_B1 = new Set([173, words]);",
+        )
         with self.assertRaisesRegex(ValueError, "not a code point"):
             check_idna_tables.parse_server(text)
 
     def test_odd_range_endpoints_fail(self):
-        text = SAMPLE.replace("const IDNA_BIDI_R = [1470, 1470, 1472, 1472];",
-                              "const IDNA_BIDI_R = [1470, 1470, 1472];")
+        text = SAMPLE.replace(
+            "const IDNA_BIDI_R = [1470, 1470, 1472, 1472];",
+            "const IDNA_BIDI_R = [1470, 1470, 1472];",
+        )
         with self.assertRaisesRegex(ValueError, "odd number"):
             check_idna_tables.parse_server(text)
 
     def test_reversed_range_fails(self):
-        text = SAMPLE.replace("const IDNA_BIDI_R = [1470, 1470, 1472, 1472];",
-                              "const IDNA_BIDI_R = [1472, 1470];")
+        text = SAMPLE.replace(
+            "const IDNA_BIDI_R = [1470, 1470, 1472, 1472];",
+            "const IDNA_BIDI_R = [1472, 1470];",
+        )
         with self.assertRaisesRegex(ValueError, "not ordered"):
             check_idna_tables.parse_server(text)
 
     def test_missing_declaration_fails(self):
-        text = SAMPLE.replace("const IDNA_ASSIGNED_32 = [0, 544, 55296, 64045];", "")
+        text = SAMPLE.replace(
+            "const IDNA_ASSIGNED_32 = [0, 544, 55296, 64045];", ""
+        )
         with self.assertRaisesRegex(ValueError, "IDNA_ASSIGNED_32"):
             check_idna_tables.parse_server(text)
+
+    def test_missing_mapping_block_fails(self):
+        with self.assertRaisesRegex(ValueError, "hasNonAscii"):
+            check_idna_tables.mapping_source("const other = 1;")
 
 
 class Differences(unittest.TestCase):
@@ -133,23 +148,35 @@ class NodeMapping(unittest.TestCase):
     def setUpClass(cls):
         if check_idna_tables.NODE is None:
             raise unittest.SkipTest("node was not found on PATH")
-        cls.server = check_idna_tables.parse_server(SERVER.read_text(encoding="utf-8"))
-        cls.assigned = [
-            value
-            for pair in cls.server["IDNA_ASSIGNED_32"]
-            for value in pair
-        ]
+        cls.text = SERVER.read_text(encoding="utf-8")
 
     def test_removed_b3_mapping_fails_against_python(self):
-        b3 = dict(self.server["IDNA_B3"])
-        del b3[223]
-        problems = check_idna_tables.b3_mapping_problems(b3, self.assigned)
+        tampered = self.text.replace('223: "ss",', "", 1)
+        self.assertNotEqual(tampered, self.text)
+        problems = check_idna_tables.mapping_problems(tampered)
         self.assertTrue(problems, "a removed B.3 mapping was not reported")
         self.assertTrue(any("U+00DF" in problem for problem in problems), problems)
 
-    def test_shipped_tables_match_python(self):
-        text = SERVER.read_text(encoding="utf-8")
-        self.assertEqual(check_idna_tables.check_text(text), [])
+    def test_changed_normalization_fails_against_python(self):
+        tampered = self.text.replace("run.normalize('NFKC')", "run")
+        self.assertNotEqual(tampered, self.text)
+        problems = check_idna_tables.mapping_problems(tampered)
+        self.assertTrue(problems, "a removed normalization pass was not reported")
+        self.assertTrue(any("IDNA mapping" in problem for problem in problems), problems)
+
+    def test_unassigned_normalization_change_fails_against_python(self):
+        self.assertEqual(check_idna_tables.UCD_3_2.category("\u10fc"), "Cn")
+        tampered = self.text.replace(
+            "if (inIdnaRanges(ch.codePointAt(0), IDNA_ASSIGNED_32)) run += ch;",
+            "if (true) run += ch;",
+        )
+        self.assertNotEqual(tampered, self.text)
+        problems = check_idna_tables.mapping_problems(tampered)
+        self.assertTrue(problems, "unassigned normalization drift was not reported")
+        self.assertTrue(any("U+10FC" in problem for problem in problems), problems)
+
+    def test_shipped_tables_and_mappings_match_python(self):
+        self.assertEqual(check_idna_tables.check_text(self.text), [])
 
 
 if __name__ == "__main__":

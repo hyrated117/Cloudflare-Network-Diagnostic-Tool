@@ -63,9 +63,10 @@ the oldest it judged, rather than leaving the reader to assume they were covered
 Sunday scheduled run and `--all-releases` judge the whole history, so an old release
 whose green run was deleted is still checked again.
 
-A release needs more than the two-platform run: its verification record must match the
-served record asset and carry a signed attestation stored for that asset digest, and the
-same tag must have a green `verify-release-macos.yml` run created after the publish.
+A release needs more than the two-platform run: its verification record marker in the
+release body must carry the served asset digests and a signed attestation stored for the
+canonical record digest, and the same tag must have a green `verify-release-macos.yml`
+run created after the publish.
 The audit shows the macOS result beside the Linux and Windows run in each release line.
 A release verified before the record and macOS requirements existed is accepted as a
 legacy release: it has no record marker or asset, and its winning run's jobs list no
@@ -134,6 +135,9 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 RECORD_MARKER = re.compile(r"<!--\s*verify-release-record:\s*(\{.*?\})\s*-->")
 RECORD_ASSETS = ("mcp-installer-pack.tar.gz", "SHA256SUMS")
+# Older record releases carried the canonical record as an asset; published immutable
+# releases refuse new assets, so the record lives in the body marker and this asset is
+# checked only when a release still has it.
 RECORD_ASSET = "verification-record.json"
 MACOS_VERIFIER = "verify-release-macos.yml"
 MACOS_RUN_TITLE_PREFIX = "Verify release (macOS) "
@@ -763,20 +767,19 @@ def record_problem(repo, release, token, read):
         return "record names no verification run"
 
     expected_digest = record_digest(record)
-    if RECORD_ASSET not in served:
-        return f"release has no {RECORD_ASSET} asset to match the record"
-    record_asset_digest = served.get(RECORD_ASSET)
-    if not record_asset_digest:
-        return f"release asset {RECORD_ASSET} has no SHA-256 digest to compare"
-    if record_asset_digest != expected_digest:
-        return (
-            f"{RECORD_ASSET} digest is {record_asset_digest}, the record marker hashes "
-            f"to {expected_digest}: the record asset was replaced or edited"
-        )
+    if RECORD_ASSET in served:
+        record_asset_digest = served.get(RECORD_ASSET)
+        if not record_asset_digest:
+            return f"release asset {RECORD_ASSET} has no SHA-256 digest to compare"
+        if record_asset_digest != expected_digest:
+            return (
+                f"{RECORD_ASSET} digest is {record_asset_digest}, the record marker hashes "
+                f"to {expected_digest}: the record asset was replaced or edited"
+            )
     if not attestations_for(repo, expected_digest, token, read):
         return (
-            f"{RECORD_ASSET} has no signed attestation; re-run the verifier so the "
-            "report job attests it"
+            "the verification record has no signed attestation; re-run the verifier so "
+            "the report job attests it"
         )
     return ""
 

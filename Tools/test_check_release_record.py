@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import tempfile
 import unittest
 import urllib.parse
 from unittest import mock
@@ -100,7 +101,6 @@ def good_release(record=None):
         "assets": [
             {"name": "mcp-installer-pack.tar.gz", "digest": f"sha256:{ARCHIVE_SHA}"},
             {"name": "SHA256SUMS", "digest": f"sha256:{SUMS_SHA}"},
-            {"name": "verification-record.json", "digest": "sha256:" + record_digest(payload)},
         ],
     }
 
@@ -249,20 +249,36 @@ class Check(unittest.TestCase):
         problems = self.problems(Reader({ATTEST_PATH: {"attestations": []}}))
         self.assertTrue(any("no signed attestation" in problem for problem in problems), problems)
 
+    def test_a_record_without_the_asset_passes(self):
+        release = good_release()
+        self.assertEqual(
+            ["mcp-installer-pack.tar.gz", "SHA256SUMS"],
+            [asset["name"] for asset in release["assets"]],
+        )
+        problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
+        self.assertEqual([], problems)
+
+    def test_a_matching_record_asset_is_also_accepted(self):
+        release = good_release()
+        release["assets"].append(
+            {
+                "name": "verification-record.json",
+                "digest": "sha256:" + record_digest(good_record()),
+            }
+        )
+        problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
+        self.assertEqual([], problems)
+
     def test_a_record_asset_that_does_not_match_the_marker_fails(self):
         release = good_release()
-        release["assets"][2]["digest"] = "sha256:" + "9" * 64
+        release["assets"].append(
+            {"name": "verification-record.json", "digest": "sha256:" + "9" * 64}
+        )
         problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
         self.assertTrue(
             any("record asset was replaced or edited" in problem for problem in problems),
             problems,
         )
-
-    def test_a_missing_record_asset_fails(self):
-        release = good_release()
-        del release["assets"][2]
-        problems = self.problems(Reader({f"/releases/tags/{TAG}": release}))
-        self.assertTrue(any("no verification-record.json asset" in problem for problem in problems), problems)
 
     def test_a_missing_macos_run_fails(self):
         problems = self.problems(Reader({MACOS_RUNS_PATH: {"workflow_runs": []}}))
@@ -323,6 +339,32 @@ class Main(unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("FAIL: release v1.2.3:", err)
         self.assertEqual("", out)
+
+    def test_write_record_writes_canonical_bytes_for_attestation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = pathlib.Path(folder) / "verification-record.json"
+            status, out, err = self.invoke(
+                ["--repo", REPO, "--tag", TAG, "--write-record", str(target)],
+                Reader(),
+            )
+            self.assertEqual(0, status, err)
+            self.assertEqual(
+                checker.canonical_record_text(good_record()),
+                target.read_text(encoding="utf-8"),
+            )
+
+    def test_write_record_is_not_written_when_the_check_fails(self):
+        release = good_release()
+        release["assets"][0]["digest"] = "sha256:" + "9" * 64
+        with tempfile.TemporaryDirectory() as folder:
+            target = pathlib.Path(folder) / "verification-record.json"
+            status, _out, err = self.invoke(
+                ["--repo", REPO, "--tag", TAG, "--write-record", str(target)],
+                Reader({f"/releases/tags/{TAG}": release}),
+            )
+            self.assertEqual(1, status)
+            self.assertIn("FAIL: release v1.2.3:", err)
+            self.assertFalse(target.exists())
 
     def test_no_repository_fails(self):
         status, out, err = self.invoke([], Reader())

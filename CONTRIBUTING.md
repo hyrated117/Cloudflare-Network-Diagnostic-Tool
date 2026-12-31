@@ -30,12 +30,14 @@ named in its `NOT_HERE` table with what it needs instead, and
 `Tools/check-workflows.py` fails when that table goes stale or when a workflow step or a
 document like this one runs a file the runner already runs with no argument of its own.
 
-A push is the one step the suite never sees. `Tools/pre-push.py` reads the branch checked
-out here before it leaves: whether the work on it is already in `origin/main`, how many
-commits it has that `main` does not and how far behind it is, and whether `origin/<branch>`
-still exists. That last question is the one that matters, because a branch GitHub deleted
-on merge is recreated by an ordinary push with nothing but a `* [new branch]` line to show
-it, and the change it duplicates is then on `main` with its pull request closed.
+A commit is still local, but `Tools/pre-commit.py` can run the IDNA2003 table check on
+staged files before each one when linked as `.git/hooks/pre-commit`. The push is the one
+step the suite never sees. `Tools/pre-push.py` reads the branch checked out here before it
+leaves: whether the work on it is already in `origin/main`, how many commits it has that
+`main` does not and how far behind it is, and whether `origin/<branch>` still exists. That
+last question is the one that matters, because a branch GitHub deleted on merge is
+recreated by an ordinary push with nothing but a `* [new branch]` line to show it, and the
+change it duplicates is then on `main` with its pull request closed.
 
 Whether the work is already in `main` is read three ways, because this repository
 squash-merges. The branch's tip may be an ancestor of `main`. Or `git cherry` may mark
@@ -1078,6 +1080,17 @@ hands node, checked against a Windows-shaped path, and the `PATH` lookup `trace_
 does before spawning, so a binary outside `PATH` or one it cannot execute is
 `unavailable` rather than a trace or an error.
 
+`Tools/check-idna-tables.py` keeps the IDNA2003 tables embedded in `server/index.js` equal
+to Python's `stringprep` and `unicodedata.ucd_3_2_0` tables. It checks the B.1 set, the
+prohibited, Bidi and assigned ranges, then runs the server's own mapping functions in Node
+for every Unicode code point (0..10FFFF) and compares each result with Python's,
+including all 650 B.3 exceptions. For points unassigned in Unicode 3.2 it maps the server's
+prepared text with Python's tables, so runtime case or NFC differences do not hide mapping
+drift. `Tools/test_check_idna_tables.py` pins the parser, the failure messages and the
+Node comparison. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data
+when a change is needed. To run the table check on staged files before every commit, link
+the hook: `ln -s ../../Tools/pre-commit.py .git/hooks/pre-commit`.
+
 `Tools/test_parity.py` pushes the Python/Node comparison past the fixed conformance cases: a
 seeded random corpus (plus a fixed edge list) of odd argument types, missing and extra keys,
 nulls, malformed lines, credentials and non-HTTP schemes in a DoH URL, a NUL byte in a
@@ -1091,9 +1104,13 @@ resolution is stubbed in both runtimes from one table (A, AAAA, both, neither, a
 names) and DoH is served by a loopback fixture (200, 404, 503, a redirect, empty, non-JSON,
 over the 64 KiB cap), with each outcome asserted rather than merely diffed. The Unicode cases
 cover case and NFC normalisation, the IDNA2003 deviation mappings (`ß` to `ss`, final
-sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed) and numeric final labels:
-`faß.test`, `ς.test`, `ς.1` and joiner names reach one ASCII name on both servers, and a
-malformed label is refused by both. Two structurally invalid ASCII names (`a..b`, an
+sigma `ς` to `σ`, zero-width joiners U+200C and U+200D removed), leading combining
+marks, Bidi context for Arabic-Indic digits, compatibility expansion (including labels
+split by a mapped dot), format characters, Hebrew presentation forms, Unicode 3.2 case
+mapping, fullwidth digits, Unicode dot separators and numeric final labels:
+`faß.test`, `ς.test`, `ς.1`, joiner names, `a\u0660b.test` and `a\u2488b.test` reach
+one ASCII name on both servers, and malformed, prohibited or Bidi-invalid labels are
+refused by both. Two structurally invalid ASCII names (`a..b`, an
 over-long label) are compared too:
 the resolver is asked and rejects them, and both servers must report the same
 `domain is not a valid hostname` result instead of CPython's `UnicodeError` or c-ares's

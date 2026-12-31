@@ -142,11 +142,12 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   edge list: odd argument types, missing and extra keys, nulls, malformed lines, bad DoH
   URLs, a NUL byte in a destination and non-ASCII exports. Name resolution is stubbed in
   both runtimes from one table, which also holds Unicode names: case and NFC variants,
-  the IDNA2003 deviation characters (`ß`, final sigma, zero-width joiners) and numeric
-  final labels that encode the same ASCII name, a malformed label both servers refuse,
-  plus structurally invalid ASCII names the resolver rejects and both servers must report
-  with one shared message. MX, NS, SOA and TXT answers are stubbed from one record table
-  — the Python stub answers the
+  IDNA2003 deviation characters, leading combining marks, Arabic-Indic Bidi context,
+  compatibility expansion, format characters, Hebrew presentation forms and numeric
+  final labels that encode the same ASCII name or refusal, a malformed label both servers
+  refuse, plus structurally invalid ASCII names the resolver rejects and both servers
+  must report with one shared message. MX, NS, SOA and TXT answers are stubbed from one
+  record table — the Python stub answers the
   server's wire query through a socket fake — and every record answer is asserted for
   shape, sort order and de-duplication. DoH is served by a loopback fixture, so the
   success and error results that normally need a network are compared and asserted too.
@@ -156,6 +157,15 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   addressed without a path, so a normalising echo fails, and every `dns_check` address
   list is compared with a sorted, de-duplicated copy of itself. Deterministic;
   `Validate` runs it as `Diff the servers on randomized requests`.
+- `Tools/check-idna-tables.py` — every Unicode 3.2 IDNA2003 table in `server/index.js` is
+  built from `stringprep` and `unicodedata.ucd_3_2_0` and compared with the server's
+  declarations. The check also evaluates the server's own mapping functions in Node for
+  every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and compares
+  each result with Python's mapping. For points unassigned in Unicode 3.2 it maps the
+  server's prepared text with Python's tables, so runtime case or NFC differences do not
+  hide mapping drift. `Tools/test_check_idna_tables.py` pins the parser and each difference
+  message. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data, and
+  `Tools/pre-commit.py` runs the check on staged files before a commit.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.

@@ -38,6 +38,14 @@ entries have been removed. The first version in this repository is `1.0.0`.
   long labels and prohibited characters are compared on both servers.
 
 ### Fixed
+- Release verification records now stay in the release body marker instead of being
+  uploaded as a `verification-record.json` asset. A published immutable release refuses
+  new assets, which made the report job fail after attesting v1.1.1 and left the release
+  with no record. The report job writes the body marker and tag commit status instead,
+  `Tools/check-verify-release.py` and `Tools/check-release-record.py` accept a record
+  without the asset while still checking the asset when one is present, and
+  `Tools/check-release-record.py --write-record PATH` writes the canonical record bytes
+  for `gh attestation verify`.
 - `dns_check` and the record lookups now use IDNA2003 on both servers. Node replaces its
   UTS#46 `domainToASCII` conversion with the RFC 3454/Unicode 3.2 mapping, normalization,
   prohibited-character, Bidi and punycode rules that Python's `idna` codec applies, and

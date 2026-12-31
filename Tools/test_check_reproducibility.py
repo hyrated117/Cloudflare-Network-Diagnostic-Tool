@@ -72,11 +72,12 @@ class Extraction(unittest.TestCase):
 
     def extract(self, archive, destination, fallback=False):
         error = io.StringIO()
-        if fallback:
-            with self.without_filter(), contextlib.redirect_stderr(error):
+        with contextlib.redirect_stderr(error):
+            if fallback:
+                with self.without_filter():
+                    result = check_reproducibility.extract(archive, destination)
+            else:
                 result = check_reproducibility.extract(archive, destination)
-        else:
-            result = check_reproducibility.extract(archive, destination)
         return result, error.getvalue()
 
     def sound_archive(self):
@@ -124,14 +125,39 @@ class Extraction(unittest.TestCase):
                 self.assertFalse(outside.exists())
                 self.assertFalse((self.root / "out" / member[0].name).exists())
 
-    def test_fallback_extracts_nothing_when_a_member_is_refused(self):
+    def test_extracts_nothing_when_a_member_is_refused(self):
         archive = self.archive_with(
             self.file_member("fine.txt"), self.file_member("../bad.txt")
         )
-        result, _ = self.extract(archive, self.root / "out", fallback=True)
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                destination = self.root / ("fallback" if fallback else "normal")
+                result, _ = self.extract(archive, destination, fallback)
+                self.assertIs(result, False)
+                self.assertFalse((destination / "fine.txt").exists())
+                self.assertFalse((self.root / "bad.txt").exists())
+
+    def test_extraction_failure_leaves_nothing_behind(self):
+        archive = self.archive_with(
+            self.file_member("fine.txt"),
+            self.file_member("fine.txt/child.txt"),
+        )
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                destination = self.root / ("fallback" if fallback else "normal")
+                result, error = self.extract(archive, destination, fallback)
+                self.assertIs(result, False)
+                self.assertIn("FAIL:", error)
+                self.assertEqual(list(destination.iterdir()), [])
+
+    def test_truncated_archive_returns_false(self):
+        archive = self.sound_archive()
+        data = archive.read_bytes()
+        archive.write_bytes(data[: len(data) // 2])
+        result, error = self.extract(archive, self.root / "out")
         self.assertIs(result, False)
-        self.assertFalse((self.root / "out" / "fine.txt").exists())
-        self.assertFalse((self.root / "bad.txt").exists())
+        self.assertIn("FAIL:", error)
+        self.assertEqual(list((self.root / "out").iterdir()), [])
 
 
 class Main(unittest.TestCase):
@@ -189,6 +215,23 @@ class Main(unittest.TestCase):
         self.assertIn("FAIL:", error)
         self.assertIn("escaped.txt", error)
         self.assertIn("outside the destination", error)
+
+    def test_main_returns_one_when_build_fails(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        (assets / "mcp-installer-pack.tar.gz").write_bytes(b"")
+        failures = (
+            subprocess.CalledProcessError(2, "build-package.sh"),
+            FileNotFoundError("build-package.sh"),
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                with unittest.mock.patch.object(
+                    check_reproducibility.subprocess, "run", side_effect=failure
+                ):
+                    code, error = self.run_main(assets)
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL: build failed", error)
 
 
 if __name__ == "__main__":

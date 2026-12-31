@@ -44,26 +44,31 @@ def refusal(member, root):
 def extract(archive, destination):
     """Extract `archive` into `destination`, refusing unsafe members."""
     destination.mkdir(parents=True, exist_ok=True)
-    root = destination.resolve()
-    with tarfile.open(archive, "r:gz") as handle:
+    with tempfile.TemporaryDirectory(dir=destination) as temporary:
+        staging = Path(temporary)
+        root = staging.resolve()
         try:
-            handle.extractall(destination, filter="data")
-        except TypeError:
-            # A Python without the `filter` argument (before 3.8.17, 3.9.17, 3.10.12, 3.11.4
-            # and 3.12): apply the same refusals by hand rather than extract unfiltered.
-            members = handle.getmembers()
-            refused = [(member.name, refusal(member, root)) for member in members]
-            refused = [(name, why) for name, why in refused if why]
-            for name, why in refused:
-                print(f"FAIL: {name} {why}", file=sys.stderr)
-            if refused:
-                return False
-            for member in members:
-                handle.extract(member, destination)
-        except tarfile.TarError as error:
-            # A Python with the `filter` argument refuses unsafe members by raising.
+            with tarfile.open(archive, "r:gz") as handle:
+                members = handle.getmembers()
+                refused = [(member.name, refusal(member, root)) for member in members]
+                refused = [(name, why) for name, why in refused if why]
+                for name, why in refused:
+                    print(f"FAIL: {name} {why}", file=sys.stderr)
+                if refused:
+                    return False
+                try:
+                    handle.extractall(staging, filter="data")
+                except TypeError:
+                    # A Python without the `filter` argument (before 3.8.17, 3.9.17,
+                    # 3.10.12, 3.11.4 and 3.12): apply the same refusals by hand rather
+                    # than extract unfiltered.
+                    for member in members:
+                        handle.extract(member, staging)
+        except (tarfile.TarError, EOFError, OSError) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return False
+        for entry in staging.iterdir():
+            entry.rename(destination / entry.name)
     return True
 
 
@@ -96,18 +101,26 @@ def main():
         tmp_path = Path(tmp)
         built_dir = tmp_path / "built"
         built_dir.mkdir()
-        subprocess.run(
-            [str(REPO_ROOT / "Tools" / "build-package.sh"), version, str(built_dir)],
-            check=True,
-            cwd=str(REPO_ROOT),
-        )
-        built_archive = built_dir / f"v{version}" / "mcp-installer-pack.tar.gz"
+        try:
+            subprocess.run(
+                [str(REPO_ROOT / "Tools" / "build-package.sh"), version, str(built_dir)],
+                check=True,
+                cwd=str(REPO_ROOT),
+            )
+        except (subprocess.CalledProcessError, OSError) as error:
+            print(f"FAIL: build failed: {error}", file=sys.stderr)
+            built_archive = None
+        else:
+            built_archive = built_dir / f"v{version}" / "mcp-installer-pack.tar.gz"
         published_tree = tmp_path / "published"
         built_tree = tmp_path / "fresh"
-        if not built_archive.is_file() or not extract(published, published_tree) or not extract(
-            built_archive, built_tree
+        if (
+            built_archive is None
+            or not built_archive.is_file()
+            or not extract(published, published_tree)
+            or not extract(built_archive, built_tree)
         ):
-            if not built_archive.is_file():
+            if built_archive is not None and not built_archive.is_file():
                 print(f"FAIL: build produced no archive at {built_archive}", file=sys.stderr)
             return 1
 

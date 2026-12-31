@@ -187,8 +187,12 @@ Large. Roughly 1,500-2,000 lines of Python plus tests. Plan 3-5 focused
 sessions. Do not start without the user's go-ahead, since it touches the
 release-reporting path.
 
-## Open questions for the user
+## Resolved decisions
 
-- Should the module be one file or split (pure vs. side effects)?
-- Keep `cap-issue-body.sh` as a shell helper or port to Python?
-- Accept a drilled run on a real tag as the final gate, or only offline?
+- Module shape: one file, `Tools/report_job.py`. Pure functions and side
+effects stay in that file. Tests stay in `Tools/test_report_job.py`.
+- `cap-issue-body.sh`: port to Python inside `Tools/report_job.py`. The job no
+longer depends on the shell helper.
+- Final gate: one drilled run on a real published tag with
+`simulate_failure=true`, after the offline tests and dry-run pass. Ask the user
+before the drill.

@@ -189,13 +189,24 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
   body — therefore cannot hold the synchronous server open, and a connect that outlives the
   deadline, a handshake that never finishes and a stalled body all come back as the shared
   `DoH request exceeded 5 seconds`. `Tools/check-conformance.py` asserts the handshake case
-  on both servers, since it is the one stage no dripped header or body reaches. On Windows
-  the Python server also treats another TLS handshake error within half a second of the
-  deadline as that timeout, because the platform can raise it before the timer fires; the
-  same error earlier is `Request failed`, and after the handshake only a passed deadline
-  gives the timeout message. The body is parsed as JSON; a non-JSON body is returned as a
-  `raw` string, and both servers keep
-  at most the first 4096 characters of it. A body nesting objects or arrays more than 100
+  on both servers, since it is the one stage no dripped header or body reaches. Both servers
+  also treat another TLS handshake error within half a second of the deadline as that
+  timeout. A socket timeout during the handshake can raise `ssl.SSLError` or
+  `OSError` before the deadline ends it. The same error earlier is `Request failed`, and
+  after the handshake only a passed deadline gives the timeout message. The grace covers
+  only the handshake because only there can the deadline's socket close surface as another
+  error type before the timer callback runs: a connect error happens before the handshake
+  starts, and a post-handshake error is an ordinary transport failure that the clock
+  already separates. Half a second is a fixed bound on the scheduling gap between the
+  deadline timer and the handshake's own socket timeout: wide enough for a loaded host,
+  narrow enough not to absorb a failure earlier in the handshake. Both servers keep that
+  same value for parity; `Tools/test_doh_peer_check.py` checks the decision table and
+  boundary values against both runtimes. With `CNDT_DEBUG` set, a grace timeout writes one
+  fixed stderr line without the transport detail, and only when the grace turned an error
+  before the deadline into the timeout; an error after the deadline or a native timeout
+  error writes no grace line. The body is parsed as JSON; a non-JSON body is returned as a
+  `raw` string, and both servers keep at most the first 4096 characters of it. A body
+  nesting objects or arrays more than 100
   levels deep is not parsed either: it comes back as that same `raw` text, so a hostile
   endpoint cannot exhaust the parser's stack, and both servers answer such a body
   identically. A body that stops before it is complete — a `Content-Length` it does not
@@ -254,7 +265,8 @@ Sends a GET request to a caller-supplied DNS-over-HTTPS endpoint.
 - A request that fails with an unexpected transport error answers
   `"error": "Request failed"`. The transport's own text is not returned, and is written
   to stderr only when `CNDT_DEBUG` is set. Timeouts, DNS failures and incomplete bodies
-  keep their own messages.
+  keep their own messages; with `CNDT_DEBUG` set, a TLS handshake error the grace turns
+  into the timeout writes one fixed stderr line.
 - Both servers stop reading at 64 KiB. A larger body returns a normal result with
   `"status": "error"`, the HTTP `statusCode` and the message
   `DoH response exceeded 64 KiB limit` — a tool result rather than a JSON-RPC error,

@@ -55,7 +55,9 @@ const DOH_TIMEOUT_MS = 5000;
 // One message, and the same string in server/index.py, for a request over its deadline.
 const dohTimeoutMessage = () => `DoH request exceeded ${DOH_TIMEOUT_MS / 1000} seconds`;
 // The same half second as DOH_DEADLINE_GRACE_SECONDS in server/index.py: while the TLS
-// handshake runs, an error this close to the deadline is reported as the timeout.
+// handshake runs, an error this close to the deadline is reported as the timeout. The
+// value bounds the scheduling gap between the deadline timer and the handshake's own
+// socket timeout, fixed on both servers so their answers match (docs/Modules.md).
 const DOH_DEADLINE_GRACE_MS = 500;
 // A body that stops before it is complete: a Content-Length it does not fill, a chunked
 // stream that ends before its last chunk, or a connection the peer resets with the body
@@ -75,8 +77,21 @@ const dohTimedOut = (error, signal) =>
   ['TimeoutError', 'AbortError'].includes(error?.name) ||
   error?.code === 'ABORT_ERR' ||
   error?.message === dohTimeoutMessage();
-const dohHandshakeGrace = (state, deadline) =>
-  Boolean(state?.active) && deadline - Date.now() <= DOH_DEADLINE_GRACE_MS;
+// The timeout decision for a failed DoH request, shared with the cross-runtime parity
+// matrix in Tools/test_doh_peer_check.py. `remainingMs` is the time left to the deadline
+// (negative once it has passed), `handshake` is true while the TLS handshake runs or
+// after it failed, and `directTimeout` is true when the error is itself a timeout or
+// abort. The deadline ends the request when the error is one, when it has passed, or,
+// during the handshake only, within the grace window of passing. `graceDebug` marks
+// only the case the grace itself caused: a handshake error that arrived before the
+// deadline, within the grace window.
+const dohTimeoutDecision = (handshake, remainingMs, directTimeout) => {
+  const grace = handshake ? DOH_DEADLINE_GRACE_MS : 0;
+  return {
+    timedOut: Boolean(directTimeout) || remainingMs <= grace,
+    graceDebug: Boolean(handshake) && !directTimeout && remainingMs > 0 && remainingMs <= DOH_DEADLINE_GRACE_MS,
+  };
+};
 const timestamp = () => new Date().toISOString();
 const DNS_INVALID = 'domain is not a valid hostname';
 // c-ares words "no addresses" as `queryA ENOTFOUND …` where Python's getaddrinfo says
@@ -822,10 +837,13 @@ class DiagnosticServer {
         // The connection-time lookup failed: the shared message, not the resolver's wording.
         return { tool: 'doh_test', url: input, status: 'error', error: DNS_NO_ANSWER, timestamp: timestamp() };
       }
-      const timedOut = dohTimedOut(error, signal);
-      const grace = !timedOut && dohHandshakeGrace(handshake, deadline);
-      if (timedOut || grace) {
-        if (grace && (process.env.CNDT_DEBUG || '').trim()) {
+      const decision = dohTimeoutDecision(
+        Boolean(handshake?.active),
+        deadline - Date.now(),
+        dohTimedOut(error, signal),
+      );
+      if (decision.timedOut) {
+        if (decision.graceDebug && (process.env.CNDT_DEBUG || '').trim()) {
           writeDebug(`doh_test: handshake error within ${DOH_DEADLINE_GRACE_MS / 1000} seconds of deadline reported as timeout`);
         }
         return { tool: 'doh_test', url: input, status: 'error', error: dohTimeoutMessage(), timestamp: timestamp() };
@@ -1151,4 +1169,5 @@ if (isDirectExecution()) {
   });
 }
 
+export { dohTimeoutDecision };
 export default DiagnosticServer;

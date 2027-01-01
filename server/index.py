@@ -89,7 +89,9 @@ DNSSEC_BOGUS = "DNSSEC validation failed"
 DOH_TIMEOUT_SECONDS = 5
 # A socket timeout during the TLS handshake can raise another error type before the guard
 # timer fires. While the handshake runs, anything within this many seconds of the deadline
-# counts as the timeout; once it is done, only a passed deadline does.
+# counts as the timeout; once it is done, only a passed deadline does. The value bounds
+# the scheduling gap between the guard timer and the handshake's own socket timeout,
+# fixed on both servers so their answers match (docs/Modules.md).
 DOH_DEADLINE_GRACE_SECONDS = 0.5
 # A `CNDT_DEBUG` line is escaped and capped, so remote text (a malformed status line an
 # `http.client` error quotes) stays one short line.
@@ -133,6 +135,23 @@ def doh_timeout_message():
     """One message, and the same string in server/index.js, for a request
     over its deadline."""
     return f"DoH request exceeded {DOH_TIMEOUT_SECONDS} seconds"
+
+
+def doh_timeout_decision(handshake, remaining, direct_timeout):
+    """Return `(timed_out, grace_debug)` for a failed DoH request.
+
+    `handshake` is true while the TLS handshake runs or after it failed, `remaining`
+    is seconds to the deadline, and `direct_timeout` says the error is itself a
+    timeout. The deadline ends the request when the error is one, when it has passed,
+    or, during the handshake only, within the grace window of passing. `grace_debug`
+    marks only the case the grace itself caused: a handshake error that arrived
+    before the deadline, within the grace window. The same table is in
+    server/index.js and is checked against this one by Tools/test_doh_peer_check.py.
+    """
+    grace = DOH_DEADLINE_GRACE_SECONDS if handshake else 0.0
+    timed_out = bool(direct_timeout) or remaining <= grace
+    grace_debug = bool(handshake) and not direct_timeout and 0 < remaining <= DOH_DEADLINE_GRACE_SECONDS
+    return timed_out, grace_debug
 
 
 # One fallback writer at a time: where `select` cannot check the descriptor, a worker
@@ -297,13 +316,19 @@ class CheckedHTTPConnection(http.client.HTTPConnection):
 class CheckedHTTPSConnection(CheckedHTTPConnection, http.client.HTTPSConnection):
     """The same peer check, then a TLS handshake that verifies the URL's own host name."""
 
-    # The handshake state belongs to this class only. `tls_handshake` is true while
-    # `wrap_socket` runs; `handshake_failed` records the exception it raised, so the
-    # handler can keep the grace window without leaving the in-progress flag set.
-    tls_handshake = False
-    handshake_failed = False
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The handshake state is per connection, not shared by the class. `tls_handshake`
+        # is true while `wrap_socket` runs; `handshake_failed` records the exception it
+        # raised, so the handler can keep the grace window without leaving the
+        # in-progress flag set. `connect()` clears both before each dial so a reused
+        # connection cannot carry an old failure into a later error.
+        self.tls_handshake = False
+        self.handshake_failed = False
 
     def connect(self):
+        self.tls_handshake = False
+        self.handshake_failed = False
         self.sock = self.dial()
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
@@ -1589,12 +1614,13 @@ class DiagnosticServer:
             # the handshake gets the grace window; after it, only a passed deadline turns
             # another error into the timeout message.
             handshake = getattr(connection, "tls_handshake", False) or getattr(connection, "handshake_failed", False)
-            grace = DOH_DEADLINE_GRACE_SECONDS if handshake else 0
-            remaining = guard.remaining()
-            direct_timeout = isinstance(exc, (TimeoutError, socket.timeout))
-            timed_out = direct_timeout or remaining <= grace
+            timed_out, grace_debug = doh_timeout_decision(
+                handshake,
+                guard.remaining(),
+                isinstance(exc, (TimeoutError, socket.timeout)),
+            )
             if timed_out:
-                if grace and not direct_timeout and 0 < remaining <= grace and os.environ.get("CNDT_DEBUG", "").strip():
+                if grace_debug and os.environ.get("CNDT_DEBUG", "").strip():
                     with contextlib.suppress(Exception):
                         write_debug(
                             f"doh_test: handshake error within {DOH_DEADLINE_GRACE_SECONDS:g} "

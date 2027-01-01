@@ -201,6 +201,7 @@ def start_fixture():
 def start_tls_fixture():
     """A loopback HTTPS fixture with a real certificate and TLS handshake."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(TLS_CERT), str(TLS_KEY))
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.daemon_threads = True
@@ -254,6 +255,7 @@ class TlsDelayedClose:
     def __init__(self, delay):
         self.delay = delay
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(TLS_CERT), str(TLS_KEY))
         self.context = context
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

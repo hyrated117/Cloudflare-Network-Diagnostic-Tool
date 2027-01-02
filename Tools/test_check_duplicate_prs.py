@@ -71,7 +71,7 @@ def comparison(
         "ahead_by": ahead_by,
         "behind_by": behind_by,
         "merge_base_commit": {"sha": merge_base},
-        "files": [{"filename": path} for path in files],
+        "files": [item if isinstance(item, dict) else {"filename": item} for item in files],
     }
 
 
@@ -109,6 +109,22 @@ def binary_file_diff(path="image.png"):
     )
 
 
+def changed_file(
+    path="image.png",
+    blob=None,
+    status="modified",
+    previous_filename=None,
+    patch=None,
+):
+    """One changed-file record from a compare or commit answer."""
+    entry = {"filename": path, "status": status, "sha": blob or sha(900)}
+    if previous_filename is not None:
+        entry["previous_filename"] = previous_filename
+    if patch is not None:
+        entry["patch"] = patch
+    return entry
+
+
 class Reader:
     """Fake GitHub answers keyed by request path, recording commit reads."""
 
@@ -120,6 +136,7 @@ class Reader:
         history=None,
         path_commits=None,
         commit_diffs=None,
+        commit_json=None,
         errors=None,
     ):
         self.pulls = pulls
@@ -128,6 +145,7 @@ class Reader:
         self.history = history if history is not None else [commit(1)]
         self.path_commits = path_commits or {}
         self.commit_diffs = commit_diffs or {}
+        self.commit_json = commit_json or {}
         self.errors = errors or {}
         self.commit_requests = []
 
@@ -150,6 +168,9 @@ class Reader:
             if "path" in query:
                 return self.path_commits.get((query["path"][0], page), [])
             return self.history if page == 1 else []
+        if path.startswith("/commits/"):
+            number = path.rsplit("/", 1)[1]
+            return self.commit_json[number]
         raise AssertionError(f"unexpected JSON read: {path}")
 
     def text(self, repo, path, accept, token):
@@ -206,6 +227,22 @@ class SignatureTest(unittest.TestCase):
         self.assertTrue(tool.binary_diff(binary))
         self.assertIsNone(tool.patch_signature(binary))
         self.assertFalse(tool.binary_diff(file_diff("fix.py", added=("x",))))
+
+    def test_files_signature_compares_binary_blob_shas_and_changed_lines(self):
+        base = [changed_file("image.png", blob=sha(901))]
+        self.assertIsNotNone(tool.files_signature(base))
+        self.assertEqual(tool.files_signature(base), tool.files_signature(list(base)))
+        other_blob = [changed_file("image.png", blob=sha(902))]
+        self.assertNotEqual(tool.files_signature(base), tool.files_signature(other_blob))
+        renamed = [changed_file("image.png", blob=sha(901), status="renamed")]
+        self.assertNotEqual(tool.files_signature(base), tool.files_signature(renamed))
+        self.assertIsNone(tool.files_signature([{"filename": "image.png"}]))
+        self.assertIsNone(tool.files_signature([]))
+        left = [changed_file(patch="@@ -1 +1 @@\n old\n-left\n+right")]
+        right = [changed_file(patch="@@ -8 +8 @@\n other\n-left\n+right")]
+        different = [changed_file(patch="@@ -1 +1 @@\n old\n-left\n+other")]
+        self.assertEqual(tool.files_signature(left), tool.files_signature(right))
+        self.assertNotEqual(tool.files_signature(left), tool.files_signature(different))
 
     def test_changed_paths_include_a_previous_filename(self):
         answer = comparison(
@@ -528,7 +565,7 @@ class AuditTest(unittest.TestCase):
         )
         self.assertIn("no merge base", unknown[0])
 
-    def test_a_binary_diff_is_unknown_and_not_matched(self):
+    def test_a_binary_diff_without_a_blob_sha_is_unknown_and_not_matched(self):
         head = sha(60)
         pr = pull(60, "binary", head=head)
         reader = Reader(
@@ -540,6 +577,103 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(findings, [])
         self.assertEqual(len(unknown), 1)
         self.assertIn("changes a binary file", unknown[0])
+        self.assertIn("blob SHA", unknown[0])
+        _status, out = self.output(findings, unknown)
+        self.assertIn("state: incomplete", out)
+
+    def test_a_binary_pr_matches_a_commit_by_blob_sha(self):
+        head = sha(61)
+        pr = pull(61, "binary", head=head)
+        main_commit = commit(2, parents=(M,))
+        base = commit(1)
+        entry = changed_file("image.png", blob=sha(610))
+        reader = Reader(
+            [pr],
+            diffs={61: binary_file_diff()},
+            compares={head: comparison(files=(entry,))},
+            history=[main_commit, base],
+            path_commits={("image.png", 1): [main_commit]},
+            commit_json={sha(2): {"files": [entry]}},
+        )
+        findings, unknown = self.analyze(reader)
+        self.assertEqual(unknown, [])
+        self.assertEqual(
+            findings,
+            [
+                {
+                    "kind": "landed",
+                    "number": 61,
+                    "branch": "binary",
+                    "sha": sha(2),
+                    "head": False,
+                }
+            ],
+        )
+        _status, out = self.output(findings, unknown)
+        self.assertIn(f"matches commit {sha(2)[:7]} on main", out)
+        self.assertIn("state: complete", out)
+
+    def test_two_open_binary_prs_with_the_same_blob_sha_are_duplicates(self):
+        first = pull(62, "first", head=sha(62))
+        second = pull(63, "second", head=sha(63))
+        entry = changed_file("image.png", blob=sha(620))
+        reader = Reader(
+            [first, second],
+            diffs={62: binary_file_diff(), 63: binary_file_diff()},
+            compares={
+                sha(62): comparison(files=(entry,)),
+                sha(63): comparison(files=(entry,)),
+            },
+        )
+        findings, unknown = self.analyze(reader)
+        self.assertEqual(unknown, [])
+        self.assertEqual(
+            findings,
+            [
+                {
+                    "kind": "duplicate",
+                    "pull_requests": ((62, "first"), (63, "second")),
+                }
+            ],
+        )
+        _status, out = self.output(findings, unknown)
+        self.assertIn("state: complete", out)
+
+    def test_binary_prs_with_different_blob_shas_are_not_duplicates(self):
+        first = pull(64, "first", head=sha(64))
+        second = pull(65, "second", head=sha(65))
+        reader = Reader(
+            [first, second],
+            diffs={64: binary_file_diff(), 65: binary_file_diff()},
+            compares={
+                sha(64): comparison(files=(changed_file("image.png", blob=sha(640)),)),
+                sha(65): comparison(files=(changed_file("image.png", blob=sha(650)),)),
+            },
+        )
+        findings, unknown = self.analyze(reader)
+        self.assertEqual(findings, [])
+        self.assertEqual(unknown, [])
+        _status, out = self.output(findings, unknown)
+        self.assertIn("state: complete", out)
+
+    def test_a_binary_commit_without_a_blob_sha_stays_unknown(self):
+        head = sha(66)
+        pr = pull(66, "binary", head=head)
+        main_commit = commit(2, parents=(M,))
+        base = commit(1)
+        entry = changed_file("image.png", blob=sha(660))
+        reader = Reader(
+            [pr],
+            diffs={66: binary_file_diff()},
+            compares={head: comparison(files=(entry,))},
+            history=[main_commit, base],
+            path_commits={("image.png", 1): [main_commit]},
+            commit_json={sha(2): {"files": [{"filename": "image.png"}]}},
+        )
+        findings, unknown = self.analyze(reader)
+        self.assertEqual(findings, [])
+        self.assertEqual(len(unknown), 1)
+        self.assertIn("blob SHA", unknown[0])
         _status, out = self.output(findings, unknown)
         self.assertIn("state: incomplete", out)
 

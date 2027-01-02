@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+# qlty-ignore(bandit:B404): the status check runs the configured command as a child process.
 import subprocess
 import sys
 from datetime import datetime
@@ -37,6 +38,7 @@ def command_runs_python_38(command):
     """Whether command runs and reports Python 3.8 or newer."""
     probe = "import sys; print('PYTHON', sys.version_info[0], sys.version_info[1])"
     try:
+        # qlty-ignore(bandit:B603): argv is a list, no shell.
         completed = subprocess.run(
             [command, "-c", probe],
             capture_output=True,
@@ -137,13 +139,13 @@ class MCPInstaller:
         entry = data["servers"]["cloudflare-diagnostics"] if "servers" in data else data
         command = entry.get("command")
         args = entry.get("args")
-        if (
-            not isinstance(command, str)
-            or not command
-            or not isinstance(args, list)
-            or not args
-            or not all(isinstance(arg, str) for arg in args)
-        ):
+        valid_command = isinstance(command, str) and bool(command)
+        valid_args = (
+            isinstance(args, list)
+            and bool(args)
+            and all(isinstance(arg, str) for arg in args)
+        )
+        if not valid_command or not valid_args:
             raise ValueError(f"{path.name} has no server entry")
         return command, list(args)
 
@@ -178,19 +180,19 @@ class MCPInstaller:
             self.log("The two config files name different servers; run install again", "WARN")
             return 1
 
+        problem = None
         expected_args = {os.path.normcase(str(path)) for path in installed_servers}
         for path, (_, args) in (
             (server_config, server),
             (client_config, client),
         ):
             if len(args) != 1 or os.path.normcase(args[0]) not in expected_args:
-                self.log(
-                    f"{path.name} does not select the installed Python server; run install again",
-                    "WARN",
-                )
-                return 1
-        if not command_runs_python_38(server[0]):
-            self.log("The configured command does not run Python 3.8+; run install again", "WARN")
+                problem = f"{path.name} does not select the installed Python server"
+                break
+        if problem is None and not command_runs_python_38(server[0]):
+            problem = "The configured command does not run Python 3.8+"
+        if problem is not None:
+            self.log(f"{problem}; run install again", "WARN")
             return 1
 
         self.log(f"Install folder: {self.install_dir}")

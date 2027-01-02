@@ -13,6 +13,7 @@ Stdlib only.
 import json
 import os
 import shutil
+# qlty-ignore(bandit:B404): the tests run installer and status commands as child processes.
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ def environment(home, path=None):
 
 
 def run(command, home, path=None):
+    # qlty-ignore(bandit:B603): argv is a list, no shell.
     return subprocess.run(
         command,
         cwd=ROOT,

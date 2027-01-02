@@ -23,27 +23,24 @@ function defaultInstallDir() {
   return path.join(homeDir, '.local', 'cloudflare-mcp');
 }
 
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function commandExists(command) {
   if (typeof command !== 'string' || command.length === 0) return false;
-  const isFile = (file) => {
-    try {
-      return fs.statSync(file).isFile();
-    } catch {
-      return false;
-    }
-  };
   if (command.includes('/') || command.includes('\\')) return isFile(command);
-  const names = process.platform === 'win32' && path.extname(command) === ''
-    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
-      .split(';')
-      .filter(Boolean)
-      .map((extension) => command + extension)
-    : [command];
-  for (const directory of (process.env.PATH || '').split(path.delimiter)) {
-    if (!directory) continue;
-    if (names.some((name) => isFile(path.join(directory, name)))) return true;
-  }
-  return false;
+  const extensions = process.platform === 'win32' && path.extname(command) === ''
+    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+    : [''];
+  const directories = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  return directories.some((directory) =>
+    extensions.some((extension) => isFile(path.join(directory, command + extension))),
+  );
 }
 
 class MCPServerCLI {
@@ -182,14 +179,13 @@ Commands:
       entry.args.length === 1 &&
       installed.some((file) => samePath(entry.args[0], file));
     for (const [file, entry] of [[serverConfig, server], [clientConfig, client]]) {
-      if (!commandExists(entry.command)) {
-        this.warning(`${path.basename(file)} names a command that does not exist; run \`cloudflare-mcp install\` again`);
-        return false;
-      }
-      if (!pointsAtInstalledServer(entry)) {
-        this.warning(`${path.basename(file)} does not point at an installed server script; run \`cloudflare-mcp install\` again`);
-        return false;
-      }
+      const hasCommand = commandExists(entry.command);
+      if (hasCommand && pointsAtInstalledServer(entry)) continue;
+      const reason = hasCommand
+        ? 'does not point at an installed server script'
+        : 'names a command that does not exist';
+      this.warning(`${path.basename(file)} ${reason}; run \`cloudflare-mcp install\` again`);
+      return false;
     }
 
     this.log('Installation is complete');

@@ -259,7 +259,10 @@ too — the two `Validate` legs, both `Core checks` composites, and `Validate re
 `Validate Windows installers` and `Lint workflows and shell` — and `Tools/check-workflows.py`
 recomputes their names from the jobs, the matrix legs and `core-checks.yml`'s job: the two
 `Core checks` ones are `Core checks (…) / Core checks (…)`, built from both files, so a
-rename cannot leave a pull request waiting on a check nothing reports. `lint` installs both
+rename cannot leave a pull request waiting on a check nothing reports. `qlty check`, the
+commit status from the `qltysh` app, is required on `main` as well; the ruleset pins it to
+app `890766`, and `Tools/check-ruleset.py` and `Tools/check-main-health.py` audit both the
+ruleset rule and the tip's status. `lint` installs both
 of its linters from their release tarballs, each checked against the sha256 written beside
 its version, so what lints the workflows is pinned without a container image the repository's
 Actions policy would have to allow. `Tools/test_windows_trace_route.py` forces the Windows

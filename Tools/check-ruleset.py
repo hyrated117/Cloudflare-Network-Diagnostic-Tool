@@ -199,6 +199,15 @@ def expected_checks(tool=WORKFLOW_RULE):
     return checks
 
 
+def expected_app_slugs(tool=WORKFLOW_RULE):
+    """The app slug or bot login each required check must come from, by context."""
+    module = workflow_rules(tool)
+    return {
+        context: (module.QLTY_APP if context == module.QLTY_CHECK else "github-actions")
+        for context in expected_checks(tool)
+    }
+
+
 def bypasses(data):
     """The actors the ruleset lets past it; the API's `null` and `[]` both mean none."""
     return [

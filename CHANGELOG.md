@@ -14,6 +14,13 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- `qlty check` is required on `main` from the `qltysh` app (`integration_id` `890766`), and
+  `Tools/check-ruleset.py` and `Tools/check-main-health.py` audit the ruleset entry and the
+  tip's commit status with the app pin. `.qlty/qlty.toml` marks `Tools/test_*.py` as
+  tests and ignores Bandit `B404`, `B603`, and `B607` there, so new tests no longer need
+  inline `qlty-ignore` comments. The dispatch Worker can mint a short-lived GitHub App
+  installation token when its App secrets are set, and logs the fine-grained token's expiry
+  date when 14 days or fewer remain.
 - `Tools/check-release-readiness.py` now warns, without failing, when the npm package or
   PyPI project does not exist on its registry yet. npm trusted publishing cannot create
   a new npm package, so the first publish needs a token or a manual publish; PyPI needs
@@ -93,8 +100,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   is skipped as a release bump only when its subject says `release bump`, it touches
   only version files and docs, and its version-file diff replaces version strings
   alone; any other change makes it checked. A `Changelog: none` line in the commit
-  message opts out as internal release work that needs no entry.
-  `Tools/test_check_release_changelog.py` pins the rule against throwaway repositories.
+  message opts out as internal release work that needs no entry. Test-only qlty triage
+  warnings still need a matching word when a commit changes a file that is not docs or
+  tests. `Tools/test_check_release_changelog.py` pins the rule against throwaway
+  repositories.
 - `Tools/check-release-readiness.py` is the single pre-tag release gate: it runs the
   local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
   section and `release/v<version>/release-notes.md` are dated today (UTC), checks that

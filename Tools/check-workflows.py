@@ -746,6 +746,12 @@ REQUIRED_CONTEXTS = (
     "Validate Windows installers",
     "Lint workflows and shell",
 )
+# The one required check outside `ci.yml` and the pin review: qlty's `qlty check` commit
+# status from the `qltysh` app. Its name, app id and bot login are pinned here so the
+# ruleset and main-health audits expect the same context and recognize its writer.
+QLTY_CHECK = "qlty check"
+QLTY_APP_ID = 890766
+QLTY_APP = "qltysh[bot]"
 # The jobs those checks come from, by id, and the trigger parameters that would stop
 # GitHub creating them for a pull request. `windows` needs `package`, so a failed
 # `package` reports it `skipped`, which GitHub counts as a success; that is not a way
@@ -826,12 +832,6 @@ REVIEW_PATHS = ".github/workflows/**"
 # required context are held to the same string: a renamed job reports a check nothing
 # requires, and the required one waits forever.
 REVIEW_CHECK = "Audit the pins a pull request changes"
-# The required check no workflow here reports. Qlty's GitHub App posts `qlty check` on
-# pull requests, and the ruleset pins it to Qlty's app id so another app's run under the
-# same name cannot stand in for it. It is kept out of `REQUIRED_CONTEXTS` because `ci.yml`
-# has no job with this name.
-QLTY_CHECK = "qlty check"
-QLTY_APP_ID = 890766
 # Trigger-level filters that would stop GitHub creating the required check's run at all.
 REVIEW_FILTERS = ("paths", "paths-ignore")
 # `steps.<id>.outputs.<name>` in the audit step's `if:`, which is the gate the paths

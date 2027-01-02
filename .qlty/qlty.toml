@@ -1,0 +1,20 @@
+# Qlty configuration for both the CLI and Qlty Cloud.
+#
+# Tests start subprocesses to exercise the servers and the Workers scripts. Bandit's
+# B404 (subprocess import), B603 (subprocess call), and B607 (partial executable path)
+# are expected in test files, so they are ignored there for every test file, not only the
+# ones that carry an inline comment.
+config_version = "0"
+
+# Test files carry their own structure and subprocess patterns; Qlty's structure checks
+# skip them, and the triage below drops the expected Bandit findings.
+test_patterns = ["**/test_*.py"]
+
+[[source]]
+name = "default"
+default = true
+
+[[triage]]
+match.rules = ["bandit:B404", "bandit:B603", "bandit:B607"]
+match.file_patterns = ["Tools/test_*.py"]
+set.ignored = true

@@ -18,21 +18,22 @@ import unicodedata
 
 UCD = unicodedata.ucd_3_2_0
 
-# A fingerprint of the UCD 3.2 data the IDNA tables depend on. Computed from the
-# category of every code point and the B.3 exception table, so a change in either
-# (from a Python upgrade) changes the fingerprint.
+# A fingerprint of the UCD 3.2 category data the IDNA tables depend on. Computed
+# from the category of every code point, so a change in the data (from a Python
+# upgrade) changes the fingerprint. The B.3 exceptions are not part of this value:
+# Python 3.12.16 added entries to stringprep.b3_exceptions, while the generated
+# IDNA_B3 table did not change, and Tools/check-idna-tables.py checks that table
+# against stringprep directly.
 def fingerprint():
     parts = []
     for cp in range(0x110000):
         parts.append(UCD.category(chr(cp)))
-    import stringprep
-    parts.append(str(sorted(stringprep.b3_exceptions.items())))
     return hashlib.sha256("".join(parts).encode("utf-8")).hexdigest()
 
 
 # The fingerprint of the UCD 3.2 data the current tables were generated from.
 # Update this when regenerating the tables.
-KNOWN_FINGERPRINT = "6ec41b2d48df080b66e4fbd0eca5b57f661385ffc7d647fcd7e14a130cee5fd8"
+KNOWN_FINGERPRINT = "83d105b606cc9a4e6a748d6714d4e2b7f4a32d0159f9cb59f367940e8239aa74"
 
 
 def main():

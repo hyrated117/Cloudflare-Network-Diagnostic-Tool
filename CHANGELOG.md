@@ -44,6 +44,9 @@ entries have been removed. The first version in this repository is `1.0.0`.
   `import.meta.url` with `argv[1]` without resolving symlinks, so their Node CLI server
   exited before answering the MCP handshake. Their own tag's checker still runs
   unchanged, against a path shaped like a user's home directory.
+- `Tools/check-registry-packages.py` skips releases older than v1.1.0 with a note.
+  npm and PyPI publishing started in v1.1.0, and v1.0.1 and v1.0.2 only shipped GitHub
+  assets, so the audit no longer reports their registry packages as missing.
 - Release verification records now stay in the release body marker instead of being
   uploaded as a `verification-record.json` asset. A published immutable release refuses
   new assets, which made the report job fail after attesting v1.1.1 and left the release

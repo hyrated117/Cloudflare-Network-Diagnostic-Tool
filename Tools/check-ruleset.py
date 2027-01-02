@@ -4,20 +4,25 @@
 `REQUIRED_CONTEXTS` in `Tools/check-workflows.py` says which checks `ci.yml` must report
 on every pull request, and `REVIEW_CHECK` names the pin review the same file pins. The
 ruleset is what makes them block, and it is stored in GitHub
-rather than in the tree: a context removed from it, or replaced by a name no workflow
-reports, leaves every check in this repository green and the merge button back. Nothing
-else can see that, because nothing else reads the stored state. This asks the API what
-the ruleset requires and compares it with the list.
+rather than in the tree: a context removed from it, or replaced by a name no required
+workflow or app reports, leaves every check in this repository green and the merge button
+back. Nothing else can see that, because nothing else reads the stored state. This asks
+the API what the ruleset requires and compares it with the workflow checks plus
+`qlty check`, the status Qlty's GitHub App posts on pull requests. Workflow checks must be
+pinned to app `15368` (GitHub Actions) and `qlty check` to app `890766` (Qlty).
 
 Two failures are reported for that reason, and they are opposites:
 
-- a context in `REQUIRED_CONTEXTS` that the ruleset no longer requires stops blocking a
-  merge, which is the hand edit this exists to catch;
-- a context the ruleset requires that `REQUIRED_CONTEXTS` does not name has nothing held
-  to report it, so it can wait forever and block every merge instead;
-- a required context the ruleset does not pin to app `15368` — GitHub Actions — is
-  satisfied by a run any app posts under that name, so a stranger's run stands in for the
-  app's own while every other rule here passes, because the contexts are all present;
+- a context in the expected list — `REQUIRED_CONTEXTS`, `REVIEW_CHECK` or `qlty check` —
+  that the ruleset no longer requires stops blocking a merge, which is the hand edit this
+  exists to catch;
+- a context the ruleset requires that the expected list does not name has nothing held to
+  report it, so it can wait forever and block every merge instead;
+- a required context the ruleset does not pin to its app — app `15368` (GitHub Actions)
+  for the workflow checks, app `890766` (Qlty) for `qlty check`, which Qlty's GitHub App
+  reports outside the workflows — is satisfied by a run any app posts under that name, so
+  a stranger's run stands in for the app's own while every other rule here passes, because
+  the contexts are all present;
 - an entry in `bypass_actors` can merge past the ruleset, and a `ref_name` condition that
   no longer covers `~DEFAULT_BRANCH` applies the checks to some other branch, so both are
   reported — as is a missing condition, which nothing else would confirm;
@@ -36,6 +41,18 @@ an `include` of `~ALL` still covers the default branch, so nothing here fails wh
 checks enforce on tags and a merge into `main` is blocked by nothing. A `target` other
 than `branch` — including one the API omits — is reported for that reason.
 
+The same run audits the tag ruleset that restricts `refs/tags/v*` tags. It must be
+`active`, target `tag`, cover version tags, carry `creation`, `update` and `deletion`
+rules, and let only repository admins bypass it: `bypass_actors` must name only
+RepositoryRole 5 (Admin) with `bypass_mode` `always`. GitHub returns `bypass_actors` only to a caller with write access
+to the ruleset, so a response without it skips only the bypass check and prints a `note`
+line naming `RULESET_TOKEN` with `Administration: write` as the fix, instead of failing the
+run: the scheduled run has no such secret and must stay green. When `RULESET_TOKEN` is
+set but the answer still leaves out the list, the token cannot read it, so the run fails
+with a message saying so instead of skipping the check silently. An unauthenticated read
+and `GITHUB_TOKEN` do not include the list, so the hidden list is never read as empty; a
+readable list is still compared, and any wrong entry fails.
+
 Two more changes unblock a merge without touching a context, so they are reported as
 well: an entry in `bypass_actors` can merge past the ruleset, and a `conditions.ref_name`
 that no longer covers `~DEFAULT_BRANCH` leaves the checks applying to some other branch.
@@ -44,14 +61,18 @@ this audit is what confirms the checks still apply to `main`. Both globs and the
 `refs/heads/...` spelling are read as GitHub reads them, so `refs/heads/*` still covers
 the default branch and is not a fault.
 
-The read needs no secret while this repository is public: the endpoint answers an
+The branch read needs no secret while this repository is public: the endpoint answers an
 unauthenticated request, which is how the daily run works, and `GITHUB_TOKEN` is only
-passed to lift the unauthenticated quota. A private repository is different: reading a
-ruleset needs `Administration: read`, and a workflow cannot request it, because
-`administration` is not one of the keys a `permissions:` block accepts. `GITHUB_TOKEN`
-would then be refused (a 404, not a 403), and the fix is a fine-grained token with that
-permission stored as `RULESET_TOKEN`; the message this script prints for a refused read
-says so instead of blaming the ruleset for not existing.
+passed to lift the unauthenticated quota. The tag audit's `bypass_actors` check needs a
+list GitHub returns only with write access to the ruleset: store a token with
+`Administration: write` as `RULESET_TOKEN` to turn it on, and the audit prints a note
+saying so when the field is absent. A private repository is different: reading a ruleset
+needs `Administration: read`, and a workflow cannot request it, because `administration`
+is not one of the keys a `permissions:` block accepts. `GITHUB_TOKEN` would then be
+refused (a 404, not a 403), and the fix is a fine-grained token with that permission
+stored as `RULESET_TOKEN`; the
+message this script prints for a refused read says so instead of blaming the ruleset for
+not existing.
 
 A 403 has a second meaning, and the status alone does not separate them: GitHub answers an
 exhausted request quota with 403 too — the unauthenticated 60-an-hour limit, and a
@@ -84,9 +105,10 @@ the script the log, the run URL and the four inputs as they are.
 
 A flaky response is not a drifted ruleset, and that workflow files an issue when this
 fails, so every read goes through `with_retries`: a connection that does not open, a
-timeout, and a status in `RETRY_STATUSES` — a 5xx, 408, 425, 429, and the bare 400
-GitHub answers while it sheds load — are asked again, up to five times with the pause
-doubling from five seconds, the window the pin audit and the image check use: three
+timeout (including Python 3.8's `socket.timeout` during the read), and a status in
+`RETRY_STATUSES` — 500, 502, 503 or 504, 408, 425, 429, and the bare 400 GitHub answers
+while it sheds load — are asked again, up to five times with the pause doubling from five
+seconds, the window the pin audit and the image check use: three
 attempts from two seconds were six seconds in all, and a shed outlasted them on a tree
 that was sound. A 401, 403 or 404 is never retried: it is the whole answer,
 and the `Administration: read` message above would only be delayed. Neither is a body
@@ -94,8 +116,11 @@ that does not parse, since a second attempt reads the same bytes; the read is re
 the parse is not. The last failure is reported unchanged, so the `FAIL` line still names
 the status that never cleared.
 
+A redirect away from the same HTTPS host is refused before it is followed, so a fixed
+HTTPS ruleset URL cannot move the read to cleartext or carry its token to another host.
+
 Usage:
-    python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID]
+    python Tools/check-ruleset.py [--repo owner/name] [--ruleset ID] [--tag-ruleset ID]
 """
 
 import argparse
@@ -103,9 +128,11 @@ import fnmatch
 import importlib.util
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -114,9 +141,18 @@ WORKFLOW_RULE = HERE / "check-workflows.py"
 # The ruleset this repository keeps `main` behind. The API has no notion of "the one that
 # matters", so the id is named here and the workflow passes nothing.
 DEFAULT_RULESET = 27486599
-# The app every required context is pinned to: GitHub Actions' own id. A context without
-# it is satisfied by a run any app posts under that name, which is the hole the pin closes.
-# The numeric id rather than the slug because that is what the ruleset stores.
+# The tag ruleset that restricts `refs/tags/v*` tags. Audited beside the branch one
+# because nothing in the tree can see who GitHub lets create, update or delete a release
+# tag.
+TAG_RULESET = 30606961
+# RepositoryRole id 5 is GitHub's built-in repository Admin role: the one actor the tag
+# ruleset must let bypass its creation, update and deletion rules.
+ADMIN_ROLE_ID = 5
+# The app the workflow-reported checks are pinned to: GitHub Actions' own id. `qlty check`
+# is pinned to Qlty's app id from `Tools/check-workflows.py` instead. A context without
+# its app pin is satisfied by a run any app posts under that name, which is the hole each
+# pin closes. The numeric ids rather than the slugs because that is what the ruleset
+# stores.
 REQUIRED_APP_ID = 15368
 API = "https://api.github.com/repos/{repo}/rulesets/{ruleset}"
 TIMEOUT = 30
@@ -128,19 +164,39 @@ RETRY_DELAY = 5.0
 RETRY_STATUSES = frozenset({400, 408, 425, 429, 500, 502, 503, 504})
 
 
+def workflow_rules(tool=WORKFLOW_RULE):
+    """The `Tools/check-workflows.py` module whose constants name the required checks."""
+    spec = importlib.util.spec_from_file_location("check_workflows", tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def expected_contexts(tool=WORKFLOW_RULE):
-    """The checks `main` pins, from `Tools/check-workflows.py`, in one list.
+    """The workflow-reported checks `main` pins, from `Tools/check-workflows.py`.
 
     That is `REQUIRED_CONTEXTS` — the checks `ci.yml` reports — plus `REVIEW_CHECK`, the
     pin review. The review is required on `main` as well, but its name is held by its own
     rule and by `pin-review.yml`'s job rather than by `REQUIRED_CONTEXTS`, which only
-    `ci.yml` can satisfy. The ruleset requires both, so this comparison must too: a
-    pin-review check dropped from the ruleset stops blocking merges just as quietly.
+    `ci.yml` can satisfy. The main-health audit reads this tuple: Qlty's status is not a
+    check run, so it stays out of this list and in `expected_checks` below.
     """
-    spec = importlib.util.spec_from_file_location("check_workflows", tool)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = workflow_rules(tool)
     return tuple(dict.fromkeys((*module.REQUIRED_CONTEXTS, module.REVIEW_CHECK)))
+
+
+def expected_checks(tool=WORKFLOW_RULE):
+    """Every check the branch ruleset must require, mapped to its expected app id.
+
+    The workflow contexts are pinned to GitHub Actions' app id. `qlty check` is posted by
+    Qlty's GitHub App on pull requests, outside any workflow here, so it is pinned to
+    Qlty's own app id instead.
+    """
+    module = workflow_rules(tool)
+    contexts = (*module.REQUIRED_CONTEXTS, module.REVIEW_CHECK)
+    checks = {context: REQUIRED_APP_ID for context in dict.fromkeys(contexts)}
+    checks[module.QLTY_CHECK] = module.QLTY_APP_ID
+    return checks
 
 
 def bypasses(data):
@@ -150,7 +206,7 @@ def bypasses(data):
     ]
 
 
-def branch_conditions(data):
+def ref_conditions(data):
     """(include, exclude) from the ruleset's `ref_name` condition, or (None, None)."""
     conditions = data.get("conditions")
     ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
@@ -175,6 +231,32 @@ def has_pull_request_rule(data):
         isinstance(rule, dict) and rule.get("type") == "pull_request"
         for rule in data.get("rules") or []
     )
+
+
+def covers_version_tags(patterns):
+    """Whether any `ref_name` pattern applies to a version tag such as refs/tags/v1.2.3."""
+    for pattern in patterns:
+        if pattern == "~ALL":
+            return True
+        if fnmatch.fnmatchcase("refs/tags/v1.2.3", str(pattern)):
+            return True
+    return False
+
+
+def has_rule(data, rule_type):
+    """Whether the ruleset carries a rule of `rule_type`."""
+    return any(
+        isinstance(rule, dict) and rule.get("type") == rule_type
+        for rule in data.get("rules") or []
+    )
+
+
+# Each tag rule the audit requires, with what its absence lets a non-admin do.
+TAG_RULES = (
+    ("creation", "create v* tags"),
+    ("update", "move or change v* tags"),
+    ("deletion", "delete v* tags"),
+)
 
 
 def entries_in(data):
@@ -202,7 +284,15 @@ def contexts_in(data):
 
 
 def compare(data, required):
-    """Every way this ruleset stops `required` from blocking a merge, as messages."""
+    """Every way this ruleset stops `required` from blocking a merge, as messages.
+
+    `required` maps each expected context to the app id that must report it: workflow
+    contexts to app `15368` (GitHub Actions), and `qlty check` to app `890766` (Qlty). A
+    plain list is read as workflow contexts pinned to GitHub Actions, for callers that
+    pass one.
+    """
+    if not isinstance(required, dict):
+        required = {context: REQUIRED_APP_ID for context in required}
     messages = []
     target = data.get("target")
     if target != "branch":
@@ -225,7 +315,7 @@ def compare(data, required):
             f"the ruleset lets {who} bypass it ({actor.get('bypass_mode') or 'always'}), "
             "so a merge can land without the required checks; bypass_actors must be empty"
         )
-    include, exclude = branch_conditions(data)
+    include, exclude = ref_conditions(data)
     if include is None:
         messages.append(
             "the ruleset has no ref_name condition, so nothing shows it applies to the "
@@ -267,25 +357,139 @@ def compare(data, required):
                 f"the ruleset requires {context!r}, which no workflow here is held to "
                 "report; it can wait forever and block every merge"
             )
+    entries = entries_in(data) or []
     pinned = {
         entry.get("context")
-        for entry in entries_in(data) or []
-        if entry.get("integration_id") == REQUIRED_APP_ID
+        for entry in entries
+        if entry.get("integration_id") == required.get(entry.get("context"))
     }
     reported = set()
-    for entry in entries_in(data) or []:
+    for entry in entries:
         context = entry.get("context")
         if context not in required or context in pinned or context in reported:
             continue
         reported.add(context)
         app = entry.get("integration_id")
         source = "any app" if app is None else f"app {app}"
+        expected_app = required[context]
         messages.append(
             f"the ruleset requires {context!r} from {source}, not from app "
-            f"{REQUIRED_APP_ID} (GitHub Actions), so a run another app posts under that "
-            "name can stand in for the app's own and decide the merge; set "
-            f"integration_id to {REQUIRED_APP_ID} on that context"
+            f"{expected_app}, so a run another app posts under that name can stand in for "
+            "the app's own and decide the merge; set "
+            f"integration_id to {expected_app} on that context"
         )
+    return messages
+
+
+def hidden_bypass_actors(data):
+    """Whether the API left out `bypass_actors`, which hides it from this caller."""
+    return data.get("bypass_actors") is None
+
+
+def tag_bypass_check(data, ruleset_token):
+    """Return (problems, note) for a hidden bypass list under the token policy.
+
+    A hidden `bypass_actors` is skipped with a note when `RULESET_TOKEN` is unset, since
+    the scheduled run has no such secret and must stay green; with the token set, a
+    hidden list fails because the token cannot read what it should unlock. A readable
+    list is checked by `compare_tag`, so this returns no problem or note for it.
+    """
+    if not hidden_bypass_actors(data):
+        return [], ""
+    if ruleset_token:
+        return [
+            "RULESET_TOKEN is set but the answer still leaves out bypass_actors, so "
+            "the token cannot read the bypass list; give the token Administration: "
+            "write on the ruleset, or unset RULESET_TOKEN to skip this check with a "
+            "note"
+        ], ""
+    return [], (
+        "the answer leaves out bypass_actors, so the admin-only bypass check was "
+        "skipped; GitHub returns that list only with write access to the ruleset "
+        "(Administration: write) — store a token with that access as RULESET_TOKEN to "
+        "enable the check"
+    )
+
+
+def tag_bypass_problems(data):
+    """Every way the tag ruleset stops only repository admins from changing v* tags.
+
+    A hidden `bypass_actors` is skipped rather than failed: a caller without write access
+    to the ruleset cannot read it, so the scheduled run without `RULESET_TOKEN` would
+    always fail. A readable list that is wrong still fails.
+    """
+    if hidden_bypass_actors(data):
+        return []
+    actors = bypasses(data)
+    if not actors:
+        return [
+            "the tag ruleset lists no bypass actor, so no repository admin can change v* "
+            f"tags; add RepositoryRole {ADMIN_ROLE_ID} (Admin) with bypass_mode 'always'"
+        ]
+    problems = []
+    for actor in actors:
+        if (
+            actor.get("actor_type") == "RepositoryRole"
+            and actor.get("actor_id") == ADMIN_ROLE_ID
+        ):
+            mode = actor.get("bypass_mode") or "always"
+            if mode == "always":
+                continue
+            problems.append(
+                f"the tag ruleset lets RepositoryRole {ADMIN_ROLE_ID} bypass it with mode "
+                f"{mode!r}, not 'always'; set bypass_mode to 'always'"
+            )
+            continue
+        who = str(actor.get("actor_type") or "unknown actor")
+        if actor.get("actor_id") is not None:
+            who = f"{who} {actor['actor_id']}"
+        problems.append(
+            f"the tag ruleset lets {who} bypass the rules for v* tags, not only repository "
+            f"admins; bypass_actors must name only RepositoryRole {ADMIN_ROLE_ID} "
+            "(Admin) with bypass_mode 'always'"
+        )
+    return problems
+
+
+def compare_tag(data):
+    """Every way the tag ruleset stops restricting v* tags to admins, as messages."""
+    messages = []
+    target = data.get("target")
+    if target != "tag":
+        messages.append(
+            f"the tag ruleset targets {target!r}, not 'tag', so it does not restrict tag "
+            "changes; target must be 'tag'"
+        )
+    enforcement = data.get("enforcement")
+    if enforcement != "active":
+        messages.append(
+            f"the tag ruleset is {enforcement!r}, not 'active', so it is not enforced and "
+            "v* tag changes are unrestricted"
+        )
+    include, exclude = ref_conditions(data)
+    if include is None:
+        messages.append(
+            "the tag ruleset has no ref_name condition, so nothing shows it applies to v* "
+            "tags; include 'refs/tags/v*'"
+        )
+    else:
+        if not covers_version_tags(include):
+            messages.append(
+                f"the tag ruleset includes {include!r}, which does not cover v* tags such "
+                "as refs/tags/v1.2.3; include 'refs/tags/v*'"
+            )
+        if covers_version_tags(exclude):
+            messages.append(
+                f"the tag ruleset excludes v* tags ({exclude!r}), so they are not "
+                "restricted"
+            )
+    for rule_type, consequence in TAG_RULES:
+        if not has_rule(data, rule_type):
+            messages.append(
+                f"the tag ruleset has no {rule_type} rule, so anyone with write access can "
+                f"{consequence}"
+            )
+    messages.extend(tag_bypass_problems(data))
     return messages
 
 
@@ -364,18 +568,37 @@ def with_retries(action, attempts=ATTEMPTS, delay=RETRY_DELAY, sleep=None):
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUSES or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError):
             if attempt == attempts:
                 raise
         (sleep or time.sleep)(delay * 2 ** (attempt - 1))
     raise AssertionError("attempts must be positive")  # pragma: no cover
 
 
+# qlty-ignore(bandit:B310): every lookup URL is fixed HTTPS and a redirect away is refused.
 def retrieve(request, timeout=TIMEOUT):
     """One response body, with a transient failure retried rather than fatal."""
 
+    class HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+        """Follow a redirect only when it stays on the same HTTPS host."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            source = urllib.parse.urlsplit(req.full_url)
+            target = urllib.parse.urlsplit(
+                urllib.parse.urljoin(req.full_url, newurl)
+            )
+            where = f"{target.scheme or 'no scheme'}://{target.hostname or 'unknown'}/"
+            if source.scheme == "https" and target.scheme != "https":
+                raise LookupError(f"refused redirect to non-HTTPS URL {where}")
+            same_origin = target.netloc.lower() == source.netloc.lower()
+            if source.scheme == "https" and not same_origin:
+                raise LookupError(f"refused redirect to another host {where}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(HTTPSOnlyRedirects())
+
     def ask():
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.read()
 
     return with_retries(ask)
@@ -400,7 +623,13 @@ def read_ruleset(repo, ruleset, token=None):
         if error.code == 403 and rate_limited(error, detail):
             return None, rate_limited_message(error, detail)
         return None, refused(error.code, detail)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        socket.timeout,
+        LookupError,
+        json.JSONDecodeError,
+    ) as error:
         return None, f"could not read {request.full_url}: {error}"
 
 
@@ -415,24 +644,45 @@ def main(argv=None):
         "--ruleset",
         type=int,
         default=DEFAULT_RULESET,
-        help=f"ruleset id (default: {DEFAULT_RULESET})",
+        help=f"branch ruleset id (default: {DEFAULT_RULESET})",
+    )
+    parser.add_argument(
+        "--tag-ruleset",
+        type=int,
+        default=TAG_RULESET,
+        help=f"tag ruleset id (default: {TAG_RULESET})",
     )
     args = parser.parse_args(argv)
 
     problems = []
+    bypass_note = ""
     if not args.repo:
         problems.append(
             "no repository: pass --repo owner/name, or set GITHUB_REPOSITORY, which a "
             "workflow already sets"
         )
     else:
-        token = os.environ.get("RULESET_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        ruleset_token = os.environ.get("RULESET_TOKEN")
+        token = ruleset_token or os.environ.get("GITHUB_TOKEN")
         data, problem = read_ruleset(args.repo, args.ruleset, token)
         if problem:
             problems.append(problem)
         else:
-            problems.extend(compare(data, expected_contexts()))
+            problems.extend(compare(data, expected_checks()))
+        tag_data, problem = read_ruleset(args.repo, args.tag_ruleset, token)
+        if problem:
+            problems.append(f"tag ruleset {args.tag_ruleset}: {problem}")
+        else:
+            problems.extend(compare_tag(tag_data))
+            bypass_problems, notice = tag_bypass_check(tag_data, ruleset_token)
+            problems.extend(
+                f"tag ruleset {args.tag_ruleset}: {item}" for item in bypass_problems
+            )
+            if notice:
+                bypass_note = f"tag ruleset {args.tag_ruleset}: {notice}"
 
+    if bypass_note:
+        print(f"note: {bypass_note}")
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
@@ -441,10 +691,22 @@ def main(argv=None):
 
     print(
         f"ok ruleset {args.ruleset} on {args.repo} targets branches, requires exactly the "
-        f"{len(expected_contexts())} check(s) main pins from app {REQUIRED_APP_ID} (GitHub "
-        "Actions) and a pull request before merging, is enforced, covers the default "
-        "branch and has no bypass actor"
+        f"{len(expected_checks())} check(s) main pins, each from its required app, and a "
+        "pull request before merging, is enforced, covers the default branch and has no "
+        "bypass actor"
     )
+    if bypass_note:
+        print(
+            f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags and "
+            "covers v* tags with creation, update and deletion rules; the admin-only "
+            "bypass check was skipped because bypass_actors was not readable"
+        )
+    else:
+        print(
+            f"ok tag ruleset {args.tag_ruleset} on {args.repo} is active, targets tags, covers "
+            "v* tags with creation, update and deletion rules and lets only "
+            f"RepositoryRole {ADMIN_ROLE_ID} (Admin) bypass it"
+        )
     return 0
 
 

@@ -44,8 +44,15 @@ The servers speak JSON-RPC 2.0, one message per line:
 |---|---|---|
 | `-32700` | Parse error | not valid JSON, or a frame split across lines |
 | `-32600` | Invalid Request | missing `"jsonrpc": "2.0"` or a non-string `method` |
-| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` exist |
-| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format` |
+| `-32601` | Method not found | only `initialize`, `ping`, `tools/list`, `tools/call` and `server/discover` exist |
+| `-32602` | Invalid params | missing required argument, unexpected argument, malformed URL, wrong `format`, or a modern request (`server/discover`, or a request whose `_meta` names a non-legacy version) without the required `protocolVersion` or `clientCapabilities` |
+| `-32022` | Unsupported protocol version | a modern request whose `params._meta` names a version other than `2026-07-28`; `data.supported` lists all versions and `data.requested` names the value sent |
+
+Legacy clients negotiate with `initialize` and can request `2024-11-05`, `2025-03-26`,
+`2025-06-18` or `2025-11-25`; any other requested version is answered with `2025-11-25`.
+Modern `2026-07-28` clients call `server/discover` and send
+`_meta["io.modelcontextprotocol/protocolVersion"]` and
+`_meta["io.modelcontextprotocol/clientCapabilities"]` with every request.
 
 Notifications (messages without `id`) never get a reply — that is expected, so do
 not wait for one.
@@ -59,18 +66,28 @@ A tool that completes but fails returns a normal result with
 
 - `status: "error"` with `domain does not resolve` means the name did not resolve
   (typo, NXDOMAIN, or no connectivity). The resolver's own wording is not reported,
-  because it differs by runtime and platform. Only A/AAAA lookups are made.
+  because it differs by runtime and platform. Without `record_type`, only A/AAAA
+  lookups are made.
+- `record_type` (`MX`, `NS`, `SOA` or `TXT`) queries DNS only, not the hosts file, with
+  a 5 second deadline. A name with no record of that type returns `domain does not
+  resolve` with `records: []`. Any other value is refused with `-32602` and
+  `record_type must be 'MX', 'NS', 'SOA' or 'TXT'` before any lookup.
+- A `record_type` result carries `recordType` and a `records` list, not `addresses`:
+  MX items hold `priority` and `exchange`, NS items are names, SOA is one object, and
+  TXT items are lists of chunks. Names are lower-case without a trailing dot, and
+  records are de-duplicated and sorted.
 - A literal address (`0.0.0.0`, `127.0.0.1`, `::1`) answers `ok` without a DNS query.
   Both servers use the system resolver, which consults the hosts file first, so
   `localhost` and a hosts-file alias resolve on both.
 - Node resolves IPv4 and IPv6 independently, so a host with only A records still
-  reports `ok`. Both servers de-duplicate and sort the merged list.
+  reports `ok`. Both servers de-duplicate and sort the merged list. Record lookups
+  (`record_type`) are sorted and de-duplicated the same way.
 - There is no configurable timeout for resolution — it follows the system resolver.
-- A Unicode domain is converted to ASCII and reported in that form
-  (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed. Case and
-  composition do not change the result, but the two servers use different IDNA standards
-  for a few characters, so `faß.test` is `fass.test` in Python and `xn--fa-hia.test` in
-  Node — see the differences table below.
+- A Unicode domain is converted to ASCII with IDNA2003 on both servers and reported in
+  that form (`münchen.test` becomes `xn--mnchen-3ya.test`), not as the name you typed.
+  Case, composition, the deviation mappings, compatibility expansion, Bidi context and
+  numeric final labels agree: `faß.test` is `fass.test`, `ς.test` is `xn--4xa.test`, `ς.1`
+  is `xn--4xa.1`, and zero-width joiners U+200C and U+200D are removed.
 - `domain is not a valid hostname` means a name that needed IDNA conversion has an empty
   label, a label over 63 characters or a leading/trailing hyphen. It is refused before the
   resolver is asked, and the result echoes the name as typed. A plain ASCII name is still
@@ -106,10 +123,18 @@ A tool that completes but fails returns a normal result with
 
 ### health_score
 
-- `degraded` with `reachable: false` means the TCP connect to `1.1.1.1:443` failed
-  (blocked by firewall, offline, or 1.1.1.1 unreachable from that network).
-- The score is a fixed pair (95 / 64); it is not a measurement of latency or
-  quality, and it does not include DNS, DoH or trace results.
+- Read `checks` first: it says which of `tcp`, `dns` and `doh` failed, and a failed check
+  has `ok: false` and `latencyMs: null`.
+- `tcp` failing means the connect to `1.1.1.1:443` failed (blocked by a firewall, offline,
+  or 1.1.1.1 unreachable from that network). `dns` failing means the system resolver
+  could not resolve `cloudflare.com`. `doh` failing means the request to
+  `cloudflare-dns.com` did not return a 2xx, often because a proxy or firewall blocks it.
+- The score is the sum of fixed weights (40, 30, 30) for the checks that passed. Latency
+  is reported but does not change it, and trace results are not included.
+- `status` is `healthy` at a score of 100, `down` at 0, and `degraded` for any score in
+  between.
+- The call stops waiting after 3 seconds; a check that has not passed by then counts as
+  failed, even if it finishes later. A slow DNS lookup is not cancelled.
 
 ### export_results
 
@@ -149,7 +174,6 @@ A tool that completes but fails returns a normal result with
 | Behaviour | Node | Python |
 |---|---|---|
 | `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` | `json.dumps`, so `1.0` renders as `1.0` |
-| `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
 Timestamps are not a difference: both servers stamp results
 `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC, milliseconds), `doh_test` echoes the `url` exactly as
@@ -161,7 +185,7 @@ servers before filing a bug.
 
 ## Getting help
 
-1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool-v1.0/issues).
+1. Search [existing issues](https://github.com/hyrated117/Cloudflare-Network-Diagnostic-Tool/issues).
 2. Review [Architecture](./Architecture.md) and [Modules](./Modules.md).
 3. Open an issue with the request frame, the response (or stderr) and your
    runtime versions.

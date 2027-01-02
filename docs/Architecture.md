@@ -24,15 +24,34 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 ## Transport and protocol
 
 - JSON-RPC 2.0, one message per line, over stdio (stdin/stdout).
-- Methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Protocol version: both servers speak `2024-11-05`. `initialize` echoes that version
-  when the client asks for it and answers with it for any other request — a newer or
-  older MCP version, or a value that is not a string — so a client is never told a
-  version the server does not speak.
+- Legacy methods: `initialize` (reports `protocolVersion` and `capabilities.tools`),
+  `notifications/initialized`, `ping`, `tools/list`, `tools/call`. The modern
+  `server/discover` method is also answered.
+- Legacy protocol versions: `2024-11-05`, `2025-03-26`, `2025-06-18` and `2025-11-25`
+  negotiate with `initialize`, which echoes a requested legacy version and answers
+  `2025-11-25` for any other value — a newer or older version, or a non-string — so a
+  client is never told a legacy version the server does not speak.
+- Modern protocol version: `2026-07-28`. `server/discover`, and any request whose
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` is not a legacy version,
+  use the stateless path and must also send
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
+  answers `supportedVersions: ["2026-07-28"]`, `capabilities: {"tools": {}}`,
+  `ttlMs: 3600000`, `cacheScope: "public"`, `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `tools/list` and `tools/call` add
+  `resultType: "complete"` and server info; `tools/list` also carries the same cache
+  hints. A request naming a legacy version in `_meta` stays on the legacy path; a
+  modern request missing `protocolVersion` (on `server/discover`) or
+  `clientCapabilities` is `-32602`; an unsupported version is `-32022` with
+  `data.supported` and `data.requested`. Legacy responses keep their old shape, and
+  notifications are never modern requests.
+- Every tool in `tools/list` carries MCP `annotations`: a `title`, `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint` true for the
+  eight network or process tools and false for `export_results`. See
+  [Modules](./Modules.md#tool-annotations).
 - No MCP resources or prompts are served.
 - Error codes: `-32700` parse error, `-32600` invalid request, `-32601` method not
-  found, `-32602` invalid parameters. Notifications never receive a response.
+  found, `-32602` invalid parameters, `-32022` unsupported protocol version.
+  Notifications never receive a response.
 - stdout carries protocol frames only. The servers make no logging calls, so
   stderr stays empty unless startup fails, or `CNDT_DEBUG` is set for a `doh_test`
   that failed with an unexpected transport error; timeouts, DNS failures and
@@ -40,8 +59,9 @@ planned work in [docs/ROADMAP.md](./ROADMAP.md). AppMaker has its own
 
 ## Tool dispatch
 
-Each server keeps a table of tools with a description, an input schema and a
-handler. `tools/call` validates the arguments, runs the handler and returns:
+Each server keeps a table of tools with a description, an input schema, annotations
+and a handler. `tools/list` returns `name`, `description`, `inputSchema` and
+`annotations`. `tools/call` validates the arguments, runs the handler and returns:
 
 - `content[0].text` — the result serialised as JSON
 - `structuredContent` — the same object, structured
@@ -55,10 +75,10 @@ All diagnostics use the standard library or the operating system's utilities:
 
 | Tool | Mechanism | Timeout |
 |---|---|---|
-| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first | resolver default |
+| `dns_check` | `dns.lookup` (Node), `getaddrinfo` (Python) — hosts file, then DNS; IDNA-encoded first. With `record_type`: `dns.promises.Resolver` (Node) or a UDP/TCP DNS query to the system resolvers (Python) | resolver default (A/AAAA), 5 s (`record_type`) |
 | `doh_test` | `fetch` (Node), `urllib` (Python) | 5 s |
 | `trace_route` | `traceroute`, then `tracepath`; `tracert -d -h 15 -w 300` on Windows | 20 s |
-| `health_score` | TCP connect to `1.1.1.1:443` | 3 s |
+| `health_score` | TCP connect to `1.1.1.1:443`, a lookup of `cloudflare.com` and one DoH request, run together | 3 s overall (result cutoff); DNS keeps the resolver default |
 | `export_results` | in-process string formatting | none |
 
 ## Hosting
@@ -121,17 +141,31 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/test_parity.py` — the same comparison over a seeded random corpus and a fixed
   edge list: odd argument types, missing and extra keys, nulls, malformed lines, bad DoH
   URLs, a NUL byte in a destination and non-ASCII exports. Name resolution is stubbed in
-  both runtimes from one table, which also holds Unicode names: case and NFC variants that
-  must encode identically, a malformed label both servers refuse, and `faß.test`/`ς.test`,
-  which the two IDNA standards encode differently and the test pins as deliberate, plus
-  structurally invalid ASCII names the resolver rejects and both servers must report with
-  one shared message. DoH is served by a loopback fixture, so the success and
-  error results that normally need a network are compared and asserted too. Timestamps are
+  both runtimes from one table, which also holds Unicode names: case and NFC variants,
+  IDNA2003 deviation characters, leading combining marks, Arabic-Indic Bidi context,
+  compatibility expansion, format characters, Hebrew presentation forms and numeric
+  final labels that encode the same ASCII name or refusal, a malformed label both servers
+  refuse, plus structurally invalid ASCII names the resolver rejects and both servers
+  must report with one shared message. MX, NS, SOA and TXT answers are stubbed from one
+  record table — the Python stub answers the
+  server's wire query through a socket fake — and every record answer is asserted for
+  shape, sort order and de-duplication. DoH is served by a loopback fixture, so the
+  success and error results that normally need a network are compared and asserted too.
+  Timestamps are
   compared by shape (`YYYY-MM-DDTHH:MM:SS.mmmZ`) rather than ignored, each `doh_test`
   result's `url` is compared with the string that was sent, including a fixture endpoint
   addressed without a path, so a normalising echo fails, and every `dns_check` address
   list is compared with a sorted, de-duplicated copy of itself. Deterministic;
   `Validate` runs it as `Diff the servers on randomized requests`.
+- `Tools/check-idna-tables.py` — every Unicode 3.2 IDNA2003 table in `server/index.js` is
+  built from `stringprep` and `unicodedata.ucd_3_2_0` and compared with the server's
+  declarations. The check also evaluates the server's own mapping functions in Node for
+  every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and compares
+  each result with Python's mapping. For points unassigned in Unicode 3.2 it maps the
+  server's prepared text with Python's tables, so runtime case or NFC differences do not
+  hide mapping drift. `Tools/test_check_idna_tables.py` pins the parser and each difference
+  message. `Tools/regenerate-idna-tables.py` rebuilds the tables from Python's data, and
+  `Tools/pre-commit.py` runs the check on staged files before a commit.
 - `Tools/check-version.py` — `VERSION`, the twelve stamped sites and the newest changelog
   section agree, and the release notes exist and name that version.
 - `Tools/validate-json.py` — JSON syntax validation.
@@ -216,9 +250,9 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   that row's issue open over a fault already fixed, and both issue steps must read the
   job-level `AUDIT_ISSUE`, since the title is the only thing either uses to find the issue
   and a copy in one step would be a second place to drift from, and the lookup also takes
-  the author, the Actions bot (`app/github-actions` from `gh issue list --json author`,
-  `github-actions[bot]` from REST), because an issue a participant files under the audit's
-  title is neither written to nor closed as the audit's, and both must set
+  the logins the GitHub Actions app renders as — `app/github-actions`,
+  `github-actions[bot]` and `github-actions` — because an issue a participant files under
+  the audit's title is neither written to nor closed as the audit's, and both must set
   `GH_TOKEN` to `${{ secrets.GITHUB_TOKEN }}` in their own env, since an unauthenticated
   `gh` refuses the write and the issue would be neither filed nor closed, and the reporter
   names `GH_REPO` from the context as well, since a failed checkout leaves `gh` no `origin`
@@ -228,21 +262,25 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   "no issue open" and leave the step green with the issue untouched, and both read it
   through the one lookup pinned whole in `Tools/check-workflows.py`, whose `--limit 1000`
   is past the 30 newest issues `gh` answers with and keeps the audit issue — open since the
-  first failure, and so the first off that page — on it, and whose author names the account
-  that filed it, while a comment or a second lookup beside the pinned line fails rather
+  first failure, and so the first off that page — on it, whose `sort -n` then picks the
+  oldest open match instead of a newer duplicate, and whose author names the account that
+  filed it, while a comment or a second lookup beside the pinned line fails rather
   than standing in for it, and every step that can close an issue reads the newest run id
-  the issue's body and `github-actions[bot]`'s comments name and leaves it open when a
-  newer run wrote there, so a participant's comment cannot steer the close and an older
+  the issue names and leaves it open when a newer run wrote there, so an older
   pass cannot close a newer report, comparing digit strings by length then order so an
-  out-of-range id cannot fail open, and `verify-release.yml`'s closer reads the same run
-  id, held by `check_verify_report` in the same script, and the reporter refreshes
-  it by replacing the body, because a comment per run would bury the set a reader comes
-  for; `Tools/check-workflows.py` names each audit's form in its
-  `SCHEDULED_AUDITS` entry, fails the other one, and holds an entry that sets
-  `body_compare` to reading the lines its body quotes and the open body's own and writing
-  only when the two differ. That write has to sit inside the branch the comparison opens,
-  not beside it, since an edit made after the comparison runs on a run whose findings
-  already match the open body.
+  out-of-range id cannot fail open: main-health reads the writer id from the body's
+  opening sentence only and reads no comments, so quoted check-run links or a
+  participant's comment cannot veto a close, while the other audit closers read the body
+  and the comments `github-actions[bot]` wrote, paged, so a participant's comment cannot
+  steer them. The reporter refreshes the issue by replacing the body, because a comment
+  per run would bury the set a reader comes for; `Tools/check-workflows.py` names each
+  audit's form in its `SCHEDULED_AUDITS` entry and fails the other one. It rejects a
+  report whose body refresh sits inside a comparison guard such as the pinned
+  `ISSUE_BODY_DIFFERS` line or an `if [ "$open" != "$list" ]; then` test; an equivalent
+  comparison written another way can pass, but every newer failure must still replace the
+  body, even when the findings match, because the body names the run that wrote it and
+  the closer reads that run id: a skipped edit leaves an older run id there and lets a
+  delayed passing run close the issue over a newer failure.
   `.github/workflows/ruleset-audit.yml` keeps the same steps for the same reason, since
   nothing gates on it either: a daily cron, `workflow_dispatch` and a timeout; a step that
   hands `Tools/check-ruleset.py` to an interpreter with
@@ -312,9 +350,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
 - `Tools/check-pins.py` and `Tools/test_check_pins.py` — every action's release comment
   resolves to its pinned commit through the GitHub API, and a `docker://image@sha256:…`
   reference's digest through Docker Hub. A transient registry failure — a connection that
-  does not open, a timeout, or a 5xx, 429 or the shedding 400 Docker Hub answers — is retried
-  up to three times with a doubling pause, while a 404, an unparseable body and a differing
-  digest are not, so a flaky registry cannot file a pin-audit issue about a correct pin. A
+  does not open, a timeout (including Python 3.8 `socket.timeout` during a read), or HTTP
+  500, 502, 503, 504, 408, 425, 429 or the shedding 400 Docker Hub answers — is retried up
+  to five times with a doubling pause from five seconds, while a 404, an unparseable body
+  and a differing digest are not, so a flaky registry cannot file a pin-audit issue about a
+  correct pin. A
   403 is read before it is reported: a quota-exhausted one — `x-ratelimit-remaining: 0`,
   `retry-after`, or a body that says "rate limit" — is named as a rate limit that judged
   nothing, since its plain `HTTP 403` read like a stale pin, while a refusal keeps the
@@ -333,25 +373,36 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   enforcing on tags, so `main` would be blocked by nothing. The `pull_request` rule must
   also be there: it is what keeps a commit from being pushed straight to the default
   branch, the one route where neither the pin review nor the required checks are ever
-  created. Each required context must also carry app `15368` (GitHub Actions): an entry
-  without that pin is satisfied by a run any app posts under the name, so a stranger's run
-  could stand in for the gate. The rule's approval settings are policy and only add gates,
-  so they are not compared.
+  created. Each required context must also carry its app: `15368` (GitHub Actions) for
+  workflow checks and `890766` (Qlty) for `qlty check`, which Qlty's GitHub App reports
+  outside the workflows. An entry without that pin is satisfied by a run any app posts
+  under the name, so a stranger's run could stand in for the gate. The rule's approval
+  settings are policy and only add gates,
+  so they are not compared. The same run audits the tag ruleset that restricts
+  `refs/tags/v*` tags: it must be active, target `tag`, cover version tags with `creation`,
+  `update` and `deletion` rules, and let only repository admins bypass it; a response that
+  leaves out
+  `bypass_actors` skips only the bypass check with a note naming `RULESET_TOKEN` (GitHub
+  returns the list only with write access to the ruleset) instead of failing the scheduled
+  run or reading the list as empty, while a readable list that is wrong still fails. If
+  `RULESET_TOKEN` is set but the list is still hidden, the run fails with a message about
+  the token's access rather than leaving the check silently off.
   The read is retried a bounded five times with a doubling pause from five seconds on a
-  failure another attempt can survive — a connection that does not open, a timeout, a
-  5xx, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
+  failure another attempt can survive — a connection that does not open, a timeout
+  (including Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408,
+  425, 429 or the shedding 400 — while a 401, 403, 404, a body that does not parse and a
   ruleset that differs fail at once, so a flaky response cannot file a ruleset-audit
   issue about a ruleset that is sound. A 403 is read rather than assumed:
   the quota's `x-ratelimit-remaining: 0` or `retry-after` is reported as a rate limit that
   judged nothing, since blaming `RULESET_TOKEN` for it would point at the wrong fix.
-- `Tools/test_retry_drift.py` — the two copies of the retry — `check-pins.py` and
-  `check-ruleset.py` — are read as source and compared,
+- `Tools/test_retry_drift.py` — the three copies of the retry — `check-pins.py`,
+  `check-ruleset.py` and `check-workflow-keys.py` — are read as source and compared,
   since a file in `Tools/` runs on its own and a shared module would tie one tool's landing
   to another's. The bounds, every statement of `with_retries` and the body of `retrieve`
-  must match; the pins copy returning the response headers beside the body and the ruleset
-  copy defaulting its timeout are reduced to a common shape, and type annotations and
-  docstrings are not compared at all. A copy in `Tools/` that the test's own list does not
-  name fails it instead of being compared with nothing.
+  must match; the pins copy returning the response headers beside the body is reduced to a
+  common shape, and type annotations and docstrings are not compared at all. A copy in
+  `Tools/` that the test's own list does not name fails it instead of being compared with
+  nothing.
 - `Tools/test_injection.py` — a fake `traceroute` first on `PATH` records its argv and
   resolver stubs record names; flag-shaped and shell-shaped destinations and domains must
   be refused or arrive as one literal argument, never as extra flags or shell code.
@@ -390,6 +441,11 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   macOS can: `libressl` derives the archive's key with the system `/usr/bin/openssl`, and
   `trace` runs `--live-trace 127.0.0.1`, so the BSD `traceroute` is executed instead of
   stubbed.
+- `.github/workflows/ruleset-audit.yml` — runs `Tools/check-ruleset.py` daily and on
+  demand, and its read-only `duplicate-prs` job runs `Tools/check-duplicate-prs.py` to
+  report open pull requests whose change is already on `main` or matches another open
+  pull request in its log and step summary. That job opens no issue and never fails for a
+  finding.
 - `.github/workflows/pin-audit.yml` — runs `Tools/check-pins.py` daily and on demand with
   the job's own `GITHUB_TOKEN`, since the audit's dozen lookups outrun the
   unauthenticated quota and a 403 from it reads like a stale pin. A failure opens an issue
@@ -405,13 +461,43 @@ say here still runs, and a check added tomorrow needs no entry here to run.
   cannot be: it fails when the schema reads a key the rule does not accept, and the
   reading it keeps in `docs/Workflow-Keys.state` is what the offline self-test holds the
   rule to. A schema that lacks a definition the audit reads is refused before it is
-  compared or recorded, so a partial reading cannot replace that file.
+  compared or recorded, so a partial reading cannot replace that file. The schema read is
+  retried a bounded five times with a doubling pause from five seconds on a failure
+  another attempt can survive — a connection that does not open, a timeout (including
+  Python 3.8 `socket.timeout` during a read), or a 500, 502, 503 or 504, 408, 425, 429 or
+  the shedding 400 — while a 401, 403, 404 and a body that does not parse fail at once, so
+  a flaky response cannot file a key-audit issue about a schema that is sound.
 - `.github/workflows/verify-release.yml` — applies the release contract to the bytes a
-  release actually serves, on Linux and again on Windows. A verification that concludes
+  release actually serves, on Linux and again on Windows. Each verification job validates
+  the tag and checks out the release tag before running the checks from that tree, so a
+  release is judged by the rules it shipped with — v1.0.1 and v1.0.2 ship five-tool
+  installers and their own tags' checks expect five tools — while the workflow and its
+  reporter stay current from the dispatch ref. A verification that concludes
   red is filed as one issue from the `report` job, which waits on both with `if:
   always()`: the tag, both assets with their sizes, the digest the served archive hashes
   to against the one `SHA256SUMS` records, and which job was red, so the finding is in the
-  issue rather than in a log. A later verification of the same tag closes it. Each step
+  issue rather than in a log. A later verification of the same tag closes it when
+  per-platform completion markers in the issue body and bot comments show no current
+  failure, using passes that match the served assets; a mixed run can reconcile an alert
+  when stored passes cover the remaining failures. The verification history keeps at most
+  the newest 32 platform/asset pass entries and 50,000 characters, always keeping the
+  served pair's passes and the latest pending marker so the body stays inside GitHub's
+  size limit. An untimestamped failure is
+  cleared only by a later pass on the same served pair with a greater run id, and a
+  failure on a replaced asset pair is suppressed once the served pair has passed. The closer
+  records the
+  alert as pending reconciliation before closing, resumes it on retry even when closed, and
+  clears the record only after the post-close asset recheck and any required reopen
+  succeed. A failed restore keeps the pending record for a later retry. When the closer
+  cannot download the assets, it reopens a closed pending alert if no distinct successor
+  is open; if a distinct successor is open, it clears the pending record only when that
+  successor already carries the pending issue's failure markers, and otherwise keeps the
+  record for the next conclusive reconciliation. A closed pending alert with an open
+  successor transfers its current failure markers to that successor before the record is
+  cleared, and a changed served pair during the post-close recheck is classified again
+  against the pair served now. An inconclusive recheck reopens the original alert when no
+  distinct successor is open and leaves it closed when one is; in both cases the run fails
+  and the pending record is kept for retry. Each step
   reads the conclusions in `needs.<job>.result` rather than `failure()` and `success()`,
   which report the report job's own status and are green under `always()` — a drill
   against a published tag found the filing step skipped on the run it exists for.

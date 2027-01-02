@@ -20,6 +20,7 @@ import hashlib
 import re
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 REQUIRED = (
@@ -75,8 +76,12 @@ def checksum(archive, checksum_file, required):
 
 
 def contents(archive):
-    with tarfile.open(archive) as tar:
-        names = tar.getnames()
+    try:
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+    except (tarfile.TarError, EOFError, OSError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return False
     ok = True
     for required in REQUIRED:
         if required not in names:
@@ -93,42 +98,46 @@ def contents(archive):
 
 def version(archive, release=None):
     """Require the pack's VERSION to match the server and installer it ships."""
-    with tarfile.open(archive) as tar:
-        try:
-            raw = tar.extractfile("VERSION").read().decode("utf-8")
-        except (KeyError, AttributeError, OSError):
-            print("FAIL: VERSION is not in the archive", file=sys.stderr)
-            return False
-        words = raw.split()
-        if len(words) != 1 or not SEMVER.match(words[0]):
-            print(f"FAIL: VERSION in the archive is not MAJOR.MINOR.PATCH: {raw.strip()!r}", file=sys.stderr)
-            return False
-        expected = words[0]
-        ok = True
-        # Sliced rather than `str.removeprefix`, which is 3.9+: `Validate` runs on the
-        # Python 3.8 floor the README promises.
-        release_version = release[1:] if release is not None and release.startswith("v") else release
-        if release is not None and expected != release_version:
-            print(
-                f"FAIL: archive is stamped {expected}, but the release is {release_version}",
-                file=sys.stderr,
-            )
-            ok = False
-        for name, pattern in VERSION_SITES.items():
+    try:
+        with tarfile.open(archive) as tar:
             try:
-                text = tar.extractfile(name).read().decode("utf-8")
+                raw = tar.extractfile("VERSION").read().decode("utf-8")
             except (KeyError, AttributeError, OSError):
-                print(f"FAIL: {name} is not in the archive", file=sys.stderr)
+                print("FAIL: VERSION is not in the archive", file=sys.stderr)
+                return False
+            words = raw.split()
+            if len(words) != 1 or not SEMVER.match(words[0]):
+                print(f"FAIL: VERSION in the archive is not MAJOR.MINOR.PATCH: {raw.strip()!r}", file=sys.stderr)
+                return False
+            expected = words[0]
+            ok = True
+            # Sliced rather than `str.removeprefix`, which is 3.9+: `Validate` runs on the
+            # Python 3.8 floor the README promises.
+            release_version = release[1:] if release is not None and release.startswith("v") else release
+            if release is not None and expected != release_version:
+                print(
+                    f"FAIL: archive is stamped {expected}, but the release is {release_version}",
+                    file=sys.stderr,
+                )
                 ok = False
-                continue
-            found = re.findall(pattern, text, re.MULTILINE)
-            if len(found) != 1:
-                print(f"FAIL: {name} in the archive has {len(found)} version string(s), expected 1", file=sys.stderr)
-                ok = False
-            for value in found:
-                if value != expected:
-                    print(f"FAIL: VERSION in the archive says {expected}, but {name} says {value}", file=sys.stderr)
+            for name, pattern in VERSION_SITES.items():
+                try:
+                    text = tar.extractfile(name).read().decode("utf-8")
+                except (KeyError, AttributeError, OSError):
+                    print(f"FAIL: {name} is not in the archive", file=sys.stderr)
                     ok = False
+                    continue
+                found = re.findall(pattern, text, re.MULTILINE)
+                if len(found) != 1:
+                    print(f"FAIL: {name} in the archive has {len(found)} version string(s), expected 1", file=sys.stderr)
+                    ok = False
+                for value in found:
+                    if value != expected:
+                        print(f"FAIL: VERSION in the archive says {expected}, but {name} says {value}", file=sys.stderr)
+                        ok = False
+    except (tarfile.TarError, EOFError, OSError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return False
     if ok:
         print(f"version: VERSION {expected} matches the packaged server and installer")
     return ok
@@ -149,20 +158,50 @@ def refusal(member, root):
 
 def extract(archive, destination):
     destination.mkdir(parents=True, exist_ok=True)
-    root = destination.resolve()
-    with tarfile.open(archive) as tar:
+    with tempfile.TemporaryDirectory(dir=destination) as temporary:
+        staging = Path(temporary)
+        root = staging.resolve()
         try:
-            tar.extractall(destination, filter="data")
-        except TypeError:
-            # A Python without the `filter` argument (before 3.8.17, 3.9.17, 3.10.12, 3.11.4
-            # and 3.12): apply the same refusals by hand rather than extract unfiltered.
-            refused = [(member.name, refusal(member, root)) for member in tar.getmembers()]
-            refused = [(name, why) for name, why in refused if why]
-            for name, why in refused:
-                print(f"FAIL: {name} {why}", file=sys.stderr)
-            if refused:
+            with tarfile.open(archive) as tar:
+                members = tar.getmembers()
+                try:
+                    # qlty-ignore(bandit:B202): the data filter refuses links and paths outside.
+                    tar.extractall(staging, filter="data")
+                except TypeError:
+                    # A Python without the `filter` argument (before 3.8.17, 3.9.17, 3.10.12,
+                    # 3.11.4 and 3.12): apply the same refusals by hand rather than extract
+                    # unfiltered.
+                    refused = [(member.name, refusal(member, root)) for member in members]
+                    refused = [(name, why) for name, why in refused if why]
+                    for name, why in refused:
+                        print(f"FAIL: {name} {why}", file=sys.stderr)
+                    if refused:
+                        return False
+                    # qlty-ignore(bandit:B202): every member was checked above.
+                    tar.extractall(staging)  # noqa: S202 - every member was checked above
+        except (tarfile.TarError, EOFError, OSError) as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            return False
+        entries = list(staging.iterdir())
+        for entry in entries:
+            target = destination / entry.name
+            if target.exists() or target.is_symlink():
+                print(f"FAIL: {target} already exists", file=sys.stderr)
                 return False
-            tar.extractall(destination)  # noqa: S202 - every member was checked above
+        moved = []
+        try:
+            for entry in entries:
+                target = destination / entry.name
+                entry.rename(target)
+                moved.append((entry, target))
+        except OSError as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            for source, target in reversed(moved):
+                try:
+                    target.rename(source)
+                except OSError:
+                    pass
+            return False
     print(f"extracted to {destination}")
     return True
 

@@ -652,13 +652,32 @@ VERIFY_ORDER_ENV = {
 VERIFY_OUTPUT = "${{ steps.verified_at.outputs.at }}"
 VERIFY_ASSETS_OUTPUT = "${{ steps.verified_assets.outputs.id }}"
 VERIFY_REPORT_GROUP = "verify-release-report-${{ github.event.release.tag_name || inputs.tag }}"
-# Phase 3 of moving the report job into Tools/report_job.py: a non-blocking
-# `report-python` job runs the same inputs through the module in `--shadow` mode before
-# the shell reporter, so a drill can compare the two without changing an issue. The shell
-# job stays the source of truth; the report waits on the shadow job so the shadow reads
-# the issues before the shell writes them, and the shadow job must stay non-blocking,
-# read-only and shadow-only.
-VERIFY_SHADOW_JOB = "report-python"
+# The report job runs Tools/report_job.py in two phases: one files the failure report,
+# and one closes the alert when a verification passes. The checker pins the CLI call each
+# step makes, so a step that drops a needed input (the tag, the asset identity, the
+# ordering time, the drill flag) fails here instead of filing or closing the wrong report.
+REPORT_TOOL = "Tools/report_job.py"
+REPORT_PHASE_FILE = "--phase file-failure"
+REPORT_PHASE_CLOSE = "--phase close-issue"
+REPORT_COMMON_FLAGS = {
+    "--repo": '"$GH_REPO"',
+    "--tag": '"$RELEASE_TAG"',
+    "--audit-issue": '"$AUDIT_ISSUE"',
+    "--run-id": '"${{ github.run_id }}"',
+    "--run-url": (
+        '"${{ github.server_url }}/${{ github.repository }}/actions/runs/'
+        '${{ github.run_id }}"'
+    ),
+    "--verify-order": '"$VERIFY_ORDER"',
+    "--verify-windows-order": '"$VERIFY_WINDOWS_ORDER"',
+    "--verify-assets": '"$VERIFY_ASSETS"',
+    "--verify-windows-assets": '"$VERIFY_WINDOWS_ASSETS"',
+}
+REPORT_FILING_FLAGS = {
+    "--verify-result": '"$VERIFY_RESULT"',
+    "--verify-windows-result": '"$VERIFY_WINDOWS_RESULT"',
+    "--simulate-failure": '"${{ inputs.simulate_failure }}"',
+}
 VERIFY_ASSET_ENV = {
     "VERIFY_ASSETS": "${{ needs.verify.outputs.verified_assets }}",
     "VERIFY_WINDOWS_ASSETS": "${{ needs.verify-windows.outputs.verified_assets }}",
@@ -3438,6 +3457,32 @@ def verify_rules_checkout_problem(label, job_name, steps):
     return None
 
 
+def report_tool_problem(label, what, script, phase, extra_flags):
+    """Why a report step does not call Tools/report_job.py correctly, or None."""
+    if REPORT_TOOL not in script:
+        return (
+            f"{label}: {what} does not run `{REPORT_TOOL}`, so the report logic comes "
+            "from untested shell instead of the module"
+        )
+    if phase not in script:
+        return (
+            f"{label}: {what} does not call `{REPORT_TOOL}` with `{phase}`, so it "
+            "runs the wrong report phase"
+        )
+    if "--shadow" in script:
+        return (
+            f"{label}: {what} calls `{REPORT_TOOL}` with `--shadow`, so it sends no "
+            "issue write and the report never reaches GitHub"
+        )
+    for flag, value in list(REPORT_COMMON_FLAGS.items()) + list(extra_flags.items()):
+        if f"{flag} {value}" not in script:
+            return (
+                f"{label}: {what} does not pass `{flag} {value}` to "
+                f"`{REPORT_TOOL}`, so the report loses that input"
+            )
+    return None
+
+
 def check_verify_report(label, data):
     """`verify-release.yml` must report a failed verification in an issue.
 
@@ -3494,12 +3539,14 @@ def check_verify_report(label, data):
     never asks the input — or asks it after the wording it prints for a real failure —
     files a drilled run as a failed verification, a false accusation where people read it.
 
-    Phase 3 of the Python report rewrite adds a `report-python` job that runs the same
-    inputs through the module in `--shadow` mode before the shell reporter, so a drill can
-    compare the two while the shell stays the source of truth. It must stay
-    `continue-on-error`, read-only, wait on both verifications, run under `if: always()`,
-    and call the module with `--shadow`, and the report must wait on it so the shadow reads
-    the issues before the shell reporter writes them: without those, the comparison could
+    The report job calls Tools/report_job.py in two phases: file-failure files the
+    issue, and close-issue closes it when a verification passes. Both steps must call
+    the module with the phase and every input the report needs (repo, tag, issue title,
+    run id and URL, verification orders and asset identities, and the drill flag on the
+    filer): without those, a report files or closes the wrong issue, loses the order or
+    asset identity that keeps an old failure from being cleared, or answers a drill as
+    if it were a real failure. A step that calls it with `--shadow` sends no write at
+    all, so the checker refuses it too.
     block the run, write issues, read the report's own writes or compare nothing.
     """
     if not isinstance(data, dict):
@@ -3538,11 +3585,16 @@ def check_verify_report(label, data):
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            if ISSUE_CREATE_COMMAND in script:
+            if ISSUE_CREATE_COMMAND in script or (
+                REPORT_TOOL in script and REPORT_PHASE_FILE in script
+            ):
                 filers.append((name, job, step))
             if ISSUE_CLOSE_COMMAND in script or (
+                REPORT_TOOL in script and REPORT_PHASE_CLOSE in script
+            ) or (
                 VERIFY_RECONCILE in script and ISSUE_CREATE_COMMAND not in script
             ):
+                closers.append((name, job, step))
                 closers.append((name, job, step))
     if not filers:
         return fail(
@@ -3552,7 +3604,7 @@ def check_verify_report(label, data):
         )
     if len(filers) > 1:
         return fail(
-            f"{label}: {len(filers)} steps run `gh issue create`; one report is what a "
+            f"{label}: {len(filers)} steps file a failure report; one report is what a "
             "failed verification leaves"
         )
 
@@ -3571,67 +3623,10 @@ def check_verify_report(label, data):
         waited = list(needs)
     else:
         waited = []
-    verifiers = [other for other in waited if other != VERIFY_SHADOW_JOB]
-    shadow = jobs.get(VERIFY_SHADOW_JOB)
-    if shadow is not None:
-        if not isinstance(shadow, dict):
-            return fail(f"{label}: job {VERIFY_SHADOW_JOB!r} is not a mapping")
-        if shadow.get("continue-on-error") is not True:
-            return fail(
-                f"{label}: job {VERIFY_SHADOW_JOB!r} is the comparison run beside the "
-                "shell reporter, so it must set `continue-on-error: true`; without it "
-                "a difference in the shadow can fail the verification the shell "
-                "reporter already handled"
-            )
-        shadow_permissions = shadow.get("permissions")
-        if (
-            not isinstance(shadow_permissions, dict)
-            or shadow_permissions.get("issues") != "read"
-            or any(value == "write" for value in shadow_permissions.values())
-        ):
-            return fail(
-                f"{label}: job {VERIFY_SHADOW_JOB!r} must grant `issues: read` and no "
-                "write permission, so the shadow comparison cannot change the issues "
-                "it compares"
-            )
-        shadow_needs = shadow.get("needs")
-        if isinstance(shadow_needs, str):
-            shadow_needs = [shadow_needs]
-        if not isinstance(shadow_needs, (list, tuple)) or any(
-            needed not in shadow_needs for needed in VERIFY_RELEASE_JOBS
-        ):
-            return fail(
-                f"{label}: job {VERIFY_SHADOW_JOB!r} must wait on both verification "
-                "jobs so it compares the same inputs the shell reporter gets"
-            )
-        if "always()" not in str(shadow.get("if") or ""):
-            return fail(
-                f"{label}: job {VERIFY_SHADOW_JOB!r} must run under `if: always()` so a "
-                "failed verification, the case the comparison exists for, still "
-                "reaches the shadow run"
-            )
-        shadow_runs = [
-            str(step.get("run") or "")
-            for step in shadow.get("steps") or ()
-            if isinstance(step, dict)
-            and "Tools/report_job.py" in str(step.get("run") or "")
-        ]
-        if not shadow_runs or any("--shadow" not in run for run in shadow_runs):
-            return fail(
-                f"{label}: job {VERIFY_SHADOW_JOB!r} must run Tools/report_job.py "
-                "with --shadow on every step that calls it, so the comparison sends "
-                "no GitHub writes"
-            )
-        if VERIFY_SHADOW_JOB not in waited:
-            return fail(
-                f"{label}: job '{name}' must wait on {VERIFY_SHADOW_JOB!r} so the "
-                "shadow reads the issues before the shell reporter writes them; add "
-                f"{VERIFY_SHADOW_JOB!r} to the report job's `needs`"
-            )
     missing = [
         other
         for other in jobs
-        if other != name and other not in waited and other != VERIFY_SHADOW_JOB
+        if other != name and other not in waited
     ]
     if missing:
         return fail(
@@ -3639,7 +3634,7 @@ def check_verify_report(label, data):
             "starts before a verification finishes files a body about a job still "
             "running, so `needs` must name every job it reports on"
         )
-    for verifier in verifiers:
+    for verifier in waited:
         vjob = jobs.get(verifier)
         outputs = vjob.get("outputs") if isinstance(vjob, dict) else None
         if not isinstance(outputs, dict) or outputs.get("verified_at") != VERIFY_OUTPUT:
@@ -3726,6 +3721,16 @@ def check_verify_report(label, data):
                 "assets as `verified_assets` before it finishes, so a pass on old assets "
                 "cannot clear a failure on their replacement"
             )
+    checkouts = [
+        step for step in job.get("steps") or ()
+        if isinstance(step, dict)
+        and str(step.get("uses") or "").startswith("actions/checkout@")
+    ]
+    if not checkouts:
+        return fail(
+            f"{label}: job '{name}' does not check out the reporter, so "
+            f"`{REPORT_TOOL}` is missing on the runner and every report fails"
+        )
     serial = job.get("concurrency")
     group = serial.get("group") if isinstance(serial, dict) else None
     if not isinstance(serial, dict):
@@ -3759,7 +3764,7 @@ def check_verify_report(label, data):
     filing_guard = str(step.get("if") or "")
     unread = [
         other
-        for other in verifiers
+        for other in waited
         if f"needs.{other}.result == 'failure'" not in filing_guard
     ]
     if unread:
@@ -3823,147 +3828,12 @@ def check_verify_report(label, data):
                 f"{label}: the step that files the issue does not set `{key}: {value}`, "
                 "so a pass cannot carry the identity of the assets it checked"
             )
-    if not PIPEFAIL_SET.search(script):
-        return fail(
-            f"{label}: the step that files the issue does not run under `set -o "
-            "pipefail`, so a failed `gh issue list` piped into `head` reads as \"no issue "
-            "open\" and the step files a second one"
-        )
-    for asset in REPORT_ASSETS:
-        if asset not in script:
-            return fail(
-                f"{label}: the report does not name {asset}, so the issue cannot say what "
-                "the release serves — and a missing asset is itself the finding"
-            )
-    if VERIFY_ASSET_ID not in script:
-        return fail(
-            f"{label}: the report does not read the served archive hash through "
-            f"`{VERIFY_ASSET_ID}`, so it cannot say where the digest diverged and the "
-            "reader has to open the run log"
-        )
-    if not has_verify_issue_lookup(script):
-        return fail(
-            f"{label}: the step that files the issue does not read the issue through the "
-            f"one lookup pinned as `VERIFY_ISSUE_LOOKUP` "
-            "(--limit 1000), so an open issue for the tag is missed and the "
-            "failure could be hidden"
-        )
-    if not all(line in script for line in ISSUE_CAP_LINES):
-        return fail(
-            f"{label}: the step that files the issue quotes its body without capping it "
-            f"through `{ISSUE_CAP}`, so a long `gh` error can push the body past 65,536 "
-            "characters and GitHub refuses it with a 422 that files nothing"
-        )
-    if ISSUE_COMMENT_COMMAND not in script:
-        return fail(
-            f"{label}: the step that files the issue does not comment on an open issue, so "
-            "a later failure for the same tag is filed nowhere"
-        )
-    comment_at = script.find(ISSUE_COMMENT_COMMAND)
-    state_at = script.find(VERIFY_ISSUE_STATE, comment_at)
-    if state_at < 0 or state_at < comment_at:
-        return fail(
-            f"{label}: the step that files the issue does not reread the issue state "
-            "after commenting, so a passing run that closed the issue hides the failure"
-        )
-    closed_at = script.find(VERIFY_CLOSED)
-    if closed_at < 0 or closed_at < state_at:
-        return fail(
-            f"{label}: the step that files the issue does not check that the issue is "
-            "closed after commenting"
-        )
-    closed_branch = branch_body(script, VERIFY_CLOSED) or ""
-    if ISSUE_CREATE_COMMAND not in closed_branch:
-        return fail(
-            f"{label}: the step that files the issue does not create a new open issue "
-            "when the commented issue is closed, so the failure is lost on a closed thread"
-        )
-    if ISSUE_REOPEN_COMMAND in script:
-        return fail(
-            f"{label}: the step that files the issue reopens a closed issue instead of "
-            "creating a new open one, so a passing close cannot clear the alert"
-        )
-    for line, problem in (
-        (VERIFY_STATE_SOURCE, "does not load the persistent pass record functions"),
-        (VERIFY_SUPERSEDED_GUARD, "does not suppress a report superseded by a pass"),
-        (VERIFY_REPLACE_GUARD, "does not check the pass again before creating an issue"),
-        ('result_marker failure linux "$linux_failure" "$linux_failure_assets" "$run_id"', "does not record the Linux failure order and asset identity"),
-        ('result_marker failure windows "$windows_failure" "$windows_failure_assets" "$run_id"', "does not record the Windows failure order and asset identity"),
-        (VERIFY_RECHECK_REPORT, "does not report an inconclusive asset recheck"),
-        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"', "does not include the Linux pass marker in a failure report"),
-        ('result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"', "does not include the Windows pass marker in a failure report"),
-        ("printf '\\n%s\\n' \"$marker\"", "does not write the failure markers into the body"),
-        ("if ! record_passes; then", "does not continue reporting when pass history cannot be read or saved"),
-        ("unjudged_failure=true", "does not treat a failed job without a completion stamp as current"),
-        ("refresh_covering_passes", "does not require a pass to match the assets served now"),
-        (VERIFY_RECONCILE, "does not reconcile an alert after a mixed run records the last pass"),
-    ):
-        if line not in script:
-            return fail(f"{label}: the step that files the issue {problem}")
-    if not (
-        0 <= command_at(script, DOWNLOAD_COMMAND)
-        < command_at(script, SERVED_ASSET_CALL)
-        < command_at(script, RECORD_PASSES_CALL)
-    ):
-        return fail(
-            f"{label}: the step that files the issue must download and read the assets "
-            "served now before it records or compares passes"
-        )
-    guard_at = script.find(VERIFY_SUPERSEDED_GUARD)
-    suppressed = branch_body(script, VERIFY_SUPERSEDED_GUARD) or ""
-    recheck_at = script.find(VERIFY_RECHECK_REPORT)
-    if (
-        not 0 <= script.find("record_passes") < guard_at
-        or "exit 0" not in suppressed
-        or VERIFY_RECONCILE not in suppressed
-    ):
-        return fail(
-            f"{label}: the failure step must record passes, reconcile superseded "
-            "alerts, and skip superseded reports"
-        )
-    if 'gh issue comment "$number" --body "$pass_marker"' not in suppressed:
-        return fail(
-            f"{label}: the failure step does not save a mixed run's pass to the "
-            "open alert when the verification history cannot store it"
-        )
-    initial = script[:guard_at] if guard_at >= 0 else script
-    reclassify_at = command_at(initial, VERIFY_RECLASSIFY_COMMAND)
-    if reclassify_at < 0:
-        return fail(
-            f"{label}: the step that files the issue does not recompute failure "
-            "currency from the refreshed covering passes"
-        )
-    if not 0 <= recheck_at < guard_at:
-        return fail(
-            f"{label}: the failure step must re-check served assets before deciding "
-            "whether a failure is current"
-        )
-    if not (
-        0 <= command_at(initial, VERIFY_REFRESH_PASSES_COMMAND) < reclassify_at
-    ):
-        return fail(
-            f"{label}: the failure step does not compare each failed platform's asset "
-            "identity with the refreshed covering passes before deciding whether the "
-            "failure is current"
-        )
-    if script.count(VERIFY_RECHECK_REPORT) < 3:
-        return fail(
-            f"{label}: the failure step does not report an inconclusive asset recheck in "
-            "the suppression path and both creation paths"
-        )
-    creates = command_count(script, ISSUE_CREATE_COMMAND)
-    creation_paths = (
-        closed_branch,
-        branch_else_body(script, 'if [ -n "$number" ]; then') or "",
+    tool_problem = report_tool_problem(
+        label, "the step that files the issue", script, REPORT_PHASE_FILE,
+        REPORT_FILING_FLAGS,
     )
-    for path in creation_paths:
-        if not creation_path_ok(path, creates):
-            return fail(
-                f"{label}: the step that files the issue runs `gh issue create` outside "
-                "the branch that checks for a newer passing result after recomputing "
-                "failure currency from refreshed passes and rebuilding the report in "
-                "one of the two creation paths"
-            )
+    if tool_problem:
+        return fail(tool_problem)
 
     if not closers:
         return fail(
@@ -3972,24 +3842,10 @@ def check_verify_report(label, data):
         )
     closed_step = closers[0][2]
     closed = closed_step["run"]
-    for what, text in (
-        ("the step that files the issue", script),
-        ("the step that closes the issue", closed),
-    ):
-        block = command_block(text, DOWNLOAD_COMMAND)
-        missing_patterns = [
-            asset for asset in REPORT_ASSETS if f"--pattern {asset}" not in block
-        ]
-        if missing_patterns:
-            return fail(
-                f"{label}: {what} does not download {', '.join(missing_patterns)} "
-                "with `--pattern`, so a missing asset reads as the served pair and can "
-                "clear or suppress a failure"
-            )
     close_guard = str(closed_step.get("if") or "")
     unclosed = [
         other
-        for other in verifiers
+        for other in waited
         if f"needs.{other}.result == 'success'" not in close_guard
     ]
     if unclosed:
@@ -4000,16 +3856,10 @@ def check_verify_report(label, data):
             "report job's own status, which `if: always()` leaves green, so the closer runs "
             "on a failed verification and closes the report of the fault it describes"
         )
-    state_script = str(env.get("VERIFY_STATE") or "")
-    if not AUDIT_TITLE_USE.search(state_script):
-        return fail(
-            f"{label}: the shared alert reconciliation names its own copy of the title "
-            f"instead of reading `${AUDIT_TITLE}`"
-        )
     if (closed_step.get("env") or {}).get("GH_TOKEN") != AUDIT_TOKEN:
         return fail(
             f"{label}: the step that closes the issue does not set `GH_TOKEN: "
-            f"{AUDIT_TOKEN}`, so `gh issue close` is refused and the issue outlives the "
+            f"{AUDIT_TOKEN}`, so `gh` refuses the write and the issue outlives the "
             "fault"
         )
     closed_env = closed_step.get("env") or {}
@@ -4025,295 +3875,13 @@ def check_verify_report(label, data):
                 f"{label}: the step that closes the issue does not set `{key}: {value}`, "
                 "so a pass cannot carry the identity of the assets it checked"
             )
-    if not PIPEFAIL_SET.search(closed):
-        return fail(
-            f"{label}: the step that closes the issue does not run under `set -o "
-            "pipefail`, so a failed lookup reads as \"no issue open\" and the issue stays "
-            "open while the step exits 0"
-        )
-    if not has_verify_issue_lookup(state_script):
-        return fail(
-            f"{label}: the shared release reporter state does not read the alert through "
-            "the one lookup pinned as `VERIFY_ISSUE_LOOKUP` (--limit 1000), so a full "
-            "issue list could leave the report open"
-        )
-    for line, problem in (
-        (VERIFY_BODY_READ, "does not read the issue body"),
-        (VERIFY_COMMENTS_READ, "does not read only bot-authored comments"),
-        ("latest_order failure linux", "does not read the Linux failure order"),
-        ("latest_order failure windows", "does not read the Windows failure order"),
-        ("latest_matching_pass linux", "does not read a Linux pass that matches the served assets"),
-        ("latest_matching_pass windows", "does not read a Windows pass that matches the served assets"),
-        (VERIFY_ASSET_RECHECK + "() {", "has no post-close served-asset recheck helper"),
-        (VERIFY_RECHECK_REPORT + "() {", "has no reporter for an inconclusive asset recheck"),
-        (VERIFY_FAILURE_ORDER + "() {", "has no per-failure currency check"),
-        (VERIFY_RECLASSIFY + "() {", "has no refreshed failure-currency helper"),
-        (VERIFY_TRANSFER_PASSES + "() {", "has no fallback-pass transfer helper"),
-        (VERIFY_OPEN_ALERT + "() {", "has no open-alert lookup helper"),
-        (VERIFY_TRANSFER_FAILURES + "() {", "has no failure-marker transfer helper"),
-        (VERIFY_JOURNAL_MERGE + "() {", "has no verification history merge helper"),
-        (VERIFY_SUCCESSOR_COVERS + "() {", "has no successor failure-marker check"),
-        (VERIFY_RESTORE_PENDING + "() {", "has no pending-alert restore helper"),
-        ("latest_matching_pass_run", "does not read the run id of a matching pass"),
-        (VERIFY_PENDING_NUMBER + "() {", "has no pending-reconciliation lookup"),
-        (VERIFY_RECORD_PENDING + "() {", "does not record an alert as pending reconciliation"),
-        (VERIFY_CLEAR_PENDING + "() {", "does not clear a pending reconciliation"),
-        (VERIFY_PENDING_MARKER, "does not write a pending-reconciliation marker"),
-        ('result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS" "$run_id"', "does not record the run id with a Linux pass"),
-        (r'select(.title == $journal_title and .user.login == \"github-actions[bot]\")', "does not authenticate the pass record"),
-        ('-f state=closed --silent', "does not persist passing results in the pass record"),
-        (VERIFY_RECONCILE + "() {", "has no shared alert reconciliation"),
-        ("assets=$4", "does not write the checked asset identity into a marker"),
-        (ISSUE_CLOSE_COMMAND, "does not close a cleared alert"),
-        (ISSUE_REOPEN_COMMAND, "never reopens it when a newer failure arrives"),
-        (VERIFY_ISSUE_STATE, "does not reread the alert issue state"),
-        (VERIFY_CLOSED, "does not check that the alert issue is closed"),
-        (VERIFY_ASSET_ID + "() {", "has no shared served-asset hash helper"),
-        (REPORT_HASH, "does not hash the served archive"),
-    ):
-        if line not in state_script:
-            return fail(f"{label}: the shared release reporter state {problem}")
-    if "return 2" not in state_script or "return 1" not in state_script:
-        return fail(
-            f"{label}: the shared served-asset recheck does not distinguish an "
-            "inconclusive read from a verified mismatch"
-        )
-    if not all(
-        token in state_script
-        for token in ("max_keys", "body_limit", "length(header)", "pending_out",
-                      "pending[pcount]", "served_pair", "is_served_pair")
-    ):
-        return fail(
-            f"{label}: the verification history merge does not bound the issue body "
-            "by pass count and body length while keeping the latest pending record "
-            "and the served pair's passes"
-        )
-    for what, text in (
-        ("the step that files the issue", script),
-        ("the step that closes the issue", closed),
-    ):
-        check_at = text.find(VERIFY_TAG_CHECK)
-        use_at = command_at(text, DOWNLOAD_COMMAND)
-        if check_at < 0 or (use_at >= 0 and check_at > use_at):
-            return fail(
-                f"{label}: {what} does not reject a tag that is not vMAJOR.MINOR.PATCH "
-                "before `gh` reads it, so a dispatch tag starting with `-` can be parsed "
-                "as an option"
-            )
-    if VERIFY_RECONCILE not in closed or not (
-        0 <= closed.find(VERIFY_STATE_SOURCE) < closed.find("record_passes")
-        < closed.find(VERIFY_RECONCILE)
-    ):
-        return fail(
-            f"{label}: the closer must reconcile open alerts and must record a pass "
-            "even when no alert is open"
-        )
-    if not (
-        0 <= command_at(closed, DOWNLOAD_COMMAND)
-        < command_at(closed, SERVED_ASSET_CALL)
-        < command_at(closed, RECORD_PASSES_CALL)
-    ):
-        return fail(
-            f"{label}: the closer must download and read the assets served now before it "
-            "records a pass"
-        )
-    served_at = command_at(closed, SERVED_ASSET_CALL)
-    record_at = command_at(closed, RECORD_PASSES_CALL)
-    guard_at = closed.find(VERIFY_SERVED_ID_REQUIRED)
-    guard_body = branch_body(closed, VERIFY_SERVED_ID_REQUIRED) or ""
-    guard_end = guard_at + len(guard_body) if guard_at >= 0 else -1
-    if not (
-        served_at < guard_at < guard_end <= record_at and EXIT_FAILURE_COMMAND in guard_body
-    ):
-        return fail(
-            f"{label}: the closer does not stop with a non-zero status inside the "
-            "missing-identity branch before it records a pass, so it can leave or close "
-            "an alert without knowing what is served"
-        )
-    if VERIFY_RESTORE_PENDING not in guard_body:
-        return fail(
-            f"{label}: the closer does not restore a pending alert before exiting over "
-            "a failed download"
-        )
-    restore_body = shell_function_body(state_script, VERIFY_RESTORE_PENDING)
-    if restore_body is None:
-        return fail(f"{label}: the shared pending-alert restore helper has no body")
-    if not has_failing_command(restore_body, 'state=$(gh issue view "$pending_number"'):
-        return fail(
-            f"{label}: the pending-alert restore helper does not return when the "
-            "alert's state cannot be read, so it can clear the pending record with the "
-            "alert still closed"
-        )
-    if not has_failing_command(restore_body, 'gh issue reopen "$pending_number"'):
-        return fail(
-            f"{label}: the pending-alert restore helper does not return when the "
-            "alert cannot be reopened, so it can clear the pending record with the "
-            "alert still closed"
-        )
-    if not has_failing_command(restore_body, VERIFY_CLEAR_PENDING):
-        return fail(
-            f"{label}: the pending-alert restore helper clears the pending record "
-            "without returning when that update fails"
-        )
-    successor_covers_body = shell_function_body(state_script, VERIFY_SUCCESSOR_COVERS)
-    if successor_covers_body is None:
-        return fail(f"{label}: the shared successor failure-marker check has no body")
-    if "read_alert_results" not in successor_covers_body or "grep -Fxv" not in successor_covers_body:
-        return fail(
-            f"{label}: the shared successor failure-marker check does not compare the "
-            "pending issue's failure markers with the successor's body and comments"
-        )
-    if not (
-        0
-        <= restore_body.find(VERIFY_SUCCESSOR_COVERS)
-        < restore_body.find(VERIFY_CLEAR_PENDING)
-    ):
-        return fail(
-            f"{label}: the pending-alert restore helper clears the pending record without "
-            "checking whether an open successor carries the pending issue's failure markers"
-        )
-    uncovered_branch = branch_body(restore_body, VERIFY_UNCOVERED_SUCCESSOR)
-    if uncovered_branch is None or not any(
-        runs_command(line, "return") or runs_command(line, "exit")
-        for line in uncovered_branch.splitlines()
-    ):
-        return fail(
-            f"{label}: the pending-alert restore helper clears the pending record when "
-            "an open successor lacks the pending issue's failure markers"
-        )
-    transfer_body = shell_function_body(state_script, VERIFY_TRANSFER_FAILURES)
-    if transfer_body is None:
-        return fail(f"{label}: the shared failure-marker transfer helper has no body")
-    if "linux_failure" in transfer_body or "windows_failure" in transfer_body:
-        return fail(
-            f"{label}: the failure-marker transfer helper copies only the highest order "
-            "per platform instead of every current failure marker"
-        )
-    if (
-        "served_id" not in transfer_body
-        or "covering_linux_pass" not in transfer_body
-        or "covering_windows_pass" not in transfer_body
-    ):
-        return fail(
-            f"{label}: the failure-marker transfer helper does not apply the same "
-            "currency test as the failure order lookup"
-        )
-    if (
-        'result_marker pass linux "$VERIFY_ORDER" "$VERIFY_ASSETS"' not in closed
-        or 'result_marker pass windows "$VERIFY_WINDOWS_ORDER" "$VERIFY_WINDOWS_ASSETS"' not in closed
-    ):
-        return fail(
-            f"{label}: the step that closes the issue must include the checked asset "
-            "identity in its pass markers"
-        )
-    helper_at = state_script.find(VERIFY_RECONCILE + "() {")
-    helper = state_script[helper_at:]
-    close_at = helper.find(ISSUE_CLOSE_COMMAND)
-    before, after = helper[:close_at], helper[close_at:]
-    if close_at < 0 or "$marker" not in after.splitlines()[0]:
-        return fail(f"{label}: the shared alert reconciliation does not include the pass marker")
-    if VERIFY_READ_FAILURE not in before or VERIFY_NEWER_FAILURE not in before:
-        return fail(f"{label}: the shared alert reconciliation does not compare a newer failure before closing")
-    if not (
-        0 <= before.find(VERIFY_PENDING_NUMBER) < before.find(VERIFY_OPEN_ALERT)
-        and VERIFY_RECORD_PENDING in before
-    ):
-        return fail(
-            f"{label}: the shared alert reconciliation does not resume a recorded pending "
-            "alert or record the alert as pending before closing it"
-        )
-    if VERIFY_TRANSFER_PASSES not in before:
-        return fail(
-            f"{label}: the shared alert reconciliation does not transfer fallback pass "
-            "markers into the journal before closing an alert"
-        )
-    pending_branch = branch_body(before, VERIFY_NEWER_FAILURE) or ""
-    pending_transfer = branch_body(pending_branch, VERIFY_NO_SUCCESSOR) or ""
-    transfer_at = failing_command_at(
-        pending_transfer, VERIFY_TRANSFER_FAILURES + ' "$successor"'
+    tool_problem = report_tool_problem(
+        label, "the step that closes the issue", closed, REPORT_PHASE_CLOSE, {},
     )
-    if transfer_at < 0:
-        return fail(
-            f"{label}: the shared alert reconciliation does not transfer a pending "
-            "alert's current failure markers to an open successor before clearing the "
-            "pending record"
-        )
-    clear_at = command_at(
-        pending_branch, r"^[ \t]*" + re.escape(VERIFY_CLEAR_PENDING) + r"\b"
-    )
-    if clear_at < 0 or pending_branch.find(pending_transfer) + transfer_at >= clear_at:
-        return fail(
-            f"{label}: the shared alert reconciliation clears a pending record before "
-            "transferring its current failure markers to an open successor"
-        )
-    if VERIFY_CLEAR_PENDING not in after:
-        return fail(
-            f"{label}: the shared alert reconciliation does not clear the pending record "
-            "after the recheck and any required reopen"
-        )
-    if not (
-        0 <= after.find(ISSUE_REOPEN_COMMAND) < after.find("return 2") < after.find(VERIFY_CLEAR_PENDING)
-    ):
-        return fail(
-            f"{label}: the shared alert reconciliation does not restore the alert and "
-            "return a non-zero status when the post-close asset recheck is inconclusive"
-        )
-    pre_else = branch_else_body(helper, VERIFY_NEWER_FAILURE) or ""
-    if ISSUE_CLOSE_COMMAND not in pre_else:
-        return fail(f"{label}: the shared alert reconciliation does not close only when no failure is current")
-    if not 0 <= after.find("read_passes") < after.find(VERIFY_ASSET_RECHECK) < after.find(VERIFY_READ_FAILURE) < after.find(VERIFY_NEWER_FAILURE):
-        return fail(f"{label}: the shared alert reconciliation does not reread the issue and pass record after the close, or does not re-check the served assets before deciding to reopen")
-    outer = branch_body(after, VERIFY_NEWER_FAILURE) or ""
-    if VERIFY_ISSUE_STATE not in outer or VERIFY_CLOSED not in outer:
-        return fail(
-            f"{label}: the shared alert reconciliation does not reread the state and "
-            "check that it is closed inside the newer-failure branch"
-        )
-    inner = branch_body(outer, VERIFY_CLOSED) or ""
-    if ISSUE_REOPEN_COMMAND not in inner:
-        return fail(
-            f"{label}: the shared alert reconciliation does not reopen inside both the "
-            "newer-failure branch and the CLOSED branch"
-        )
-    if VERIFY_OPEN_ALERT not in inner:
-        return fail(
-            f"{label}: the shared alert reconciliation does not check for an open "
-            "successor before reopening a closed alert"
-        )
-    if not successor_controls_reopen(inner):
-        return fail(
-            f"{label}: the shared alert reconciliation does not condition reopening "
-            "on there being no distinct open successor"
-        )
-    changed = branch_body(after, VERIFY_ASSETS_CHANGED) or ""
-    if VERIFY_ISSUE_STATE not in changed or VERIFY_CLOSED not in changed or ISSUE_REOPEN_COMMAND not in changed:
-        return fail(
-            f"{label}: the shared alert reconciliation does not reopen inside the CLOSED "
-            "branch when the served assets change after the close"
-        )
-    if VERIFY_OPEN_ALERT not in changed:
-        return fail(
-            f"{label}: the shared alert reconciliation does not check for an open "
-            "successor before restoring a closed alert after a changed asset read"
-        )
-    if not successor_controls_reopen(changed):
-        return fail(
-            f"{label}: the shared alert reconciliation does not condition restoring a "
-            "closed alert on there being no distinct open successor"
-        )
-    if VERIFY_RECHECK_INCONCLUSIVE not in changed:
-        return fail(
-            f"{label}: the shared alert reconciliation does not keep the "
-            "inconclusive-recheck branch when the served assets change after the close"
-        )
-    inconclusive = branch_body(changed, VERIFY_RECHECK_INCONCLUSIVE) or ""
-    if executable_command_count(inconclusive, ISSUE_REOPEN_COMMAND) == 0:
-        return fail(
-            f"{label}: the shared alert reconciliation does not reopen the alert when "
-            "the post-close asset recheck is inconclusive"
-        )
+    if tool_problem:
+        return fail(tool_problem)
 
-    # A pass proves only its own checkout: an older verification of the same tag can finish
+    # A pass proves only its own checkout    # A pass proves only its own checkout: an older verification of the same tag can finish
     # after a newer one has reported a failure on the same issue, and a close there takes
     # that report away. Every body and comment this workflow writes names the run that
     # wrote it, and a run id only grows, so the newest id the issue names says whether
@@ -4392,31 +3960,6 @@ def check_verify_report(label, data):
                 "the reporter takes its `success()` branch, closing an issue instead of "
                 "filing one"
             )
-    asked_at = guard.search(script)
-    if asked_at is None:
-        return fail(
-            f"{label}: the reporter never reads inputs.{REPORT_DRILL_INPUT}, so a "
-            f"drilled run files an issue opening with {REPORT_CLAIM!r}, which claims a "
-            "verification that found a broken release when none ran"
-        )
-    drilled = branch_body(script, "inputs." + REPORT_DRILL_INPUT) or ""
-    if REPORT_DRILL_HONEST not in script:
-        return fail(
-            f"{label}: the report no longer prints {REPORT_DRILL_HONEST!r}, the sentence "
-            "a drilled issue opens with, so nothing tells its reader the run was asked for"
-        )
-    if REPORT_DRILL_HONEST not in drilled:
-        return fail(
-            f"{label}: the report does not print {REPORT_DRILL_HONEST!r} inside the "
-            f"branch inputs.{REPORT_DRILL_INPUT} selects, so a drilled issue reads as a "
-            "verification that failed"
-        )
-    if REPORT_CLAIM in script and script.index(REPORT_CLAIM) < asked_at.start():
-        return fail(
-            f"{label}: the report prints {REPORT_CLAIM!r}, the wording a real failure "
-            f"uses, before it reads inputs.{REPORT_DRILL_INPUT}, so a drilled run's issue "
-            "still opens by claiming a verification failed"
-        )
     print(
         f"ok {label}: reports a failed verification in one issue naming the tag, both "
         "assets and the digest the served archive diverges at, and drills both report "

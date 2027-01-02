@@ -61,10 +61,12 @@ Pure functions (unit-testable, no I/O):
 - `result_marker(result, tag, platform, order, assets=None, run=None)` — format.
 - `parse_marker(line)` — parse one marker line.
 - `is_pass_marker(marker)`, `is_failure_marker(marker)`.
-- `latest_order(markers, result, tag, platform, served, covering_pass_order, covering_pass_run)` — latest current failure order.
+- `latest_order(markers, result, tag, platform, served, covering_pass_order,
+  covering_pass_run)` — latest current failure order.
 - `latest_matching_pass(markers, tag, platform, served)`.
 - `latest_matching_pass_run(markers, tag, platform, served)`.
-- `is_current_failure(order, assets, run, pass_order, pass_run, served)` — the `is_current` awk function.
+- `is_current_failure(order, assets, run, pass_order, pass_run, served)` — the
+  `is_current` awk function.
 - `failure_is_current(...)`, `issue_has_current_failure(...)`.
 - `transfer_alert_passes(markers, tag, served, ...)`.
 - `transfer_alert_failures(markers, target, served, linux_pass, ...)`.
@@ -163,12 +165,11 @@ CLI flags (as `publish-verification-record.py` does). The module reads/writes:
 
 1. Write module + pure functions + unit tests. No workflow change.
 2. Add side-effect functions + CLI. Add dry-run harness. Run offline.
-3. Wire into workflow behind `if: false`? Instead, add a parallel job
-   `report-python` that runs the same inputs in `continue-on-error` mode and
-   compares outputs. Keep shell job as source of truth.
-4. On a drilled run, verify outputs match. Flip the flag: Python job becomes
-   the real job, shell job removed.
-5. Delete `VERIFY_STATE` and inline shell. Update docs and runbook.
+3. Compare the Python module with the shell reporter through a parallel,
+   `continue-on-error` job on a drilled run. Keep the shell job as the source of
+   truth until the outputs match.
+4. Flip the report job to `Tools/report_job.py` and remove the comparison job.
+5. Delete `VERIFY_STATE` and the inline shell steps. Update docs and runbook.
 
 ## Risks
 
@@ -196,6 +197,6 @@ longer depends on the shell helper.
 - Final gate: one drilled run on a real published tag with
 `simulate_failure=true`, after the offline tests and dry-run pass. Ask the user
 before the drill.
-- Phase 3 shadow ordering: `report` waits on `report-python`, so the shadow reads
-the issues before the shell reporter writes them. The shadow job stays
-`continue-on-error` and read-only.
+- Phase 4 flip: `report` calls `Tools/report_job.py` for both phases. The shell
+steps and `VERIFY_STATE` are gone. The workflow checker now checks the Python
+phase and its inputs in place of the shell body.

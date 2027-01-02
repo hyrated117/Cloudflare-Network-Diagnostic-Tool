@@ -13,7 +13,7 @@ The side-effect part ports the two workflow steps as two phases: `file-failure` 
 journal, the alert issue and the downloaded release assets.
 `Tools/dry-run-report-job.py` runs both phases offline against a fake `gh` shim.
 `--shadow` runs a phase against the real GitHub reads and keeps issue writes in memory,
-so the compare job can print what Python would write without changing an issue.
+so a compare run can print what Python would write without changing an issue.
 
 Each function follows the shell and awk it replaces step for step. Marker fields are
 whitespace-separated inside an HTML comment; an order must be ASCII digits; and an older
@@ -1727,10 +1727,10 @@ class ReportJob:
 class ShadowGh:
     """A `run` wrapper that reads GitHub and keeps issue writes in memory.
 
-    Used by `--shadow` to compare the Python report job with the shell step
+    Used by `--shadow` to compare the Python report job with a real run
     without changing an issue: reads and release downloads go to the real
     `gh`, while issue writes update an in-memory overlay and are recorded in
-    `writes`. Later reads of an issue see its overlay, as the shell step sees
+    `writes`. Later reads of an issue see its overlay, as a real run sees
     its own writes.
     """
 

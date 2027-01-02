@@ -25,8 +25,6 @@ for the design.
   `format: json` output
 
 ### Installers
-- One config shape across all six installers, verified by the existing
-  `Tools/check-installers.py` / `.ps1` checks
 - Optional uninstall path and clearer `status` output in the Node CLI
 
 ### Documentation

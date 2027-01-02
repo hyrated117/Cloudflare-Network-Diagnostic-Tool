@@ -110,12 +110,13 @@ if ($node) {
             type = "stdio"
             command = $node.Source
             args = @($nodeDestination)
+            env = @{}
         }
         $clientConfig = @{
             name = "Cloudflare Diagnostic Client"
             version = $version
             description = "MCP Client configuration for Cloudflare Network Diagnostic Tool"
-            servers = @{ "cloudflare-diagnostics" = @{ command = $node.Source; args = @($nodeDestination) } }
+            servers = @{ "cloudflare-diagnostics" = @{ command = $node.Source; args = @($nodeDestination); env = @{} } }
         }
     }
     Write-Host "Node.js server files installed at $nodeDir" -ForegroundColor Green

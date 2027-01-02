@@ -2,7 +2,11 @@
 # Regression check for the PowerShell MCP installers.
 #
 # Each installer must write config files whose "command" and first "args" entry
-# point at a real, absolute script that answers a JSON-RPC session.
+# point at a real, absolute script that answers a JSON-RPC session. Both config files
+# must have the same shape as the Python check: `mcp-server.json` carries `name`,
+# `version`, `description`, `type`, `command`, `args` and `env`, and the
+# `cloudflare-diagnostics` entry in `mcp-client.json` carries `command`, `args` and
+# `env`.
 #
 # The unified installer must also refuse a Node.js older than the server's 18 floor, and
 # say so with one error. A node.exe that fails the version probe stands in for Node.js 16,
@@ -131,9 +135,40 @@ function Check-Config {
         Fail "$Label`: $ConfigPath starts with a UTF-8 byte order mark, which JSON parsers reject"
         return
     }
-    $entry = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+    $top = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+    if ($null -eq $top -or $top -isnot [pscustomobject]) {
+        Fail "$Label`: $ConfigPath must hold one JSON object"
+        return
+    }
+    $expectedTop = if ($PathKeys.Count -gt 0) {
+        @("description", "name", "servers", "version")
+    } else {
+        @("args", "command", "description", "env", "name", "type", "version")
+    }
+    $topNames = @($top.PSObject.Properties.Name | Sort-Object)
+    if (Compare-Object -ReferenceObject $expectedTop -DifferenceObject $topNames) {
+        Fail "$Label`: config fields are $($topNames -join ', '), expected $($expectedTop -join ', ')"
+        return
+    }
+    $entry = $top
     foreach ($key in $PathKeys) {
         $entry = $entry.$key
+    }
+    if ($null -eq $entry -or $entry -isnot [pscustomobject]) {
+        Fail "$Label`: config has no $($PathKeys -join '.') object"
+        return
+    }
+    if ($PathKeys.Count -gt 0) {
+        $expectedEntry = @("args", "command", "env")
+        $entryNames = @($entry.PSObject.Properties.Name | Sort-Object)
+        if (Compare-Object -ReferenceObject $expectedEntry -DifferenceObject $entryNames) {
+            Fail "$Label`: server entry fields are $($entryNames -join ', '), expected $($expectedEntry -join ', ')"
+            return
+        }
+    }
+    if ($null -eq $entry.env -or $entry.env -isnot [pscustomobject]) {
+        Fail "$Label`: env must be an object"
+        return
     }
 
     $launcher = $entry.command

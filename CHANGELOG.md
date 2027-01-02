@@ -75,6 +75,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   Bidi-L and assigned code points, as Python's tables do. A lone-surrogate hostname is
   refused with `domain is not a valid hostname` instead of being sent to the resolver.
 
+### Changed
+- All six installers (`cli.js`, `install-mcp-server.py`, `install-mcp-server.ps1`,
+  `install-mcp-server.sh`, `install-mcp-unified.ps1` and `install-mcp-unified.sh`) now
+  write the same config shape: `mcp-server.json` carries `name`, `version`,
+  `description`, `type`, `command`, `args` and `env`, and the `cloudflare-diagnostics`
+  entry in `mcp-client.json` carries `command`, `args` and `env`.
+  `Tools/check-installers.py` and `Tools/check-installers.ps1` fail on missing or extra
+  fields and compare `env` between the two config files.
+
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
   v4.39.7, so both steps stay on one commit. v4.39.7 carries the fix for

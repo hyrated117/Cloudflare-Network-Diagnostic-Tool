@@ -260,15 +260,15 @@ class PythonCommandValidation(unittest.TestCase):
                 command.chmod(0o755)
             script = write_server(home, "server/index.py")
             write_configs(home, str(command), [str(script)])
+            probe = run([str(command)], home)
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            self.assertEqual(probe.stdout.strip(), "PYTHON 3 7")
             completed = python_status(home)
-            self.assertNotEqual(
-                completed.returncode,
-                0,
-                completed.stdout + completed.stderr,
-            )
+            output = completed.stdout + completed.stderr
+            self.assertEqual(completed.returncode, 1, output)
             self.assertIn(
-                "does not run Python 3.8+",
-                completed.stdout + completed.stderr,
+                "The configured command does not run Python 3.8+; run install again",
+                output,
             )
 
     def test_missing_or_non_python_command_is_rejected(self):

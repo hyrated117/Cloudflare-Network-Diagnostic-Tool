@@ -932,6 +932,7 @@ class Main(unittest.TestCase):
         code, output = self.run_main(fake)
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL: the tag ruleset lists no bypass actor", output)
+        self.assertEqual(output.count("lists no bypass actor"), 1, output)
         self.assertNotIn("note:", output)
 
 

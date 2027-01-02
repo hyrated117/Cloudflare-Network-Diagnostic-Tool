@@ -192,6 +192,31 @@ curl "http://localhost:8787/__scheduled?cron=*/15+*+*+*+*"
 npx wrangler tail
 ```
 
+## Workers Builds checks
+
+Three checks named `Workers Builds: main-health-dispatch`,
+`Workers Builds: cloudflare-network-diagnostic-tool` and
+`Workers Builds: cloudflarediagnostictool-v1` fail on most commits. All three are
+Cloudflare Git builds that run from the repository root. There is no Wrangler config at
+the root: the only config in this repository is `infra/main-health-dispatch/wrangler.toml`.
+The repository also holds no Worker code for `cloudflare-network-diagnostic-tool` or
+`cloudflarediagnostictool-v1`. So none of the builds has anything to deploy, and the
+dispatcher does not need a Git build: it deploys from this directory with
+`npx wrangler deploy`.
+
+To stop the three checks, disconnect all three builds in the Cloudflare account
+`28812e930e353da2e817e82da88582f1`:
+
+1. Open
+   <https://dash.cloudflare.com/28812e930e353da2e817e82da88582f1/workers-and-pages>.
+2. Open the Worker `main-health-dispatch`, then **Settings**, then **Builds**.
+3. In the **Git Repository** card, select **Disconnect**.
+4. Repeat steps 2 and 3 for the Worker `cloudflare-network-diagnostic-tool`.
+5. Repeat steps 2 and 3 for the Worker `cloudflarediagnostictool-v1`.
+
+Disconnecting does not delete a Worker or its deployments. Do not select **Delete**.
+The long runbook is `docs/Workers-Builds.md`.
+
 ## Repair checklist
 
 When the dispatcher stops, repair it in this order:

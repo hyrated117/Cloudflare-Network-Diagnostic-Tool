@@ -5,14 +5,16 @@ The live read is exercised by `.github/workflows/ruleset-audit.yml`; this file p
 that run would mean, so a rule cannot stop firing (and a sound ruleset cannot start
 failing) without a `Validate` run saying so:
 
-- the shipped shape — every check `main` pins, the seven from `REQUIRED_CONTEXTS` and the
-  pin review named by `REVIEW_CHECK`, plus the Copilot review rule the same ruleset
-  carries — passes, whatever order the API lists the contexts in;
+- the shipped shape — every check `main` pins, the seven from `REQUIRED_CONTEXTS`, the
+  pin review named by `REVIEW_CHECK` and qlty's `QLTY_CHECK` commit status, plus the
+  Copilot review rule the same ruleset carries — passes, whatever order the API lists the
+  contexts in;
 - a context the ruleset drops fails, naming it, because that check stops blocking merges;
-- a required context the ruleset does not pin to app `15368` fails, naming the context
-  and the id it needs, because a run any app posts under that name would satisfy it; one
-  pinned to another app fails too, and a context pinned once and listed twice passes,
-  since the pinned entry is what blocks the merge;
+- a required context the ruleset does not pin to its own app (`15368` for GitHub Actions
+  and `890766` for qlty) fails, naming the context and the id it needs, because a run any
+  app posts under that name would satisfy it; one pinned to another app fails too, and a
+  context pinned once and listed twice passes, since the pinned entry is what blocks the
+  merge;
 - a ruleset without a `pull_request` rule fails, because that absence reopens direct
   pushes, where the pin review and the required checks never run; a rule that is present
   passes whatever its approval settings, since those only add gates;

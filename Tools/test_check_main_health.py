@@ -6,8 +6,9 @@ that run would mean, so a rule cannot stop firing — or a green tip start faili
 a `Validate` run saying so:
 
 - the contexts judged are the ones this repository pins, read from
-  `Tools/check-ruleset.py` rather than copied: the seven `REQUIRED_CONTEXTS` and the pin
-  review `REVIEW_CHECK`, eight in all, so the audit cannot drift onto a list of its own;
+  `Tools/check-ruleset.py` rather than copied: the seven `REQUIRED_CONTEXTS`, the pin
+  review `REVIEW_CHECK` and qlty's `QLTY_CHECK`, nine in all, so the audit cannot drift
+  onto a list of its own;
 - a required context that concluded `failure`, `cancelled`, `timed_out`,
   `action_required`, `startup_failure` or `stale` is red and named with the run that
   reported it, and so is a completed conclusion the file has never seen, because an
@@ -76,10 +77,11 @@ a `Validate` run saying so:
   report writes neither, and GitHub's ten-per-level cap is what stops a wider streak;
 - the newest run of a name decides, so a re-run that went green is not held against a
   failure it replaced — and a re-run that went red is not hidden by the success before
-  it — but only a run the `github-actions` app reported is the gate: a newer run another
-  app posts under a required name decides nothing in either direction, a context whose
-  only run came from another app is missing, and the finding names that app, so a wrong
-  slug assumption reads as the app it refused rather than as a check nobody reports;
+  it — but only a run the context's own app reported is the gate (`github-actions` for
+  Actions checks and `qltysh[bot]` for qlty's commit status): a newer run another app
+  posts under a required name decides nothing in either direction, a context whose only
+  run came from another app is missing, and the finding names that app, so a wrong slug
+  assumption reads as the app it refused rather than as a check nobody reports;
 - a read that fails fails the audit with the reason instead of a traceback, a refusal
   names the permissions the read needs, a rate-limited 403 is not reported as a missing
   permission, a shed 503 is asked again and a body that does not parse is not;

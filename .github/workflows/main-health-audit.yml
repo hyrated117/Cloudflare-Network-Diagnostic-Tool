@@ -9,9 +9,10 @@ run-name: "Main health${{ inputs.dispatched_by == 'main-health-dispatch' && inpu
 # the checks `main` pins; this asks whether the tip of `main` currently passes them.
 #
 # `Tools/check-main-health.py` reads the tip's check runs and judges them against the same
-# list the ruleset audit compares the ruleset with — `REQUIRED_CONTEXTS` plus the pin
-# review — so a required context that is red on `main` fails this run. It also reads the
-# newest five commits' check runs and names a non-required check that concluded red on every
+# list the ruleset audit compares the ruleset with — `REQUIRED_CONTEXTS`, the pin review
+# and qlty's `qlty check` — so a required context that is red on `main` fails this run. It
+# also reads the newest five commits' check runs and names a non-required check that
+# concluded red on every
 # one of them that ran it — the two `Workers Builds` runs do — in the log and the step
 # summary without failing the run, since a check nothing requires cannot gate a merge. So
 # does one the tip

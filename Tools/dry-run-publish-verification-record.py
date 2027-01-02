@@ -11,6 +11,7 @@ Exit 0 on success; non-zero on any phase failure.
 """
 
 import hashlib
+import importlib.util
 import json
 import pathlib
 import sys
@@ -18,8 +19,6 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-
-import importlib.util
 
 spec = importlib.util.spec_from_file_location(
     "publish_verification_record", HERE / "publish-verification-record.py"

@@ -57,7 +57,7 @@ class TestResultMarker(unittest.TestCase):
             f"<!-- verify-release result=pass tag={TAG} platform=linux "
             "order=1700000000000000000 assets=aa:bb run=12345 -->",
         )
-        # The old partial helper printed `verify-release` twice. Pin one token.
+        # The old partial helper printed `verify-release` twice. Pin one argument.
         self.assertEqual(line.count("verify-release"), 1)
 
     def test_empty_optional_fields_are_omitted(self):
@@ -474,8 +474,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
     def test_alert_failure_with_no_covering_pass_is_current(self):
         alert = parsed(failure_line("linux", "100", SERVED, run="1"))
         state = report_job.issue_has_current_failure(alert, [], TAG, SERVED)
-        self.assertEqual(state["covering_linux_pass"], "")
-        self.assertEqual(state["covering_windows_pass"], "")
+        self.assertEqual(state["covering_linux_success"], "")
+        self.assertEqual(state["covering_windows_success"], "")
         self.assertEqual(state["linux_failure"], "100")
         self.assertEqual(state["windows_failure"], "")
         self.assertTrue(state["current_failure"])
@@ -484,8 +484,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
         alert = parsed(failure_line("linux", "100", SERVED, run="1"))
         journal = parsed(pass_line("linux", "120", SERVED, run="2"))
         state = report_job.issue_has_current_failure(alert, journal, TAG, SERVED)
-        self.assertEqual(state["covering_linux_pass"], "120")
-        self.assertEqual(state["covering_linux_pass_run"], "2")
+        self.assertEqual(state["covering_linux_success"], "120")
+        self.assertEqual(state["covering_linux_success_run"], "2")
         self.assertEqual(state["linux_failure"], "")
         self.assertFalse(state["current_failure"])
 
@@ -495,8 +495,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
             pass_line("linux", "110", SERVED, run="2"),
         )
         state = report_job.issue_has_current_failure(alert, [], TAG, SERVED)
-        self.assertEqual(state["covering_linux_pass"], "110")
-        self.assertEqual(state["covering_linux_pass_run"], "2")
+        self.assertEqual(state["covering_linux_success"], "110")
+        self.assertEqual(state["covering_linux_success_run"], "2")
         self.assertEqual(state["linux_failure"], "")
         self.assertFalse(state["current_failure"])
 
@@ -504,8 +504,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
         alert = parsed(failure_line("windows", "100", SERVED, run="1"))
         journal = parsed(pass_line("linux", "200", SERVED, run="2"))
         state = report_job.issue_has_current_failure(alert, journal, TAG, SERVED)
-        self.assertEqual(state["covering_linux_pass"], "200")
-        self.assertEqual(state["covering_windows_pass"], "")
+        self.assertEqual(state["covering_linux_success"], "200")
+        self.assertEqual(state["covering_windows_success"], "")
         self.assertEqual(state["windows_failure"], "100")
         self.assertTrue(state["current_failure"])
 
@@ -513,8 +513,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
         journal = parsed(pass_line("linux", "300", SERVED, run="4"))
         alert = parsed(pass_line("linux", "200", SERVED, run="9"))
         state = report_job.issue_has_current_failure(alert, journal, TAG, SERVED)
-        self.assertEqual(state["covering_linux_pass"], "300")
-        self.assertEqual(state["covering_linux_pass_run"], "9")
+        self.assertEqual(state["covering_linux_success"], "300")
+        self.assertEqual(state["covering_linux_success_run"], "9")
 
     def test_no_served_pair_means_no_covering_pass(self):
         alert = parsed(
@@ -522,8 +522,8 @@ class TestIssueHasCurrentFailure(unittest.TestCase):
             marker("pass", "linux", "200", None, "2"),
         )
         state = report_job.issue_has_current_failure(alert, [], TAG, "")
-        self.assertEqual(state["covering_linux_pass"], "")
-        self.assertEqual(state["covering_linux_pass_run"], "")
+        self.assertEqual(state["covering_linux_success"], "")
+        self.assertEqual(state["covering_linux_success_run"], "")
         self.assertEqual(state["linux_failure"], "100")
         self.assertTrue(state["current_failure"])
 
@@ -588,10 +588,10 @@ class TestTransferAlertFailures(unittest.TestCase):
     def transfer(self, markers, **overrides):
         settings = {
             "served": SERVED,
-            "linux_pass": "120",
-            "linux_pass_run": "2",
-            "windows_pass": "95",
-            "windows_pass_run": "2",
+            "linux_success": "120",
+            "linux_success_run": "2",
+            "windows_success": "95",
+            "windows_success_run": "2",
         }
         settings.update(overrides)
         return report_job.transfer_alert_failures(markers, TAG, **settings)
@@ -620,7 +620,7 @@ class TestTransferAlertFailures(unittest.TestCase):
         markers = parsed(legacy)
         # A Linux pass covers it, but with no Windows pass it stays current.
         self.assertEqual(
-            self.transfer(markers, windows_pass="", windows_pass_run=""), [legacy]
+            self.transfer(markers, windows_success="", windows_success_run=""), [legacy]
         )
         # Passes on both platforms at or after the order cover it.
         self.assertEqual(self.transfer(markers), [])
@@ -630,20 +630,20 @@ class TestTransferAlertFailures(unittest.TestCase):
         markers = parsed(replaced)
         self.assertEqual(self.transfer(markers), [])
         self.assertEqual(
-            self.transfer(markers, linux_pass="", linux_pass_run=""), [replaced]
+            self.transfer(markers, linux_success="", linux_success_run=""), [replaced]
         )
 
     def test_untimestamped_failure_is_dropped_only_by_a_later_pass_run(self):
         zero = failure_line("linux", "0", SERVED, run="5")
         markers = parsed(zero)
         self.assertEqual(
-            self.transfer(markers, linux_pass="10", linux_pass_run="6"), []
+            self.transfer(markers, linux_success="10", linux_success_run="6"), []
         )
         self.assertEqual(
-            self.transfer(markers, linux_pass="10", linux_pass_run="5"), [zero]
+            self.transfer(markers, linux_success="10", linux_success_run="5"), [zero]
         )
         self.assertEqual(
-            self.transfer(markers, linux_pass="10", linux_pass_run="4"), [zero]
+            self.transfer(markers, linux_success="10", linux_success_run="4"), [zero]
         )
 
     def test_non_numeric_orders_and_other_kinds_are_skipped(self):

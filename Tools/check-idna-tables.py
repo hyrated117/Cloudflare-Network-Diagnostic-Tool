@@ -40,6 +40,7 @@ import stringprep
 import subprocess
 import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -283,9 +284,6 @@ def mapping_source(text):
     if end < 0:
         raise ValueError(f"server/index.js has no `{MAPPING_END}` declaration")
     return text[start:end]
-
-
-from functools import lru_cache
 
 
 @lru_cache(maxsize=None)

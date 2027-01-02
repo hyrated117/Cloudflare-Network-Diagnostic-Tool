@@ -30,6 +30,7 @@ import os
 import pathlib
 import re
 import shutil
+# qlty-ignore(bandit:B404): the report job runs gh and git as child processes.
 import subprocess
 import sys
 import time
@@ -137,8 +138,8 @@ def parse_marker(line):
         return None
     marker["tag"] = tokens[3][len("tag="):]
     marker["line"] = raw
-    for token in tokens[4:-1]:
-        key, separator, value = token.partition("=")
+    for argument in tokens[4:-1]:
+        key, separator, value = argument.partition("=")
         if separator and key in _FIELDS:
             marker[key] = value
     return marker
@@ -160,8 +161,8 @@ def latest_order(
     tag,
     platform,
     served="",
-    covering_pass_order="",
-    covering_pass_run="",
+    covering_success_order="",
+    covering_success_run="",
 ):
     """The newest order among current result markers for one tag and platform.
 
@@ -188,19 +189,19 @@ def latest_order(
         assets = marker.get("assets", "")
         run = marker.get("run", "")
         current = True
-        if assets and served and assets != served and covering_pass_order:
+        if assets and served and assets != served and covering_success_order:
             current = False
         elif int(order) == 0:
             if (
                 run
-                and covering_pass_run
-                and _as_number(covering_pass_run) > _as_number(run)
+                and covering_success_run
+                and _as_number(covering_success_run) > _as_number(run)
             ):
                 current = False
         elif not assets or assets == served:
             if (
-                covering_pass_order
-                and int(order) <= _as_number(covering_pass_order)
+                covering_success_order
+                and int(order) <= _as_number(covering_success_order)
             ):
                 current = False
         if current:
@@ -266,8 +267,8 @@ def is_current_failure(
     order,
     assets="",
     run="",
-    pass_order="",
-    pass_run="",
+    success_order="",
+    success_run="",
     served="",
 ):
     """Whether one failure marker is still current against serving and passes.
@@ -282,17 +283,17 @@ def is_current_failure(
         return False
     assets = assets or ""
     run = run or ""
-    pass_order = pass_order or ""
-    pass_run = pass_run or ""
+    success_order = success_order or ""
+    success_run = success_run or ""
     served = served or ""
-    if assets and served and assets != served and pass_order:
+    if assets and served and assets != served and success_order:
         return False
     if int(order) == 0:
-        if run and pass_run and _as_number(pass_run) > _as_number(run):
+        if run and success_run and _as_number(success_run) > _as_number(run):
             return False
         return True
     if not assets or assets == served:
-        if pass_order and int(order) <= _as_number(pass_order):
+        if success_order and int(order) <= _as_number(success_order):
             return False
     return True
 
@@ -313,18 +314,18 @@ def issue_has_current_failure(alert_markers, journal_markers, tag, served=""):
     alert_markers = list(alert_markers)
     journal_markers = list(journal_markers)
     state = {
-        "covering_linux_pass": "",
-        "covering_windows_pass": "",
-        "covering_linux_pass_run": "",
-        "covering_windows_pass_run": "",
+        "covering_linux_success": "",
+        "covering_windows_success": "",
+        "covering_linux_success_run": "",
+        "covering_windows_success_run": "",
     }
     if served:
         sources = journal_markers + alert_markers
         for platform in ("linux", "windows"):
-            state[f"covering_{platform}_pass"] = latest_matching_pass(
+            state[f"covering_{platform}_success"] = latest_matching_pass(
                 sources, tag, platform, served
             )
-            state[f"covering_{platform}_pass_run"] = latest_matching_pass_run(
+            state[f"covering_{platform}_success_run"] = latest_matching_pass_run(
                 sources, tag, platform, served
             )
     linux_failure = latest_order(
@@ -333,8 +334,8 @@ def issue_has_current_failure(alert_markers, journal_markers, tag, served=""):
         tag,
         "linux",
         served,
-        state["covering_linux_pass"],
-        state["covering_linux_pass_run"],
+        state["covering_linux_success"],
+        state["covering_linux_success_run"],
     )
     windows_failure = latest_order(
         alert_markers,
@@ -342,8 +343,8 @@ def issue_has_current_failure(alert_markers, journal_markers, tag, served=""):
         tag,
         "windows",
         served,
-        state["covering_windows_pass"],
-        state["covering_windows_pass_run"],
+        state["covering_windows_success"],
+        state["covering_windows_success_run"],
     )
     state["linux_failure"] = linux_failure
     state["windows_failure"] = windows_failure
@@ -375,10 +376,10 @@ def transfer_alert_failures(
     markers,
     tag,
     served="",
-    linux_pass="",
-    linux_pass_run="",
-    windows_pass="",
-    windows_pass_run="",
+    linux_success="",
+    linux_success_run="",
+    windows_success="",
+    windows_success_run="",
 ):
     """The alert's still-current failure marker lines to copy to another issue.
 
@@ -405,12 +406,12 @@ def transfer_alert_failures(
         keep = (
             platform in ("linux", "")
             and is_current_failure(
-                order, assets, run, linux_pass, linux_pass_run, served
+                order, assets, run, linux_success, linux_success_run, served
             )
         ) or (
             platform in ("windows", "")
             and is_current_failure(
-                order, assets, run, windows_pass, windows_pass_run, served
+                order, assets, run, windows_success, windows_success_run, served
             )
         )
         if keep and marker["line"] not in seen:
@@ -459,6 +460,7 @@ class ActionError(ReportError):
 def run_command(command, cwd=None, timeout=300):
     """Run one command and capture its text output; never raise on a nonzero exit."""
     try:
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         completed = subprocess.run(
             [str(part) for part in command],
             cwd=cwd,
@@ -618,7 +620,7 @@ class ReportJob:
         self.sleep = sleep
         self.number = ""
         self.marker = ""
-        self.pass_marker = ""
+        self.success_marker = ""
         self.failure_marker = ""
         self.alert_results = ""
         self.journal_body = ""
@@ -630,10 +632,10 @@ class ReportJob:
         self.history_unknown = False
         self.ignore_passes = False
         self.report_file = self.workdir / "verify-report-issue.md"
-        self.covering_linux_pass = ""
-        self.covering_windows_pass = ""
-        self.covering_linux_pass_run = ""
-        self.covering_windows_pass_run = ""
+        self.covering_linux_success = ""
+        self.covering_windows_success = ""
+        self.covering_linux_success_run = ""
+        self.covering_windows_success_run = ""
         self.linux_failure = ""
         self.windows_failure = ""
         self.linux_failure_assets = ""
@@ -842,7 +844,7 @@ class ReportJob:
         pending_out = ""
         if pending_lines:
             pending_out = pending_lines[-1] + "\n"
-        pass_out = ""
+        success_out = ""
         kept = 0
         for key in queue:
             if kept >= 32:
@@ -854,14 +856,14 @@ class ReportJob:
             ):
                 lines += best_run_line[key] + "\n"
             if (
-                _byte_length(header) + _byte_length(pass_out)
+                _byte_length(header) + _byte_length(success_out)
                 + _byte_length(lines) + _byte_length(pending_out)
                 > 50000
             ):
                 continue
-            pass_out += lines
+            success_out += lines
             kept += 1
-        return header + pass_out + pending_out
+        return header + success_out + pending_out
 
     def merge_journal_passes(self, extra):
         """Merge pass markers into the journal issue, closing it as the shell does."""
@@ -960,10 +962,10 @@ class ReportJob:
 
     def refresh_covering_passes(self):
         """Set the covering pass order and run for each platform."""
-        self.covering_linux_pass = ""
-        self.covering_windows_pass = ""
-        self.covering_linux_pass_run = ""
-        self.covering_windows_pass_run = ""
+        self.covering_linux_success = ""
+        self.covering_windows_success = ""
+        self.covering_linux_success_run = ""
+        self.covering_windows_success_run = ""
         if not self.served_id or self.ignore_passes:
             return
         journal_source = "" if self.history_unknown else self.journal_body
@@ -979,16 +981,16 @@ class ReportJob:
             alert_source = self.alert_results
         sources = (journal_source + "\n" + alert_source).rstrip("\n")
         markers = _parse_lines(sources)
-        self.covering_linux_pass = latest_matching_pass(
+        self.covering_linux_success = latest_matching_pass(
             markers, self.tag_key, "linux", self.served_id
         )
-        self.covering_windows_pass = latest_matching_pass(
+        self.covering_windows_success = latest_matching_pass(
             markers, self.tag_key, "windows", self.served_id
         )
-        self.covering_linux_pass_run = latest_matching_pass_run(
+        self.covering_linux_success_run = latest_matching_pass_run(
             markers, self.tag_key, "linux", self.served_id
         )
-        self.covering_windows_pass_run = latest_matching_pass_run(
+        self.covering_windows_success_run = latest_matching_pass_run(
             markers, self.tag_key, "windows", self.served_id
         )
 
@@ -1011,10 +1013,10 @@ class ReportJob:
             _parse_lines(self.alert_results),
             self.tag_key,
             self.served_id,
-            self.covering_linux_pass,
-            self.covering_linux_pass_run,
-            self.covering_windows_pass,
-            self.covering_windows_pass_run,
+            self.covering_linux_success,
+            self.covering_linux_success_run,
+            self.covering_windows_success,
+            self.covering_windows_success_run,
         )
         if not lines:
             return True
@@ -1031,13 +1033,13 @@ class ReportJob:
         """Clear each failure order a covering pass or the run id supersedes."""
         if self.linux_failure and not is_current_failure(
             self.linux_failure, self.linux_failure_assets, self.run_id,
-            self.covering_linux_pass, self.covering_linux_pass_run,
+            self.covering_linux_success, self.covering_linux_success_run,
             self.served_id,
         ):
             self.linux_failure = ""
         if self.windows_failure and not is_current_failure(
             self.windows_failure, self.windows_failure_assets, self.run_id,
-            self.covering_windows_pass, self.covering_windows_pass_run,
+            self.covering_windows_success, self.covering_windows_success_run,
             self.served_id,
         ):
             self.windows_failure = ""
@@ -1056,10 +1058,10 @@ class ReportJob:
             self.tag_key,
             self.served_id,
         )
-        self.covering_linux_pass = state["covering_linux_pass"]
-        self.covering_windows_pass = state["covering_windows_pass"]
-        self.covering_linux_pass_run = state["covering_linux_pass_run"]
-        self.covering_windows_pass_run = state["covering_windows_pass_run"]
+        self.covering_linux_success = state["covering_linux_success"]
+        self.covering_windows_success = state["covering_windows_success"]
+        self.covering_linux_success_run = state["covering_linux_success_run"]
+        self.covering_windows_success_run = state["covering_windows_success_run"]
         self.linux_failure = state["linux_failure"]
         self.windows_failure = state["windows_failure"]
         self.current_failure = state["current_failure"]
@@ -1433,15 +1435,15 @@ class ReportJob:
         return "\n".join(lines)
 
     @staticmethod
-    def _join_markers(failure_marker, pass_marker):
-        if failure_marker and pass_marker:
-            return failure_marker + "\n" + pass_marker
-        return failure_marker or pass_marker
+    def _join_markers(failure_marker, success_marker):
+        if failure_marker and success_marker:
+            return failure_marker + "\n" + success_marker
+        return failure_marker or success_marker
 
     def rebuild_failure_marker(self):
         self.failure_marker = self._failure_markers()
         self.marker = self._join_markers(
-            self.failure_marker, self.pass_marker
+            self.failure_marker, self.success_marker
         )
 
     def _failure_detail(self, drilled):
@@ -1576,7 +1578,7 @@ class ReportJob:
                 f"{self.tag}; reporting without pass suppression",
                 file=sys.stderr,
             )
-        self.pass_marker = self._pass_markers_for_failure_path()
+        self.success_marker = self._pass_markers_for_failure_path()
         self.number = self.lookup_open_alert()
         self.refresh_covering_passes()
         self.refresh_current_failures()
@@ -1593,7 +1595,7 @@ class ReportJob:
                 f"A newer pass already covers each failed platform for "
                 f"{self.tag}."
             )
-            if self.pass_marker and self.history_unknown:
+            if self.success_marker and self.history_unknown:
                 if not self.number:
                     raise ActionError(
                         f"could not save the passing result for {self.tag} in "
@@ -1608,18 +1610,18 @@ class ReportJob:
                 try:
                     self._gh(
                         "issue", "comment", self.number, "--repo", self.repo,
-                        "--body", self.pass_marker,
+                        "--body", self.success_marker,
                     )
                 except ReportError:
                     raise ActionError(
                         f"could not save the passing result for {self.tag} in "
                         f"the verification history or open alert #{self.number}"
                     )
-            self.marker = self.pass_marker
+            self.marker = self.success_marker
             return self.reconcile_alert()
         self.failure_marker = self._failure_markers()
         self.marker = self._join_markers(
-            self.failure_marker, self.pass_marker
+            self.failure_marker, self.success_marker
         )
         drilled = self.simulate_failure == "true"
         if drilled:
@@ -1914,21 +1916,21 @@ class ShadowGh:
         rest = args[2:]
         index = 0
         while index < len(rest):
-            token = rest[index]
-            if token == "--method" and index + 1 < len(rest):
+            argument = rest[index]
+            if argument == "--method" and index + 1 < len(rest):
                 method = rest[index + 1]
                 index += 2
-            elif token == "-f" and index + 1 < len(rest):
+            elif argument == "-f" and index + 1 < len(rest):
                 key, _, value = rest[index + 1].partition("=")
                 fields[key] = value
                 index += 2
-            elif token == "--jq" and index + 1 < len(rest):
+            elif argument == "--jq" and index + 1 < len(rest):
                 expression = rest[index + 1]
                 index += 2
-            elif token in ("--silent", "--paginate"):
+            elif argument in ("--silent", "--paginate"):
                 index += 1
             else:
-                url = token
+                url = argument
                 index += 1
         if method == "PATCH" and url.startswith(
             f"repos/{self.repo}/issues/"

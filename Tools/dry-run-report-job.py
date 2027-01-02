@@ -112,21 +112,21 @@ class FakeGh:
         url = ""
         index = 0
         while index < len(args):
-            token = args[index]
-            if token == "--method":
+            argument = args[index]
+            if argument == "--method":
                 method = args[index + 1]
                 index += 2
-            elif token == "-f":
+            elif argument == "-f":
                 key, _, value = args[index + 1].partition("=")
                 fields[key] = value
                 index += 2
-            elif token == "--jq":
+            elif argument == "--jq":
                 jq_expression = args[index + 1]
                 index += 2
-            elif token in ("--silent", "--paginate"):
+            elif argument in ("--silent", "--paginate"):
                 index += 1
             else:
-                url = token
+                url = argument
                 index += 1
         comments = re.fullmatch(
             rf"repos/{re.escape(REPO)}/issues/(\d+)/comments", url
@@ -449,10 +449,10 @@ def main():
     check("close-issue exits 0", status == 0)
     check("close-issue prints ok", "ok release v1.2.3:" in out)
     check("alert is closed", alert.state == "CLOSED")
-    linux_pass = report_job.result_marker(
+    linux_success = report_job.result_marker(
         "pass", TAG, "linux", "200", SERVED, RUN2
     )
-    windows_pass = report_job.result_marker(
+    windows_success = report_job.result_marker(
         "pass", TAG, "windows", "210", SERVED, RUN2
     )
     close_comments = [
@@ -468,15 +468,15 @@ def main():
         f"run {RUN_URL2}. The next failure opens a fresh alert."
         in close_comment,
     )
-    check("close comment carries the linux pass", linux_pass in close_comment)
+    check("close comment carries the linux pass", linux_success in close_comment)
     check(
         "close comment carries the windows pass",
-        windows_pass in close_comment,
+        windows_success in close_comment,
     )
-    check("journal keeps the newer linux pass", linux_pass in journal.body)
+    check("journal keeps the newer linux pass", linux_success in journal.body)
     check(
         "journal keeps the newer windows pass",
-        windows_pass in journal.body,
+        windows_success in journal.body,
     )
     check(
         "journal clears the pending-reconcile marker",

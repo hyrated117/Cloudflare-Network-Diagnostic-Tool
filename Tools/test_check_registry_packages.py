@@ -69,6 +69,13 @@ class Parsing(unittest.TestCase):
     def test_a_missing_audit_log_has_no_tags(self):
         self.assertEqual([], registry.tags_from_log(HERE / "does-not-exist.log"))
 
+    def test_tags_before_package_publishing_are_skipped(self):
+        self.assertTrue(registry.predates_registry_packages("v1.0.1"))
+        self.assertTrue(registry.predates_registry_packages("v1.0.2"))
+        self.assertFalse(registry.predates_registry_packages("v1.1.0"))
+        self.assertFalse(registry.predates_registry_packages("v2.0.0"))
+        self.assertFalse(registry.predates_registry_packages("not-a-tag"))
+
 
 class Availability(unittest.TestCase):
     def test_a_missing_version_is_retried_then_accepted(self):
@@ -333,6 +340,34 @@ class Main(unittest.TestCase):
 
         self.assertEqual(0, status)
         self.assertIn("no verified release tag to check", out)
+
+    def test_a_tag_before_package_publishing_is_skipped(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(registry, "check_tag") as check:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = registry.main(["--tag", "v1.0.2"])
+
+        self.assertEqual(0, status, err.getvalue())
+        self.assertFalse(check.called)
+        self.assertIn("predates npm and PyPI packages", out.getvalue())
+
+    def test_an_audit_log_skips_old_tags_and_checks_newer_ones(self):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory) / "audit.log"
+            log.write_text(
+                "ok release v1.0.2: verified\n"
+                "ok release v1.1.0: verified\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(registry, "check_tag", return_value=[]) as check:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    status = registry.main(["--audit-log", str(log)])
+
+        self.assertEqual(0, status, err.getvalue())
+        check.assert_called_once()
+        self.assertEqual("v1.1.0", check.call_args.args[0])
+        self.assertIn("predates npm and PyPI packages", out.getvalue())
 
 
 if __name__ == "__main__":

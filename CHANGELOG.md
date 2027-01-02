@@ -38,6 +38,15 @@ entries have been removed. The first version in this repository is `1.0.0`.
   long labels and prohibited characters are compared on both servers.
 
 ### Fixed
+- `verify-release-macos.yml` now sets `TMPDIR` to `runner.temp`, a real path under
+  `/Users/runner`, for the installer check. macOS's default temp path passes through the
+  `/var` to `/private/var` symlink, and releases v1.0.1 and v1.0.2 compare
+  `import.meta.url` with `argv[1]` without resolving symlinks, so their Node CLI server
+  exited before answering the MCP handshake. Their own tag's checker still runs
+  unchanged, against a path shaped like a user's home directory.
+- `Tools/check-registry-packages.py` skips releases older than v1.1.0 with a note.
+  npm and PyPI publishing started in v1.1.0, and v1.0.1 and v1.0.2 only shipped GitHub
+  assets, so the audit no longer reports their registry packages as missing.
 - The Python and Node installer `status` checks now accept both the flat server layout
   and the unified `server/python/` and `server/node/` layout. The Node CLI rejects a
   config whose command is missing or whose args do not point at an installed server

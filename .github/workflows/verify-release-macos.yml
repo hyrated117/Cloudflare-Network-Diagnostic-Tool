@@ -95,6 +95,14 @@ jobs:
       # present, then checks each generated server and client config for a launchable
       # server and the initialize handshake. This is where macOS path, permission and
       # shell problems show up that Linux and Windows runners never see.
+      #
+      # The temp folder is runner.temp, a real path under /Users/runner. macOS's usual
+      # TMPDIR passes through the /var to /private/var symlink, and old releases v1.0.1
+      # and v1.0.2 compare import.meta.url with argv[1] without resolving symlinks, so
+      # their Node CLI server exits before answering. Their own check still runs
+      # unchanged, against paths shaped like the ones users have.
       - name: Handshake the packaged POSIX installers
         shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: python3 Tools/check-installers.py --installers-root dist/pack

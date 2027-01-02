@@ -15,7 +15,9 @@ instead. This checks the packages `release.yml` publishes for a tag:
 
 The workflow runs it on the releases the audit just read from the log
 (`--audit-log`), or on one tag with `--tag`. Tags are the verifier's `vMAJOR.MINOR.PATCH`
-form; the registry version is the tag without its `v`.
+form; the registry version is the tag without its `v`. npm and PyPI publishing started
+in v1.1.0, so older tags are skipped with a note: their release workflow only published
+GitHub assets.
 
     python Tools/check-registry-packages.py --audit-log verify-release-audit.log
     python Tools/check-registry-packages.py --tag v1.1.0
@@ -38,6 +40,8 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TAG_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+)$")
+# The first release whose release.yml publishes npm and PyPI packages.
+FIRST_REGISTRY_RELEASE = (1, 1, 0)
 NPM_API = "https://registry.npmjs.org/{name}/{version}"
 PYPI_API = "https://pypi.org/pypi/{name}/{version}/json"
 REQUEST_TIMEOUT = 30
@@ -342,6 +346,15 @@ def check_tag(tag, workdir, fetch=fetch_json, run=run_command, handshake=handsha
     return failures
 
 
+def predates_registry_packages(tag):
+    """Whether a valid release tag predates npm and PyPI package publishing."""
+    match = TAG_PATTERN.match(tag or "")
+    if not match:
+        return False
+    version = tuple(int(part) for part in match.group(1).split("."))
+    return version < FIRST_REGISTRY_RELEASE
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -374,8 +387,13 @@ def main(argv=None):
     if not tags:
         print("note: no verified release tag to check on npm or PyPI")
         return 0
+    checked = 0
     failed = 0
     for tag in tags:
+        if predates_registry_packages(tag):
+            print(f"note: release {tag} predates npm and PyPI packages; skipped")
+            continue
+        checked += 1
         with tempfile.TemporaryDirectory(prefix="registry-check-") as workdir_name:
             failures = check_tag(
                 tag,
@@ -396,11 +414,14 @@ def main(argv=None):
             )
     if failed:
         print(
-            f"ERROR: {failed} of {len(tags)} release(s) have a missing or broken npm/PyPI package",
+            f"ERROR: {failed} of {checked} release(s) have a missing or broken npm/PyPI package",
             file=sys.stderr,
         )
         return 1
-    print(f"ok {len(tags)} release(s): npm and PyPI packages install cleanly and handshake")
+    if not checked:
+        print("note: no release with npm and PyPI packages to check")
+        return 0
+    print(f"ok {checked} release(s): npm and PyPI packages install cleanly and handshake")
     return 0
 
 

@@ -133,10 +133,10 @@ workflow it names — every `.yml` it mentions must exist and must run that file
 `run:` block, and a reason that names no workflow fails, because a file some other
 workflow happens to mention backs no claim at all — unless it is in `NOT_IN_CI` with why
 nothing in CI can run it at all, which keeps an exception a visible line instead of a
-reason nobody can check. That table holds one entry: `check-workers-builds.py` needs the
-commit to judge and one from before the disconnect, which only the person running Part C
-of the runbook has, so nothing in CI is excused from running anything a workflow could
-run.
+reason nobody can check. That table names the local commands no workflow can run:
+`check-release-record.py`, `check-release-readiness.py` and `check-workers-builds.py` each
+need a person's ref or a clean pre-tag tree, so nothing in CI is excused from running
+anything a workflow could run.
 
 Unrun tools: the runner discovers the suite by two filename families, so a script in
 `Tools/` under any other name is run by nothing and reported by nothing — the same gap,
@@ -158,13 +158,14 @@ its own, which the runner has no path for. A file one workflow does run by hand 
 in `RECHECKS` with why, and each entry there is held to a step in that workflow that runs
 the file: an entry whose step has gone fails, so the exception cannot outlive its reason.
 
-Concurrency: a group holds one working run and one pending run, and the pending one is
-replaced by whatever arrives next, even with `cancel-in-progress: false`. A group keyed on
-the ref — or on the tag, which `release.yml` and `verify-release.yml` used — is therefore
-shared by every run for it, and a run can be cancelled while it waits for a runner: on
-2026-12-02 every queued `ci.yml` run on `main` was replaced by the next push or dispatch
-and never started. All three must key their group on `github.run_id`, which is unique per
-run, so no other run can join it.
+Concurrency: by default a group holds one working run and one pending run, and the
+pending one is replaced by whatever arrives next, even with `cancel-in-progress: false`.
+A group keyed on the ref — or on the tag, which `release.yml` and `verify-release.yml`
+used — is therefore shared by every run for it, and a run can be cancelled while it waits
+for a runner: on 2026-12-02 every queued `ci.yml` run on `main` was replaced by the next
+push or dispatch and never started. All three must key their group on `github.run_id`,
+which is unique per run. Each scheduled audit instead shares a group to serialize its
+issue updates and sets `queue: max` so a drill cannot replace a pending real audit.
 
 Copilot setup steps: Copilot coding agent reads exactly one job, named
 `copilot-setup-steps`, from `.github/workflows/copilot-setup-steps.yml`, and ignores the
@@ -382,7 +383,7 @@ dispatch POST on GitHub rather than printing a fresh line. The input has to be r
 a field in the Actions tab that changes nothing, and its default is read from the script's
 own `MAX_AGE_HOURS` rather than copied into this rule: two literals part in silence, and
 the copy would then certify a workflow the script no longer agrees with. It also carries
-the one concurrency group in this repository not keyed on `github.run_id`. Every press
+a group every press shares, one of the seven here not keyed on `github.run_id`. Every press
 shares it and takes turns, because the dedupe lookup is a read and the dispatch is a
 write: two presses that overlap both see no run queued and both post, while a second press
 that waits finds the first one's runs still queued or working and skips those, though one
@@ -8206,6 +8207,10 @@ RECHECKS = {
             "re-runs the TLS handshake timeout path on Windows, where the race "
             "occurs, since the suite runs on Linux"
         ),
+        "check-idna-tables.py": (
+            "runs the IDNA2003 table check as a named step so a failure is visible "
+            "in the run log"
+        ),
     },
 }
 # A file no workflow can run: the skip is a decision rather than a claim about a step
@@ -8218,6 +8223,11 @@ NOT_IN_CI = {
     "check-release-record.py": (
         "lets a user check a release's verification record against the GitHub API; "
         "README.md gives the command and no workflow runs it"
+    ),
+    "check-release-readiness.py": (
+        "runs the local suite, needs a clean working tree, today's release date and "
+        "the public registries before a tag is cut; CONTRIBUTING.md gives the command "
+        "and no workflow runs it"
     ),
     "check-workers-builds.py": (
         "reads one commit's check list from the GitHub API and takes the commit to judge "
@@ -8239,6 +8249,14 @@ NOT_CHECKS = {
     "pre-push.py": (
         "reads the branch checked out here and says what pushing it would do; a "
         "workflow has no branch of its own to judge, and the read writes nothing"
+    ),
+    "pre-commit.py": (
+        "runs the IDNA2003 table check before a commit; git calls it as a local hook "
+        "and a workflow has no commit to check"
+    ),
+    "regenerate-idna-tables.py": (
+        "writes the IDNA2003 tables into server/index.js; run it by hand after a table "
+        "change, and no workflow rewrites the tree"
     ),
     "stamp-version.py": (
         "writes a version bump into the tree; the release procedure runs it by hand, "

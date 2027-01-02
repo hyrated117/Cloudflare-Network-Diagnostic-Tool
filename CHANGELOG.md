@@ -21,6 +21,53 @@ entries have been removed. The first version in this repository is `1.0.0`.
   inline `qlty-ignore` comments. The dispatch Worker can mint a short-lived GitHub App
   installation token when its App secrets are set, and logs the fine-grained token's expiry
   date when 14 days or fewer remain.
+- `Tools/check-release-readiness.py` now warns, without failing, when the npm package or
+  PyPI project does not exist on its registry yet. npm trusted publishing cannot create
+  a new npm package, so the first publish needs a token or a manual publish; PyPI needs
+  a pending trusted publisher or a first publish with a token.
+- `Tools/check-counts.py` checks the sentences that count the five key sets and the seven
+  shared workflow concurrency groups, so adding a key set or a shared group fails until
+  the prose is updated. It reads `.yml` and `.yaml` workflow files and counts a concurrency
+  declaration written as a scalar or as a block mapping. A count claim in the Unreleased
+  notes stops being checked when the release carries it under a dated heading.
+- `Tools/check-idna-tables.py` and `Tools/test_check_idna_tables.py` compare every
+  IDNA2003 table embedded in `server/index.js` with Python's `stringprep` and Unicode
+  3.2 data: B.1 deletions, prohibited output, both Bidi classes, assigned code points
+  and the filtered B.3 exceptions. The check runs the server's own mapping functions in
+  Node for every Unicode code point (0..10FFFF), including all 650 B.3 exceptions, and
+  compares each result with Python's. CI runs it through `Tools/run-tests.py`.
+- `Tools/regenerate-idna-tables.py` rebuilds the embedded IDNA2003 tables from Python's
+  data, and `Tools/pre-commit.py` runs the table check on staged files before a commit.
+  The B.3 table keeps only entries that Unicode 3.2 NFKC followed by lowercasing do not
+  supply.
+- `Tools/test_parity.py` adds seeded random valid and invalid Unicode host cases, so
+  mixed scripts, compatibility characters, joiners, combining marks, dot separators,
+  long labels and prohibited characters are compared on both servers.
+
+### Fixed
+- Release verification records now stay in the release body marker instead of being
+  uploaded as a `verification-record.json` asset. A published immutable release refuses
+  new assets, which made the report job fail after attesting v1.1.1 and left the release
+  with no record. The report job writes the body marker and tag commit status instead,
+  `Tools/check-verify-release.py` and `Tools/check-release-record.py` accept a record
+  without the asset while still checking the asset when one is present, and
+  `Tools/check-release-record.py --write-record PATH` writes the canonical record bytes
+  for `gh attestation verify`.
+- `dns_check` and the record lookups now use IDNA2003 on both servers. Node replaces its
+  UTS#46 `domainToASCII` conversion with the RFC 3454/Unicode 3.2 mapping, normalization,
+  prohibited-character, Bidi and punycode rules that Python's `idna` codec applies, and
+  converts each label on its own. This closes the IDNA2003/UTS#46 gaps: deviation
+  mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners removed), leading
+  combining marks, format characters such as U+180E and U+2061, Arabic-Indic digit Bidi
+  context, compatibility expansion (including labels split by a mapped dot), Hebrew
+  presentation forms and numeric final labels: `faß.test` is `fass.test` and `ς.1` is
+  `xn--4xa.1` on both. `Tools/test_parity.py` checks these cases and the new Unicode
+  classes in the strict diff, including `\u0301a.test`, `a\u0660b.test` and
+  `a\u2488b.test`. Lowercasing still follows each runtime's Unicode version, so newer
+  cased code points can differ between runtime versions.
+- Node's embedded IDNA2003 tables now include the surrogate range in the prohibited,
+  Bidi-L and assigned code points, as Python's tables do. A lone-surrogate hostname is
+  refused with `domain is not a valid hostname` instead of being sent to the resolver.
 
 ### Security
 - `github/codeql-action/init` and `github/codeql-action/analyze` move from v4.39.5 to
@@ -29,7 +76,7 @@ entries have been removed. The first version in this repository is `1.0.0`.
   later job steps, debug artifacts or the Actions cache. It also raises the default
   CodeQL CLI bundle to 2.27.7 for GHSA-xxjw-29hm-5vc9.
 
-## [1.1.1] - 2026-12-26
+## [1.1.1] - 2026-12-30
 
 ### Added
 - Both servers now support the MCP `2026-07-28` stateless protocol alongside the legacy
@@ -57,8 +104,36 @@ entries have been removed. The first version in this repository is `1.0.0`.
   warnings still need a matching word when a commit changes a file that is not docs or
   tests. `Tools/test_check_release_changelog.py` pins the rule against throwaway
   repositories.
+- `Tools/check-release-readiness.py` is the single pre-tag release gate: it runs the
+  local suite, version and changelog checks, verifies that the newest `CHANGELOG.md`
+  section and `release/v<version>/release-notes.md` are dated today (UTC), checks that
+  npm and PyPI do not already publish the target version, requires a clean working
+  tree, and requires `HEAD` to be an ancestor of `origin/main` so an unpushed commit or
+  a side branch fails before it is tagged. It is read-only and neither tags nor publishes.
+  `Tools/test_check_release_readiness.py` pins each failure with local checks and
+  registries stubbed.
+- `Tools/check-duplicate-prs.py` reports open pull requests whose change is already on
+  `main`, including one carried by a squash commit, or matches another open pull
+  request. It compares stable patch signatures from the GitHub diffs and prints one
+  `duplicate:` line per finding; `Tools/test_check_duplicate_prs.py` pins the readings
+  against fake API answers. `.github/workflows/ruleset-audit.yml` runs it daily and on
+  demand in a read-only job and writes its findings to the step summary.
+- `Tools/check-idna-tables.py` hardens the IDNA2003 table checks against Python's
+  data, so the embedded tables and mappings in `server/index.js` stay in sync.
 
 ### Changed
+- A GitHub tag ruleset now allows only repository admins to create tags matching
+  `refs/tags/v*`. `release.yml` now verifies that the tagged commit is on `main` before
+  it builds or publishes, so a tag on another branch cannot publish.
+- The ruleset audit now also checks the tag ruleset that restricts `refs/tags/v*` tags:
+  it must stay active, keep its `creation`, `update` and `deletion` rules for version
+  tags, and let only repository admins bypass it. When GitHub hides `bypass_actors`
+  because no token with ruleset write access is available (`RULESET_TOKEN`), the audit
+  skips only that bypass check with a note, so the scheduled run stays green; when
+  `RULESET_TOKEN` is set but the
+  list is still hidden, the run fails so a token with too few permissions cannot leave the
+  check off; a readable list that is wrong still fails. `Tools/test_check_ruleset.py` pins
+  each case offline.
 - `release.yml`'s publish job now uses GitHub OIDC trusted publishing for npm and PyPI.
   The job has `id-token: write`, runs Node 24 with the package cache off, and installs
   `twine>=6.1`. It reads no `NPM_TOKEN` or `PYPI_API_TOKEN` secret.
@@ -94,6 +169,8 @@ entries have been removed. The first version in this repository is `1.0.0`.
   unchanged apart from the new tool annotations.
 - `Tools/test_parity.py` pins the tool annotations, legacy version negotiation and
   modern stateless requests; its randomized corpus now includes both protocol eras.
+- `Tools/check-audit-runs.py`'s request-count paragraph now wraps at the 93-column prose
+  width. The wording is unchanged; only the rest of the paragraph's line wrap moved.
 
 ### Fixed
 - `Tools/check-verify-release.py` now judges a verifier run by the conclusions of its

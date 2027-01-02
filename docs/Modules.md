@@ -70,18 +70,27 @@ record type: `MX`, `NS`, `SOA` or `TXT`.
 - **Python:** `socket.getaddrinfo` returns all address families.
 - **Both:** addresses are de-duplicated and sorted, so the two servers report the same
   order and `Tools/test_parity.py` checks every list against a sorted copy of itself.
-- **Both:** a Unicode domain is converted to ASCII before resolution. Case is lowered and
-  the name is NFC-normalised first, then Python's `idna` codec (IDNA2003) and Node's
-  `domainToASCII` (UTS#46) encode it. Most names come out the same (`münchen.test` is
-  `xn--mnchen-3ya.test` on both), but the two standards map a few characters differently:
-  `faß.test` is `fass.test` in Python and `xn--fa-hia.test` in Node, and `ς.test` is
-  `xn--4xa.test` and `xn--3xa.test`. Each server reports the name it resolved. A name that
-  needed conversion but is not a valid hostname (empty label, a label over 63 characters,
-  a leading or trailing hyphen) is refused with `domain is not a valid hostname` and the
-  name as typed, before any lookup. A plain ASCII name still goes to the resolver; if the
-  resolver rejects it and the labels are malformed (an empty label, one over 63
-  characters), both servers report the same `domain is not a valid hostname` result
-  instead of the resolver's own wording, which differs between the two runtimes.
+- **Both:** a Unicode domain is converted to ASCII before resolution with IDNA2003.
+  Both servers lower and NFC-normalise the name first, then apply the RFC 3454/Unicode
+  3.2 mapping and normalization tables, prohibited character and Bidi checks, per-label
+  punycode conversion and length rules. Python uses its `idna` codec; Node implements the
+  same IDNA2003 conversion instead of WHATWG `domainToASCII` (UTS#46), including the
+  deviation mappings (`ß` to `ss`, final sigma `ς` to `σ`, zero-width joiners U+200C and
+  U+200D removed), Unicode dot separators and a numeric final label. Lowercasing still
+  follows each runtime's Unicode version, so a few newer cased code points can differ
+  between runtime versions. `Tools/check-idna-tables.py` checks the embedded tables
+  against Python's tables and runs the server's mapping for every Unicode code point
+  (0..10FFFF); `Tools/regenerate-idna-tables.py` rebuilds those tables from Python's
+  data. Names such as
+  `münchen.test` (`xn--mnchen-3ya.test`), `faß.test` (`fass.test`), `ς.test`
+  (`xn--4xa.test`) and `ς.1` (`xn--4xa.1`) resolve to one ASCII name on both servers,
+  and each reports the name it resolved. A name that needed conversion but is not
+  a valid hostname (empty label, a label over 63 characters, a leading or trailing hyphen)
+  is refused with `domain is not a valid hostname` and the name as typed, before any
+  lookup. A plain ASCII name still goes to the resolver; if the resolver rejects it and the
+  labels are malformed (an empty label, one over 63 characters), both servers report the
+  same `domain is not a valid hostname` result instead of the resolver's own wording, which
+  differs between the two runtimes.
 - With `record_type`, the name is converted exactly as above, then queried over DNS
   only — the hosts file is not consulted. **Node:** a `dns.promises.Resolver`
   (`resolveMx`, `resolveNs`, `resolveSoa`, `resolveTxt`) with a 5 second timeout and one
@@ -353,19 +362,17 @@ field differs between them: `doh_test` echoes the URL as supplied, `dns_check`
 de-duplicates and sorts addresses, `timestamp` has one format, and `trace_route` reports
 `returnCode`/`output` or `error` the same way on both.
 
-Two differences remain in values the servers produce themselves:
+One difference remains in values the servers produce themselves:
 
 | Area | Node | Python |
 |---|---|---|
 | `format: json` holding a float | `JSON.stringify`, so `1.0` renders as `1` and `1e16` as `10000000000000000` | `json.dumps`, so `1.0` renders as `1.0` and `1e16` as `1e+16` |
-| `dns_check` with `ß` or `ς` | UTS#46: `xn--fa-hia.test`, `xn--3xa.test` | IDNA2003: `fass.test`, `xn--4xa.test` |
 
 The JSON one is the document `export_results` returns for `format: json`: a float
 written as `1.0` in Python is `1` in Node. Node also parses every request number as a
 double, so an integer above 2^53 has lost precision before a tool sees it. The CSV form
 matches on both servers cell for cell, nested objects included — see
-[Export](./Export.md). The IDNA difference is described under [`dns_check`](#dns_check) and
-applies to a `record_type` query as well, because the name is converted before the query.
+[Export](./Export.md).
 
 Error text a failed call passes through from the resolver or the operating system is
 returned verbatim, so it differs between the runtimes and the parity corpus only compares

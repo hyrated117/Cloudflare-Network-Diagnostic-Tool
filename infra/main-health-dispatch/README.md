@@ -29,6 +29,16 @@ promptly after the merge, so a valid signed run establishes the new history.
 
 ## Token
 
+### Confirm the live binding first
+
+The secret names in the commands below are the ones `src/index.js` reads in this checkout,
+and the stalled-dispatch report reads the same file. After a rename or a Worker-only
+rollback, the running Worker can read a different binding. Before you write a secret, check
+the failing cron line in Workers Logs, or run `npx wrangler tail main-health-dispatch`, and
+confirm the binding name the live Worker reports. Use that name in the token step if it
+differs from `GITHUB_DISPATCH_TOKEN`. `npx wrangler secret list` can show a saved name that
+the live Worker does not read.
+
 The Worker needs a GitHub token with `Actions: write` on this repository, stored as the
 secret `GITHUB_DISPATCH_TOKEN`. Make a fine-grained personal access token:
 
@@ -93,15 +103,6 @@ than the bound. When a proof does not verify, the log and step summary name the 
 `stale timestamp`, `wrong signature`, or `missing secret`, without printing the secret
 value. A missing Worker secret throws a line naming `WORKER_HEARTBEAT_SECRET`
 once per cron; the dashboard steps below apply to both secret names.
-
-### Confirm the live binding first
-
-The commands here and the stalled-dispatch report read the secret name from `src/index.js`
-in this checkout. After a rename or a Worker-only rollback, the running Worker can read a
-different binding. Before you write the secret, check the failing cron line in Workers Logs,
-or run `npx wrangler tail main-health-dispatch`, and confirm the binding name the live
-Worker reports. Write the secret under that name. `npx wrangler secret list` can show a
-saved name that the live Worker does not read.
 
 ### Set the secret in the dashboard
 

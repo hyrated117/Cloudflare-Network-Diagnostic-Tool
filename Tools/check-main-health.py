@@ -362,10 +362,10 @@ def read_seconds(tool=RULESET_AUDIT):
 def required_contexts(tool=RULESET_AUDIT):
     """The checks `main` requires: `REQUIRED_CONTEXTS`, the pin review and qlty check."""
     try:
-        contexts = support(tool).expected_contexts()
+        contexts = tuple(support(tool).expected_checks())
     except AttributeError as error:
         raise ReadError(
-            f"{Path(tool).name} no longer answers expected_contexts(), so the checks "
+            f"{Path(tool).name} no longer answers expected_checks(), so the checks "
             f"`main` requires cannot be read: {error}"
         ) from error
     contexts = tuple(contexts)

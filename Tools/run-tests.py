@@ -68,12 +68,17 @@ NOT_HERE = {
         "publish job runs it for the tag it just published"
     ),
     "publish-verification-record.py": (
-        "writes the verification record asset, release marker and tag commit status "
-        "with gh; verify-release.yml's report job runs it after a verification"
+        "writes the verification record marker and tag commit status with gh; "
+        "verify-release.yml's report job runs it after a verification"
     ),
     "check-release-record.py": (
         "checks a release's verification record against the GitHub API; it is the user "
         "command documented in README.md, not a workflow step"
+    ),
+    "check-release-readiness.py": (
+        "runs the local suite and the live npm and PyPI checks before a tag is cut; "
+        "it is the local command documented in CONTRIBUTING.md, not a workflow step, "
+        "and NOT_IN_CI says why no workflow runs it"
     ),
     "check-audit-runs.py": (
         "asks the Actions API for each audit's last success and its runs at the tip of "
@@ -85,9 +90,18 @@ NOT_HERE = {
         "audit; main-health-audit.yml asks it on every run a dispatch did not start and "
         "files one issue when the timer has stopped"
     ),
+    "check-duplicate-prs.py": (
+        "asks the GitHub API for open pull requests, their diffs and main's commits; "
+        "ruleset-audit.yml runs it daily and on demand in a read-only job and writes "
+        "its findings to the step summary"
+    ),
     "check-conformance.py": (
         "compares the two servers; core-checks.yml runs it on both runtimes and, called "
         "with a macOS runner, on macOS"
+    ),
+    "check-idna-tables.py": (
+        "checks the IDNA2003 tables in server/index.js against Python's; ci.yml runs "
+        "it as a named step in the Validate job"
     ),
     "check-main-health.py": (
         "asks the GitHub API for the tip of main; main-health-audit.yml judges it on "

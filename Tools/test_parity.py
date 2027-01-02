@@ -27,9 +27,15 @@ Timestamps record the instant a call ran, so they are compared by shape —
 compared with the URL that was sent, including one endpoint addressed without a path,
 every `dns_check` address list is checked against a sorted copy of itself, and every
 record answer is checked for the documented shape, sort order and de-duplication.
-It also pins each tool's MCP annotations and both protocol eras: legacy `initialize`
-negotiation and the stateless 2026-07-28 requests (`server/discover`, per-request `_meta`,
-`resultType: "complete"`, and `-32022` for an unsupported version).
+The pinned Unicode host cases cover deviation mappings, leading combining marks, Bidi
+context, compatibility expansion, format characters, presentation forms and numeric
+final labels; both servers must answer each with one ASCII name or one refusal. Seeded
+random Unicode hosts add mixed scripts, compatibility characters, joiners, combining
+marks, dot separators, long labels and prohibited characters. It also
+pins each tool's MCP annotations and both protocol eras: legacy `initialize` negotiation
+and the stateless 2026-07-28 requests
+(`server/discover`, per-request `_meta`, `resultType: "complete"`, and `-32022` for an
+unsupported version).
 
 Usage: python3 Tools/test_parity.py [--seed N] [--count N]
 """
@@ -45,6 +51,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,29 +91,170 @@ DNS_TABLE = {
     "aaaa.parity.test": {"v4": [], "v6": ["2001:db8::1"]},
     "dual.parity.test": {"v4": ["192.0.2.9", "192.0.2.2"], "v6": ["2001:db8::9"]},
     "missing.parity.test": {"v4": [], "v6": []},
-    "xn--mnchen-3ya.test": {"v4": ["198.51.100.7"], "v6": []},
-    "xn--xample-9ua.test": {"v4": ["198.51.100.6"], "v6": []},
-    "fass.test": {"v4": ["198.51.100.8"], "v6": []},
-    "xn--fa-hia.test": {"v4": ["198.51.100.8"], "v6": []},
-    "xn--4xa.test": {"v4": ["198.51.100.9"], "v6": []},
-    "xn--3xa.test": {"v4": ["198.51.100.9"], "v6": []},
 }
-# Sent as written and converted by the server. Case and composition are normalised before
-# the conversion, so these must all land on the ASCII names above.
-UNICODE_HOSTS = ["münchen.test", "MÜNCHEN.test", "e\u0301xample.test", "münchen..test"]
+# `dns_check` names that succeed through IDNA conversion: input, ASCII name, address.
+# They cover case and composition, deviation mappings, leading combining marks, Bidi
+# context for Arabic-Indic digits, compatibility expansion (including labels split by a
+# mapped dot), Unicode 3.2 case mapping and normalization, fullwidth digits, Unicode dot
+# separators and numeric final labels.
+UNICODE_CASES = [
+    ("münchen.test", "xn--mnchen-3ya.test", "198.51.100.7"),
+    ("MÜNCHEN.test", "xn--mnchen-3ya.test", "198.51.100.7"),
+    ("e\u0301xample.test", "xn--xample-9ua.test", "198.51.100.6"),
+    ("faß.test", "fass.test", "198.51.100.8"),
+    ("FAẞ.test", "fass.test", "198.51.100.8"),
+    ("ς.test", "xn--4xa.test", "198.51.100.9"),
+    ("Σ.test", "xn--4xa.test", "198.51.100.9"),
+    ("a\u200db.test", "ab.test", "198.51.100.10"),
+    ("a\u200cb.test", "ab.test", "198.51.100.10"),
+    ("1\u200c", "1", "198.51.100.11"),
+    ("ς.1", "xn--4xa.1", "198.51.100.12"),
+    ("Σ.1", "xn--4xa.1", "198.51.100.12"),
+    ("münchen.1", "xn--mnchen-3ya.1", "198.51.100.13"),
+    ("faß.1", "fass.1", "198.51.100.14"),
+    ("a\u2060b.test", "ab.test", "198.51.100.10"),
+    ("a\u00adb.test", "ab.test", "198.51.100.10"),
+    ("a\u1806b.test", "ab.test", "198.51.100.10"),
+    ("\u0301a.test", "xn--a-wbb.test", "198.51.100.15"),
+    ("\u0301.test", "xn--lsa.test", "198.51.100.16"),
+    ("a\u0660b.test", "xn--ab-7xd.test", "198.51.100.17"),
+    ("\u0660.test", "xn--8hb.test", "198.51.100.18"),
+    ("\u0627\u0660\u0627.test", "xn--mgba4o.test", "198.51.100.19"),
+    ("a\u2488b.test", "a1.b.test", "198.51.100.20"),
+    ("a\u2024b.test", "a.b.test", "198.51.100.21"),
+    ("a\ufe52b.test", "a.b.test", "198.51.100.21"),
+    ("a\u33c2b.test", "aa.m.b.test", "198.51.100.22"),
+    ("a\u1d2cb.test", "xn--ab-g8r.test", "198.51.100.23"),
+    ("\u213b.test", "xn--o3g.test", "198.51.100.24"),
+    ("\u3244.test", "xn--9nk.test", "198.51.100.25"),
+    ("\u30ab\uff9e.test", "xn--mck.test", "198.51.100.26"),
+    ("\u13a0.test", "xn--kz9a.test", "198.51.100.27"),
+    ("a\uff11.test", "a1.test", "198.51.100.28"),
+    ("a\u3002b\uff0e1\uff61test", "a.b.1.test", "198.51.100.29"),
+    ("\U0001F130.test", "xn--617h.test", "198.51.100.30"),
+]
+for _host, _name, _address in UNICODE_CASES:
+    DNS_TABLE.setdefault(_name, {"v4": [_address], "v6": []})
+# Names the IDNA2003 conversion or Bidi check refuses before lookup: empty labels, an
+# ignored joiner-only last label, format characters UTS#46 ignores, Arabic labels whose
+# Bidi context is invalid, prohibited private-use or noncharacter code points, a lone
+# surrogate, and Hebrew presentation forms Python refuses.
+INVALID_UNICODE_HOSTS = [
+    "münchen..test", "a.\u200c", "a\u180eb.test", "a\u2061b.test",
+    "\u0627\u0661\u0662.test", "a\u05d0.test", "\ue000.test", "\ufdd0.test",
+    "\ud800.test", "\ufb1d.test", "a\ufb1db.test",
+]
+
+RANDOM_VALID_HOSTS = 24
+RANDOM_INVALID_HOSTS = 16
+HOST_POOLS = (
+    "abcdefghijklmnopqrstuvwxyzäöüßéñ",
+    "αβγςσ\u1f80\u1fb3",
+    "абвгдежзий",
+    "漢字中文日本語",
+    "あいうえおかきく",
+    "한글가나다",
+    "ＡＢＣＤ１２３",
+    "\u2474\u33c2\u2102\u212b",
+    "\u0660\u0661\u0662\u0627\u0628\u062a",
+    "\u05d0\u05d1\u05d2",
+    "\u0301\u0308\u05b0\u064b",
+    "\u200c\u200d\u00ad\u2060",
+)
+HOST_SEPARATORS = (".", ".", "\u3002", "\uff0e", "\uff61")
+
+
+def python_idna_name(host):
+    """The name Python's server hands to resolution, including its refusal fallback."""
+    name = unicodedata.normalize("NFC", host).lower()
+    try:
+        return name.encode("idna").decode("ascii")
+    except UnicodeError:
+        return name
+
+
+def valid_ascii_hostname(name):
+    """The ASCII label rules both servers apply before a lookup."""
+    if not name.isascii() or len(name) > 253:
+        return False
+    labels = (name[:-1] if name.endswith(".") else name).split(".")
+    return all(
+        label
+        and len(label) <= 63
+        and not label.startswith("-")
+        and not label.endswith("-")
+        and all(ch.isalnum() or ch == "-" for ch in label)
+        for label in labels
+    )
+
+
+def random_unicode_hosts(seed=DEFAULT_SEED):
+    """Seeded Unicode hosts that must convert or be refused identically by both servers."""
+    rng = random.Random(seed ^ 0x1D4A)
+    seen = {host for host, _, _ in UNICODE_CASES} | set(INVALID_UNICODE_HOSTS)
+    valid = []
+    for _ in range(5000):
+        if len(valid) >= RANDOM_VALID_HOSTS:
+            break
+        labels = []
+        for _ in range(rng.choice((1, 1, 2))):
+            pool = rng.choice(HOST_POOLS)
+            labels.append("".join(rng.choice(pool) for _ in range(rng.randint(1, 4))))
+        host = rng.choice(HOST_SEPARATORS).join(labels + ["test"])
+        if host in seen or host.isascii():
+            continue
+        name = python_idna_name(host)
+        if not valid_ascii_hostname(name):
+            continue
+        seen.add(host)
+        valid.append((host, name))
+    invalid = []
+    for _ in range(5000):
+        if len(invalid) >= RANDOM_INVALID_HOSTS:
+            break
+        mode = rng.randrange(6)
+        if mode == 0:
+            host = (
+                rng.choice(("a", "é", "α", "漢"))
+                + rng.choice(("\ue000\ue001", "\ufdd0\ufdd1\ufffe"))
+                + rng.choice(("a", "é", ""))
+                + ".test"
+            )
+        elif mode == 1:
+            host = rng.choice(("a", "é", "α")) + rng.choice(
+                ("\u0627\u0661\u0662", "\u05d0\u05d1", "a\u05d0")
+            ) + ".test"
+        elif mode == 2:
+            host = "".join(rng.choice("aéα漢") for _ in range(rng.randint(30, 80))) + ".test"
+        elif mode == 3:
+            host = rng.choice(("a", "é", "α")) + rng.choice(
+                ("..", ".\u200c\u200c.", ".\u0301\u0308.")
+            ) + "test"
+        elif mode == 4:
+            host = rng.choice(("a", "é", "α")) + "\u200c" + rng.choice(("", "a", "é")) + rng.choice((".test", ".1"))
+        else:
+            host = rng.choice(("\u200c", "\u00ad", "\u2060", "\u180e")) + ".test"
+        if host in seen or host.isascii():
+            continue
+        name = python_idna_name(host)
+        if valid_ascii_hostname(name):
+            continue
+        seen.add(host)
+        invalid.append(host)
+    return valid, invalid
+
+
+_random_valid_hosts, _random_invalid_hosts = random_unicode_hosts()
+for _index, (_host, _name) in enumerate(_random_valid_hosts):
+    _address = f"198.51.100.{100 + _index}"
+    UNICODE_CASES.append((_host, _name, _address))
+    DNS_TABLE.setdefault(_name, {"v4": [_address], "v6": []})
+INVALID_UNICODE_HOSTS.extend(_random_invalid_hosts)
+UNICODE_HOSTS = [host for host, _, _ in UNICODE_CASES]
 # Structurally invalid ASCII names: the resolver is asked and rejects them, and both servers
 # must report the shared message rather than the resolver's own wording (CPython raises
 # UnicodeError here, c-ares answers EBADNAME).
 INVALID_ASCII_HOSTS = ["a..b", "x" * 64 + ".test"]
-# The two runtimes' IDNA standards cannot be reconciled with the standard library:
-# CPython's idna codec is IDNA2003, Node's domainToASCII is UTS#46. These names encode
-# differently; check_outcomes pins each server's exact result and compare() skips them,
-# then asserts below that they really do still differ.
-IDN_DIVERGENT = {
-    "faß.test": ("fass.test", "xn--fa-hia.test"),
-    "ς.test": ("xn--4xa.test", "xn--3xa.test"),
-}
-
 # MX, NS, SOA and TXT answers, in the raw shapes the two resolvers return: Node's
 # `resolveMx` items carry `exchange` and `priority`, `resolveNs` a list of names,
 # `resolveSoa` one object and `resolveTxt` a list of chunk lists. Names are mixed case
@@ -390,7 +538,7 @@ MALFORMED_LINES = [
 # Every stub outcome, so no seed can skip one.
 NETWORK_REQUESTS = [
     {"jsonrpc": "2.0", "id": f"dns:{host}", "method": "tools/call", "params": {"name": "dns_check", "arguments": {"domain": host}}}
-    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(IDN_DIVERGENT) + list(LITERAL_HOSTS)
+    for host in list(DNS_TABLE) + UNICODE_HOSTS + INVALID_UNICODE_HOSTS + INVALID_ASCII_HOSTS + list(LITERAL_HOSTS)
 ] + [
     {"jsonrpc": "2.0", "id": f"doh:{path}", "method": "tools/call", "params": {"name": "doh_test", "arguments": {"url": DOH_BASE + path}}}
     for path in DOH_PATHS
@@ -848,16 +996,10 @@ def check_outcomes(label, normalized):
         output = (results.get(key) or {}).get("output")
         if output != expected_output:
             problems.append(f"{label}: {key} returned output {output!r}, expected {expected_output!r}")
-    expect("dns:münchen.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:MÜNCHEN.test", {"status": "ok", "domain": "xn--mnchen-3ya.test", "addresses": ["198.51.100.7"]})
-    expect("dns:e\u0301xample.test", {"status": "ok", "domain": "xn--xample-9ua.test", "addresses": ["198.51.100.6"]})
-    expect("dns:münchen..test", {"status": "error", "domain": "münchen..test", "addresses": [], "error": "domain is not a valid hostname"})
-    for host in INVALID_ASCII_HOSTS:
+    for host in INVALID_ASCII_HOSTS + INVALID_UNICODE_HOSTS:
         expect(f"dns:{host}", {"status": "error", "domain": host, "addresses": [], "error": "domain is not a valid hostname"})
-    for host, (python_name, node_name) in IDN_DIVERGENT.items():
-        name = node_name if label == "server/index.js" else python_name
-        addresses = DNS_TABLE[name]["v4"]
-        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": addresses})
+    for host, name, address in UNICODE_CASES:
+        expect(f"dns:{host}", {"status": "ok", "domain": name, "addresses": [address]})
     mx_records = [{"priority": 10, "exchange": "mx1.records.test"}, {"priority": 20, "exchange": "mx2.records.test"}]
     ns_records = ["ns1.records.test", "ns2.records.test"]
     soa_records = [{
@@ -1213,15 +1355,7 @@ def main():
         fixture.shutdown()
         fixture.server_close()
 
-    divergent = {f"dns:{host}" for host in IDN_DIVERGENT}
-    matched = compare(check, expected, actual, ignore=divergent)
-    # A pinned difference that stops differing means a runtime changed; the case belongs
-    # back in the strict comparison rather than sitting in the ignored list for ever.
-    python_by_id = {r.get("id"): r for r in expected if isinstance(r.get("id"), str)}
-    node_by_id = {r.get("id"): r for r in actual if isinstance(r.get("id"), str)}
-    for key in sorted(divergent):
-        if python_by_id.get(key) == node_by_id.get(key):
-            problems.append(f"{key} no longer differs between the servers; remove it from IDN_DIVERGENT")
+    matched = compare(check, expected, actual)
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     if not matched or problems:

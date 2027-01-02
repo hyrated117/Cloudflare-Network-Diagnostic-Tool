@@ -219,7 +219,7 @@ class TheList(unittest.TestCase):
     """The checks judged are the ones the repository pins, not a copy of them."""
 
     def test_the_audit_judges_the_checks_the_repository_pins(self):
-        self.assertEqual(tuple(check_ruleset.expected_contexts()), tuple(REQUIRED))
+        self.assertEqual(tuple(check_ruleset.expected_checks()), tuple(REQUIRED))
         self.assertEqual(9, len(REQUIRED))
         self.assertIn(LINT, REQUIRED)
         self.assertIn(check_workflows.REVIEW_CHECK, REQUIRED)

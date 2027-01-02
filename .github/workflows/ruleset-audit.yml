@@ -5,18 +5,26 @@ name: Ruleset audit
 # — or replaced by a name no workflow reports — leaves every check in this repository
 # green and the merge button back. Nothing in the tree can notice that, so this run asks
 # the API and compares the answer with the checks `main` pins in Tools/check-workflows.py:
-# REQUIRED_CONTEXTS, plus the pin review REVIEW_CHECK and qlty's QLTY_CHECK status.
+# REQUIRED_CONTEXTS, plus the pin review REVIEW_CHECK and qlty's QLTY_CHECK status. The
+# same run checks tag ruleset 30606961, which restricts `refs/tags/v*` tags to repository
+# admins: it must stay active, carry creation, update and deletion rules for version tags
+# and name only the admin role as a bypass actor.
 #
 # Scheduled rather than a job in ci.yml for the same reason as the pin audit: the question
 # is about GitHub's stored state, not about the commit under test, and asking it on every
 # pull request would put a network call inside required checks, where one failed lookup
 # would block a merge. Off the hour because GitHub starts scheduled runs late under load.
 #
-# No secret is needed while this repository is public: the ruleset endpoint answers an
-# unauthenticated request, and `GITHUB_TOKEN` is passed only to lift the 60-an-hour
-# unauthenticated quota. A private repository would need Administration: read, which a
-# workflow's `permissions:` cannot grant — `administration` is not one of its keys — so it
-# would have to come from a fine-grained token stored as `RULESET_TOKEN`.
+# The branch ruleset endpoint answers an unauthenticated request for this public
+# repository, and `GITHUB_TOKEN` is passed only to lift the 60-an-hour quota. The tag
+# audit's `bypass_actors` list is returned only with write access to the ruleset, so
+# `RULESET_TOKEN` is passed when the repository stores one; without it the audit skips the
+# admin-only bypass check with a note naming that token, so the scheduled run stays green.
+# When `RULESET_TOKEN` is set but the list is still hidden, the token lacks the access and
+# the run fails instead of leaving the check silently off. A readable bypass list that is
+# wrong still fails. A private repository would also need Administration: read, which a
+# workflow's `permissions:` cannot grant — `administration` is not one of its keys — so
+# it would have to come from a fine-grained token stored as `RULESET_TOKEN`.
 # Tools/check-ruleset.py prints that in the message for a refused read instead of blaming
 # the ruleset for not existing.
 #
@@ -179,6 +187,7 @@ jobs:
       - name: Compare the ruleset with REQUIRED_CONTEXTS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RULESET_TOKEN: ${{ secrets.RULESET_TOKEN }}
         run: |
           set -o pipefail
           python3 Tools/check-ruleset.py 2>&1 | tee ruleset-audit.log
@@ -294,3 +303,34 @@ jobs:
           if [ -n "$number" ]; then
             python3 Tools/issue-newest.py --issue "$number" --run-id "$run_id" --repo "${{ github.repository }}" --source body-comments --action close --comment "A drill's issue is closed by a later passing run: the ruleset audit passed on run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, and the drill that filed this asked for a failure rather than finding one."
           fi
+
+  # This job reads open pull requests, their diffs and main's commits, and only reports
+  # them. Its own token is read-only: the workflow's `issues: write` belongs to the
+  # ruleset audit job.
+  duplicate-prs:
+    name: Report duplicate open pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Stdlib only. The script exits 0 when it judged, and prints `duplicate:`, `unknown:`
+      # and `state:` lines that the step log and run summary both show.
+      - name: Report open pull requests whose change is already on main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### Duplicate pull requests'
+            echo
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          python3 Tools/check-duplicate-prs.py 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

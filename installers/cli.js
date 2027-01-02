@@ -68,11 +68,11 @@ class MCPServerCLI {
       );
       // Both config files are written from this one entry, so they cannot name
       // different servers after a second install overwrites them.
-      const entry = { command: process.execPath, args: [installedServer] };
+      const entry = { command: process.execPath, args: [installedServer], env: {} };
       const config = {
         name: 'Cloudflare Network Diagnostic Tool',
         version: VERSION,
-        description: 'Node.js MCP server for Cloudflare network diagnostics',
+        description: 'MCP server for Cloudflare network diagnostics',
         type: 'stdio',
         ...entry,
       };

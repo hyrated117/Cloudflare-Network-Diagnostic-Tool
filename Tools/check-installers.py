@@ -10,7 +10,10 @@ Each installer must also write both config files, naming one server. They share 
 folder, so an installer that wrote only one of them left the second install's
 "mcp-server.json" beside the earlier "mcp-client.json", and a client that read the
 client file launched the server the other file had replaced. The pass below runs
-the installers a second time into one folder to hold that.
+the installers a second time into one folder to hold that. All six installers must
+write one config shape: `mcp-server.json` carries `name`, `version`, `description`,
+`type`, `command`, `args` and `env`, and the `cloudflare-diagnostics` entry in
+`mcp-client.json` carries `command`, `args` and `env`.
 
 The unified installer must skip a `python3` older than the server's 3.8 floor and
 install the Node server instead, because either runtime runs the server. A pass with
@@ -43,6 +46,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIENT_ENTRY = ("servers", "cloudflare-diagnostics")
+SERVER_FIELDS = ("name", "version", "description", "type", "command", "args", "env")
+CLIENT_FIELDS = ("name", "version", "description", "servers")
+ENTRY_FIELDS = ("command", "args", "env")
 # Where the install lands under the home folder the check gives it. Windows keeps it
 # under %APPDATA%, which the CLI and the Python installer read from that variable.
 INSTALL_DIR = Path("Cloudflare-MCP") if os.name == "nt" else Path(".local") / "cloudflare-mcp"
@@ -127,9 +133,38 @@ def check_config(label, path, keys=()):
         return fail(f"{label}: {path} was not written")
     if path.read_bytes().startswith(b"\xef\xbb\xbf"):
         return fail(f"{label}: {path} starts with a UTF-8 byte order mark, which JSON parsers reject")
-    entry = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        top = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        return fail(f"{label}: cannot parse {path.name}: {error}")
+    if not isinstance(top, dict):
+        return fail(f"{label}: {path.name} must hold one JSON object")
+    expected_top = CLIENT_FIELDS if keys else SERVER_FIELDS
+    if set(top) != set(expected_top):
+        return fail(
+            f"{label}: {path.name} fields are {sorted(top)}, "
+            f"expected {sorted(expected_top)}"
+        )
+    entry = top
     for key in keys:
-        entry = entry[key]
+        entry = entry.get(key) if isinstance(entry, dict) else None
+    if not isinstance(entry, dict):
+        return fail(f"{label}: {path.name} has no {'.'.join(keys)} object")
+    if keys and set(entry) != set(ENTRY_FIELDS):
+        return fail(
+            f"{label}: server entry fields are {sorted(entry)}, "
+            f"expected {sorted(ENTRY_FIELDS)}"
+        )
+    args = entry.get("args")
+    if not isinstance(args, list) or not args or not all(isinstance(arg, str) for arg in args):
+        return fail(f"{label}: args must be a non-empty list of strings")
+    env = entry.get("env")
+    if not isinstance(env, dict) or not all(
+        isinstance(name, str) and isinstance(value, str) for name, value in env.items()
+    ):
+        return fail(f"{label}: env must be an object of string values")
+    if not keys and entry.get("type") != "stdio":
+        return fail(f"{label}: type must be stdio, got {entry.get('type')!r}")
 
     launcher, script = entry["command"], entry["args"][0]
     if not Path(script).is_absolute():
@@ -188,15 +223,24 @@ def check_agreement(label, config_dir):
         client = json.loads((config_dir / "mcp-client.json").read_text(encoding="utf-8"))
         for key in CLIENT_ENTRY:
             client = client[key]
-        server_entry = (server.get("command"), list(server.get("args") or []))
-        client_entry = (client.get("command"), list(client.get("args") or []))
+        server_entry = (
+            server.get("command"),
+            list(server.get("args") or []),
+            server.get("env"),
+        )
+        client_entry = (
+            client.get("command"),
+            list(client.get("args") or []),
+            client.get("env"),
+        )
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
         return fail(f"{label}: cannot compare the two config files: {error}")
 
     if server_entry != client_entry:
         return fail(
-            f"{label}: mcp-server.json names {server_entry[0]} {server_entry[1]}, "
-            f"mcp-client.json names {client_entry[0]} {client_entry[1]}"
+            f"{label}: mcp-server.json names {server_entry[0]} {server_entry[1]} "
+            f"with env {server_entry[2]}, mcp-client.json names {client_entry[0]} "
+            f"{client_entry[1]} with env {client_entry[2]}"
         )
     print(f"ok {label}: both config files name one server")
 

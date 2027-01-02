@@ -42,6 +42,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   long labels and prohibited characters are compared on both servers.
 
 ### Fixed
+- `Tools/check-duplicate-prs.py` compares binary files by their full blob SHA from
+  GitHub's compare and commit file records, so open pull requests that change a binary
+  file are matched instead of ending the report with `state: incomplete`. Text changes
+  keep the stable patch signature, and a missing blob SHA stays `unknown: `.
 - `verify-release-macos.yml` now sets `TMPDIR` to `runner.temp`, a real path under
   `/Users/runner`, for the installer check. macOS's default temp path passes through the
   `/var` to `/private/var` symlink, and releases v1.0.1 and v1.0.2 compare

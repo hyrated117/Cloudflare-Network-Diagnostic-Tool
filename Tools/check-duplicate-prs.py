@@ -7,7 +7,10 @@ until someone compares their diffs, so this check reads each open pull request's
 from the GitHub API and compares it with the other open diffs and with the commits on
 `main`. A change counts as matching when its file headers and added or removed lines are
 the same, ignoring hunk line numbers, context lines and blob index lines, so a branch
-behind `main` still matches the squash commit that landed its work.
+behind `main` still matches the squash commit that landed its work. Changes that touch
+a binary file are compared by each file's full blob SHA from GitHub's compare and
+commit file records, because a binary diff only abbreviates the hash in its `index`
+line. A binary change without a readable blob SHA stays `unknown: `.
 
 The check prints one `duplicate: ` line per finding. It prints `unknown: ` lines for a
 pull request, diff, comparison or base history it could not read, and ends with
@@ -23,6 +26,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import socket
 import sys
 import urllib.error
@@ -190,6 +194,65 @@ def patch_signature(text):
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
+BLOB_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def blob_sha(entry):
+    """One full 40-hex blob SHA from a changed-file record, or None."""
+    value = entry.get("sha") if isinstance(entry, dict) else None
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if BLOB_SHA.match(value) else None
+
+
+def normalized_patch(patch):
+    """The changed lines of an API `patch`, without hunk headers or context lines."""
+    if not isinstance(patch, str):
+        return []
+    return [
+        line
+        for line in patch.splitlines()
+        if not line.startswith(("@@", " "))
+    ]
+
+
+def files_signature(files):
+    """A stable digest of changed files from GitHub compare or commit records.
+
+    Binary diffs carry only a short `index` hash, so a change with a binary file uses
+    the full `sha` blob hash each changed-file record must carry. Text patches keep their
+    changed lines, and every file keeps its path, status and previous path. A missing or
+    malformed blob SHA returns None so the caller reports `unknown:`.
+    """
+    entries = []
+    for entry in files if isinstance(files, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        filename = entry.get("filename")
+        if not isinstance(filename, str) or not filename:
+            continue
+        sha = blob_sha(entry)
+        if sha is None:
+            return None
+        status = entry.get("status")
+        previous = entry.get("previous_filename")
+        entries.append(
+            {
+                "filename": filename,
+                "previous_filename": previous if isinstance(previous, str) else "",
+                "status": status if isinstance(status, str) else "",
+                "sha": sha,
+                "patch": normalized_patch(entry.get("patch")),
+            }
+        )
+    if not entries:
+        return None
+    entries.sort(key=lambda item: (item["filename"], item["previous_filename"]))
+    payload = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(("files\n" + payload).encode("utf-8")).hexdigest()
+
+
 def changed_paths(compare):
     """The paths a pull request changes, from its comparison with the base branch."""
     found = set()
@@ -317,6 +380,7 @@ def matching_commit(
     history,
     path_cache,
     diff_cache,
+    use_files=False,
 ):
     """The first non-merge commit on the base after `merge_base` with this change."""
     commits = [commit for commit in history.since(merge_base) if not is_merge(commit)]
@@ -341,10 +405,26 @@ def matching_commit(
     for commit in candidates:
         sha = commit_sha(commit)
         if sha not in diff_cache:
-            text = read_text(
-                repo, f"/commits/{urllib.parse.quote(sha, safe='')}", ACCEPT_DIFF, token
-            )
-            diff_cache[sha] = patch_signature(text)
+            if use_files:
+                answer = read_json(
+                    repo, f"/commits/{urllib.parse.quote(sha, safe='')}", token
+                )
+                files = answer.get("files") if isinstance(answer, dict) else None
+                sig = files_signature(files)
+                if sig is None:
+                    raise ReadError(
+                        f"the API answered for commit {sha} without a changed-file record "
+                        "with a readable blob SHA, so its change was not compared"
+                    )
+                diff_cache[sha] = sig
+            else:
+                text = read_text(
+                    repo,
+                    f"/commits/{urllib.parse.quote(sha, safe='')}",
+                    ACCEPT_DIFF,
+                    token,
+                )
+                diff_cache[sha] = patch_signature(text)
         if diff_cache[sha] is not None and diff_cache[sha] == signature:
             return sha
     return None
@@ -416,9 +496,9 @@ def audit(repo, token=None, options=None):
                 f"pull request #{number}: could not read its change: {error}"
             )
             continue
-        signature = patch_signature(text)
-        if signature is not None:
-            signatures.setdefault(signature, []).append((number, branch))
+        text_signature = patch_signature(text)
+        if text_signature is not None:
+            signatures.setdefault(text_signature, []).append((number, branch))
         try:
             comparison = (
                 f"/compare/{urllib.parse.quote(base, safe='')}..."
@@ -434,13 +514,22 @@ def audit(repo, token=None, options=None):
             if status in ("behind", "identical") or compare.get("ahead_by") == 0:
                 landed.append(land_finding(number, branch, sha, True))
                 continue
+            signature = text_signature
+            use_files = False
             if signature is None:
                 if binary_diff(text):
-                    unknown.append(
-                        f"pull request #{number} changes a binary file, so its diff was "
-                        "not compared"
-                    )
-                continue
+                    signature = files_signature(compare.get("files"))
+                    if signature is None:
+                        unknown.append(
+                            f"pull request #{number} changes a binary file, but its "
+                            "changed-file records have no readable blob SHA, so its "
+                            "change was not compared"
+                        )
+                        continue
+                    use_files = True
+                    signatures.setdefault(signature, []).append((number, branch))
+                else:
+                    continue
             merge_base = compare.get("merge_base_commit")
             merge_sha = (
                 str(merge_base.get("sha") or "") if isinstance(merge_base, dict) else ""
@@ -462,6 +551,7 @@ def audit(repo, token=None, options=None):
                 history,
                 path_cache,
                 diff_cache,
+                use_files=use_files,
             )
             if match:
                 landed.append(land_finding(number, branch, match, False))

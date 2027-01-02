@@ -282,10 +282,11 @@ DNS and DoH, which it reaches through a stubbed resolver and a loopback DoH fixt
 
 `Tools/check-duplicate-prs.py --repo owner/name` reports open pull requests whose change
 is already on `main` (including a squash merge) or matches another open pull request.
-It compares the diffs from the GitHub API with each other and with `main`'s commits, and
-prints one `duplicate:` line per finding. `.github/workflows/ruleset-audit.yml` runs it
-daily and on demand in a read-only job and writes its findings to the step summary. Set
-`GITHUB_TOKEN` when running it by hand to raise the unauthenticated API quota.
+It compares the diffs from the GitHub API with each other and with `main`'s commits,
+using full blob SHAs for binary files, and prints one `duplicate:` line per finding.
+`.github/workflows/ruleset-audit.yml` runs it daily and on demand in a read-only job and
+writes its findings to the step summary. Set `GITHUB_TOKEN` when running it by hand to
+raise the unauthenticated API quota.
 
 ## Documentation
 

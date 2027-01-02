@@ -53,7 +53,30 @@ npx wrangler secret put GITHUB_DISPATCH_TOKEN
 ```
 
 The token is not in this repository and is not written to it. GitHub shows it once; give
-it an expiry you will renew, because an expired token makes every dispatch fail.
+it an expiry you will renew, because an expired token makes every dispatch fail. On each
+dispatch the Worker reads GitHub's `github-authentication-token-expiration` response header
+and logs a warning naming the expiry date when 14 days or fewer remain, and the Worker logs
+`GITHUB_DISPATCH_TOKEN is not set` if the secret is missing.
+
+### Replace the token with a GitHub App token
+
+A GitHub App removes the expiry reminder: every dispatch mints a one-hour installation
+token. Create an App (Settings -> Developer settings -> GitHub Apps -> New GitHub App),
+give it **Actions: Read and write** and **Metadata: Read**, install it on
+`hyrated117/Cloudflare-Network-Diagnostic-Tool`, then store its credentials in the Worker:
+
+```sh
+npx wrangler secret put GITHUB_APP_ID
+npx wrangler secret put GITHUB_APP_INSTALLATION_ID
+npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+```
+
+Paste the App's numeric id, the numeric installation id from its installation URL, and the
+contents of its generated `.pem` private key. The Worker uses the App credential when
+`GITHUB_DISPATCH_TOKEN` is missing; after a dispatch succeeds, delete the PAT secret with
+`npx wrangler secret delete GITHUB_DISPATCH_TOKEN`. A token whose expiry is within 14 days
+logs a warning with its date, so the GitHub App migration or a renewal cannot pass unseen
+in a successful dispatch.
 
 ## Heartbeat secret
 

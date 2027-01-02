@@ -69,6 +69,39 @@ class ArchiveCase(unittest.TestCase):
                 tar.addfile(info, io.BytesIO(data))
         return path
 
+    def corrupt(self):
+        path = self.root / PACK
+        path.write_bytes(b"not a tar archive")
+        return path
+
+    def truncated(self):
+        path = self.build(pack_files())
+        data = path.read_bytes()
+        path.write_bytes(data[: len(data) // 2])
+        return path
+
+    def without_filter(self):
+        original = tarfile.TarFile.extractall
+
+        def extractall(tar, path=".", members=None, *, numeric_owner=False, **extra):
+            if "filter" in extra:
+                raise TypeError("extractall() got an unexpected keyword argument 'filter'")
+            return original(tar, path, members, numeric_owner=numeric_owner)
+
+        return unittest.mock.patch.object(tarfile.TarFile, "extractall", extractall)
+
+    def archive_with(self, *members):
+        path = self.root / PACK
+        with tarfile.open(path, "w:gz") as tar:
+            for info, data in members:
+                tar.addfile(info, io.BytesIO(data) if data is not None else None)
+        return path
+
+    def file_member(self, name, data=b"x"):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        return info, data
+
     def capture(self, call, *args):
         """Run a rule with its FAIL lines captured, and return (result, out, err)."""
         out, err = io.StringIO(), io.StringIO()
@@ -222,6 +255,12 @@ class ContentsRule(ArchiveCase):
         self.assertIn("archive is missing VERSION", err)
         self.assertIn("archive carries generated files", err)
 
+    def test_corrupt_archive_fails(self):
+        self.assert_rule(check_archive.contents, (self.corrupt(),), False, "FAIL:")
+
+    def test_truncated_archive_fails(self):
+        self.assert_rule(check_archive.contents, (self.truncated(),), False, "FAIL:")
+
 
 class VersionRule(ArchiveCase):
     def test_matching_version_passes(self):
@@ -300,6 +339,12 @@ class VersionRule(ArchiveCase):
             check_archive.version, (archive,), False, "server/index.js is not in the archive"
         )
 
+    def test_corrupt_archive_fails(self):
+        self.assert_rule(check_archive.version, (self.corrupt(),), False, "FAIL:")
+
+    def test_truncated_archive_fails(self):
+        self.assert_rule(check_archive.version, (self.truncated(),), False, "FAIL:")
+
 
 class Extraction(ArchiveCase):
     def test_extract_writes_the_tree(self):
@@ -309,6 +354,32 @@ class Extraction(ArchiveCase):
         self.assertIn(f"extracted to {destination}", out)
         self.assertEqual((destination / "VERSION").read_text(encoding="utf-8").strip(), VERSION)
         self.assertTrue((destination / "server" / "index.js").is_file())
+
+    def test_corrupt_archive_returns_false_without_files(self):
+        destination = self.root / "tree"
+        self.assert_rule(check_archive.extract, (self.corrupt(), destination), False, "FAIL:")
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_truncated_archive_returns_false_without_files(self):
+        destination = self.root / "tree"
+        self.assert_rule(check_archive.extract, (self.truncated(), destination), False, "FAIL:")
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_extraction_failure_leaves_nothing_behind(self):
+        archive = self.archive_with(
+            self.file_member("fine.txt"),
+            self.file_member("fine.txt/child.txt"),
+        )
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                destination = self.root / ("fallback" if fallback else "normal")
+                with contextlib.ExitStack() as stack:
+                    if fallback:
+                        stack.enter_context(self.without_filter())
+                    (result, _, err) = self.capture(check_archive.extract, archive, destination)
+                self.assertIs(result, False)
+                self.assertIn("FAIL:", err)
+                self.assertEqual(list(destination.iterdir()), [])
 
 
 class Gate(ArchiveCase):
@@ -375,6 +446,18 @@ class Gate(ArchiveCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue((destination / "VERSION").is_file())
 
+    def test_corrupt_archive_fails_without_a_traceback(self):
+        completed = self.run_tool(self.corrupt())
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("FAIL:", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_truncated_archive_fails_without_a_traceback(self):
+        completed = self.run_tool(self.truncated())
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("FAIL:", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+
 
 class ExtractRule(ArchiveCase):
     """`--extract-to` never writes outside its destination, on any Python.
@@ -383,28 +466,6 @@ class ExtractRule(ArchiveCase):
     `filter` argument, and the fallback used to extract everything unchecked; these tests
     make the filter argument unavailable to exercise that path.
     """
-
-    def without_filter(self):
-        original = tarfile.TarFile.extractall
-
-        def extractall(tar, path=".", members=None, *, numeric_owner=False, **extra):
-            if "filter" in extra:
-                raise TypeError("extractall() got an unexpected keyword argument 'filter'")
-            return original(tar, path, members, numeric_owner=numeric_owner)
-
-        return unittest.mock.patch.object(tarfile.TarFile, "extractall", extractall)
-
-    def archive_with(self, *members):
-        path = self.root / PACK
-        with tarfile.open(path, "w:gz") as tar:
-            for info, data in members:
-                tar.addfile(info, io.BytesIO(data) if data is not None else None)
-        return path
-
-    def file_member(self, name, data=b"x"):
-        info = tarfile.TarInfo(name)
-        info.size = len(data)
-        return info, data
 
     def link_member(self, name, target):
         info = tarfile.TarInfo(name)

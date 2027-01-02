@@ -16,6 +16,7 @@ import importlib.util
 import io
 import pathlib
 import shutil
+# qlty-ignore(bandit:B404): the test builds a release archive as a child process.
 import subprocess
 import sys
 import tarfile
@@ -183,6 +184,7 @@ class Main(unittest.TestCase):
         assets = self.root / "assets"
         assets.mkdir()
         build_root = self.root / "build"
+        # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
         subprocess.run(
             [
                 str(check_reproducibility.REPO_ROOT / "Tools" / "build-package.sh"),

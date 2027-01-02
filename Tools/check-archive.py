@@ -165,6 +165,7 @@ def extract(archive, destination):
             with tarfile.open(archive) as tar:
                 members = tar.getmembers()
                 try:
+                    # qlty-ignore(bandit:B202): the data filter refuses links and paths outside.
                     tar.extractall(staging, filter="data")
                 except TypeError:
                     # A Python without the `filter` argument (before 3.8.17, 3.9.17, 3.10.12,
@@ -176,6 +177,7 @@ def extract(archive, destination):
                         print(f"FAIL: {name} {why}", file=sys.stderr)
                     if refused:
                         return False
+                    # qlty-ignore(bandit:B202): every member was checked above.
                     tar.extractall(staging)  # noqa: S202 - every member was checked above
         except (tarfile.TarError, EOFError, OSError) as error:
             print(f"FAIL: {error}", file=sys.stderr)

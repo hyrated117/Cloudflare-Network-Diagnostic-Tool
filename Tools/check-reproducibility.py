@@ -11,6 +11,7 @@ Usage: Tools/check-reproducibility.py <version> <assets-dir>
 
 import argparse
 import hashlib
+# qlty-ignore(bandit:B404): the check runs build-package.sh as a child process.
 import subprocess
 import sys
 import tarfile
@@ -50,6 +51,7 @@ def extract(archive, destination):
         try:
             with tarfile.open(archive, "r:gz") as handle:
                 try:
+                    # qlty-ignore(bandit:B202): the data filter refuses links and paths outside.
                     handle.extractall(staging, filter="data")
                 except TypeError:
                     # A Python without the `filter` argument (before 3.8.17, 3.9.17,
@@ -62,6 +64,7 @@ def extract(archive, destination):
                         print(f"FAIL: {name} {why}", file=sys.stderr)
                     if refused:
                         return False
+                    # qlty-ignore(bandit:B202): every member was checked above.
                     handle.extractall(staging)  # noqa: S202 - every member was checked above
         except (tarfile.TarError, EOFError, OSError) as error:
             print(f"FAIL: {error}", file=sys.stderr)
@@ -119,6 +122,7 @@ def main():
         built_dir = tmp_path / "built"
         built_dir.mkdir()
         try:
+            # qlty-ignore(bandit:B603): argv is a fixed list, no shell.
             subprocess.run(
                 [str(REPO_ROOT / "Tools" / "build-package.sh"), version, str(built_dir)],
                 check=True,

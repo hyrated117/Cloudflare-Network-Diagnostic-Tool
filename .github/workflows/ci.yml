@@ -303,6 +303,11 @@ jobs:
       - name: Run the DoH peer check on Windows
         run: python Tools/test_doh_peer_check.py
 
+      # The installer status self-test uses a .cmd fake command on Windows, and the
+      # suite runs on Linux, so the same file runs here to exercise that path.
+      - name: Run the installer status self-test on Windows
+        run: python Tools/test_installer_status.py
+
       - name: Check PowerShell syntax
         shell: pwsh
         run: |

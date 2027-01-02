@@ -8207,6 +8207,10 @@ RECHECKS = {
             "re-runs the TLS handshake timeout path on Windows, where the race "
             "occurs, since the suite runs on Linux"
         ),
+        "test_installer_status.py": (
+            "re-runs the installer status self-test on Windows, where the .cmd "
+            "fake command runs, since the suite runs on Linux"
+        ),
         "check-idna-tables.py": (
             "runs the IDNA2003 table check as a named step so a failure is visible "
             "in the run log"

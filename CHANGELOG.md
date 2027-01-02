@@ -126,6 +126,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
   data, so the embedded tables and mappings in `server/index.js` stay in sync.
 
 ### Changed
+- The verify-release report job now runs on a Python module: the shadow report job
+  proved parity before the shell report was removed, and the dry-run harness
+  reconciles partial journal logic and skipped entries. The moved logic adds no
+  new report writes and `Tools/check-workflows.py` pins each Python phase and input.
 - A GitHub tag ruleset now allows only repository admins to create tags matching
   `refs/tags/v*`. `release.yml` now verifies that the tagged commit is on `main` before
   it builds or publishes, so a tag on another branch cannot publish.

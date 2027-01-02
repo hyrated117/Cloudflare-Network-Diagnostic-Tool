@@ -100,6 +100,41 @@ by the audit as legacy releases; re-run the verifier for such a tag to record, a
 and check it on macOS. The macOS workflow extracts each published pack, runs the POSIX
 installers and checks the generated client config on a macOS runner.
 
+#### Re-verifying a tag
+
+Dispatch `verify-release.yml` on the default branch with the tag as input:
+
+```bash
+gh workflow run verify-release.yml --ref main -f tag=v1.1.1
+```
+
+The verification jobs check out the release tag, so the release is judged by its own
+rules. A second pass is idempotent: the body marker, commit status and journal must
+not duplicate or corrupt.
+
+#### Reading the body marker
+
+The marker is a hidden HTML comment in the release body:
+
+```
+<!-- verify-release-record: {"schema":1,"tag":"v1.1.1",...} -->
+```
+
+Extract it with `check-release-record.py --write-record` or parse the release body
+with `grep`. The JSON is canonical (sorted keys, compact separators) and matches the
+attested bytes exactly.
+
+#### Handling a failed attestation
+
+If `gh attestation verify` fails, the record bytes may have changed after signing.
+Re-run the verifier; it refuses to publish a record whose attestation no longer
+matches. Check that the attestation is still retrievable with:
+
+```bash
+python3 Tools/check-verify-release.py --tag v1.1.1
+```
+
+
 ### Python installer
 
 ```bash

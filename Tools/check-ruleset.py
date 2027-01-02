@@ -387,28 +387,28 @@ def hidden_bypass_actors(data):
 
 
 def tag_bypass_check(data, ruleset_token):
-    """Return (problems, note) for the admin-only bypass check under the token policy.
+    """Return (problems, note) for a hidden bypass list under the token policy.
 
     A hidden `bypass_actors` is skipped with a note when `RULESET_TOKEN` is unset, since
     the scheduled run has no such secret and must stay green; with the token set, a
     hidden list fails because the token cannot read what it should unlock. A readable
-    list is compared, and any wrong entry fails.
+    list is checked by `compare_tag`, so this returns no problem or note for it.
     """
-    if hidden_bypass_actors(data):
-        if ruleset_token:
-            return [
-                "RULESET_TOKEN is set but the answer still leaves out bypass_actors, so "
-                "the token cannot read the bypass list; give the token Administration: "
-                "write on the ruleset, or unset RULESET_TOKEN to skip this check with a "
-                "note"
-            ], ""
-        return [], (
-            "the answer leaves out bypass_actors, so the admin-only bypass check was "
-            "skipped; GitHub returns that list only with write access to the ruleset "
-            "(Administration: write) — store a token with that access as RULESET_TOKEN to "
-            "enable the check"
-        )
-    return tag_bypass_problems(data), ""
+    if not hidden_bypass_actors(data):
+        return [], ""
+    if ruleset_token:
+        return [
+            "RULESET_TOKEN is set but the answer still leaves out bypass_actors, so "
+            "the token cannot read the bypass list; give the token Administration: "
+            "write on the ruleset, or unset RULESET_TOKEN to skip this check with a "
+            "note"
+        ], ""
+    return [], (
+        "the answer leaves out bypass_actors, so the admin-only bypass check was "
+        "skipped; GitHub returns that list only with write access to the ruleset "
+        "(Administration: write) — store a token with that access as RULESET_TOKEN to "
+        "enable the check"
+    )
 
 
 def tag_bypass_problems(data):

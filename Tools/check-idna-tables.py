@@ -40,6 +40,7 @@ import stringprep
 import subprocess
 import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -285,6 +286,7 @@ def mapping_source(text):
     return text[start:end]
 
 
+@lru_cache(maxsize=None)
 def python_mapping_text(text):
     """Python's IDNA2003 mapping for already-prepared text."""
     mapped = []

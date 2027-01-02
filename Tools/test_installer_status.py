@@ -244,6 +244,28 @@ class PythonCommandValidation(unittest.TestCase):
                 completed.stdout + completed.stderr,
             )
 
+    @unittest.skipIf(os.name == "nt", "needs a POSIX executable script")
+    def test_python_older_than_38_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            command = home / "python37"
+            command.write_text(
+                "#!/bin/sh\nprintf 'PYTHON 3 7\\n'\n", encoding="utf-8"
+            )
+            command.chmod(0o755)
+            script = write_server(home, "server/index.py")
+            write_configs(home, str(command), [str(script)])
+            completed = python_status(home)
+            self.assertNotEqual(
+                completed.returncode,
+                0,
+                completed.stdout + completed.stderr,
+            )
+            self.assertIn(
+                "does not run Python 3.8+",
+                completed.stdout + completed.stderr,
+            )
+
     def test_missing_or_non_python_command_is_rejected(self):
         cases = [("missing", None)]
         if os.name != "nt":

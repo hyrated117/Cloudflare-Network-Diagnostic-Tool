@@ -14,6 +14,10 @@ entries have been removed. The first version in this repository is `1.0.0`.
 ## [Unreleased]
 
 ### Added
+- The main-health dispatch Worker can mint a short-lived GitHub App installation token
+  from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY` when
+  `GITHUB_DISPATCH_TOKEN` is absent, and logs a warning when a fine-grained token expires
+  within 14 days. The dispatcher README documents the App setup and secret handoff.
 - `Tools/check-release-readiness.py` now warns, without failing, when the npm package or
   PyPI project does not exist on its registry yet. npm trusted publishing cannot create
   a new npm package, so the first publish needs a token or a manual publish; PyPI needs
